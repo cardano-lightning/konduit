@@ -314,7 +314,7 @@ impl Konduit {
             }
             lockeds.add(invoice.lock);
             let outcome = client
-                .pay(RESERVED_NAME, invoice.lock, quote, Vec::new())
+                .commit(RESERVED_NAME, invoice.lock, quote, Vec::new())
                 .await?;
             log::debug!("pay: outcome={:?}", outcome);
             // Resolved or pending, the inbound leg is settled by squash.

@@ -8,15 +8,15 @@
 //! A rail is compiled in and selected by configuration at startup, which
 //! is what [`Registry`] holds.
 
-pub mod problem;
-pub use problem::{PostProblem, PreProblem, QuoteProblem};
+pub mod commit;
+pub mod quote;
 
 pub mod fx;
 
 pub mod registry;
 pub use registry::Registry;
 
-use konduit_core::{Duration, Lock, Secret};
+use konduit_core::{Duration, Lock};
 use serde::{Deserialize, Serialize};
 use std::{future::Future, pin::Pin};
 
@@ -79,39 +79,6 @@ pub struct Constraints {
     pub lock: Lock,
 }
 
-/// Everything downstream of konduit: the rail's network's own cost, which
-/// is not the rail's charge — a rail charges nothing of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Quoted {
-    pub fee: u64,
-    pub timeout: Relative,
-}
-
-/// The determinate answer to a commit. There is no error arm: an error
-/// read as a non-payment would chase a payment that was never sent, so a
-/// rail internal fault is `Pending`, the only honest answer when it does
-/// not know.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome {
-    Success(Secret),
-    Pending,
-    /// Nothing was committed outbound.
-    FailedPre(PreProblem),
-    FailedPost(PostProblem),
-}
-
-/// Narrower than [`Outcome`]: nothing fails before sending once sent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Resolution {
-    Success(Secret),
-    Pending,
-    /// A lock the rail never committed, or one whose cache has expired.
-    /// Konduit reads this past the commitment timeout as failed, and
-    /// before it as a rail fault.
-    Unknown,
-    Failed(PostProblem),
-}
-
 /// A rail's own instruction type, as it arrives over a content-negotiated
 /// boundary. Both codecs, because the boundary serves both.
 pub trait Instruction: for<'de> Deserialize<'de> + for<'b> minicbor::Decode<'b, ()> + Send {}
@@ -133,12 +100,12 @@ pub enum Encoded {
 impl Encoded {
     /// Deserializes into a rail's own instruction type. The erasing layer
     /// calls this, so no rail hand rolls `bad-instruction`.
-    pub fn decode<T: Instruction>(&self) -> Result<T, QuoteProblem> {
+    pub fn decode<T: Instruction>(&self) -> Result<T, quote::Error> {
         match self {
             Self::Json(bytes) => serde_json::from_slice(bytes)
-                .map_err(|err| QuoteProblem::BadInstruction(err.to_string())),
+                .map_err(|err| quote::Error::BadInstruction(err.to_string())),
             Self::Cbor(bytes) => {
-                minicbor::decode(bytes).map_err(|err| QuoteProblem::BadInstruction(err.to_string()))
+                minicbor::decode(bytes).map_err(|err| quote::Error::BadInstruction(err.to_string()))
             }
         }
     }
@@ -156,26 +123,27 @@ pub trait Rail: Send + Sync {
     type QuoteInstruction: Instruction;
     type CommitInstruction: Instruction;
 
-    /// Establish what the rail's network costs to carry `amount` for the
-    /// instruction's destination.
-    /// Keeps an error, because a failed quote commits nothing.
+    /// Establish what the rail's network costs to carry the request.
+    /// `quote::Error` is a handled rail/domain failure; errors reaching the
+    /// adaptor over HTTP (for example, the server being unreachable) belong
+    /// to the client call and are not represented here.
     fn quote(
         &self,
-        amount: u64,
-        instruction: Self::QuoteInstruction,
-    ) -> impl Future<Output = Result<Quoted, QuoteProblem>> + Send;
+        request: quote::Request<Self::QuoteInstruction>,
+    ) -> impl Future<Output = Result<quote::Response, quote::Error>> + Send;
 
-    /// Commit outbound within `inbound`. The lock is the idempotency key:
-    /// repeated commits under one lock pay at most once.
+    /// Commit outbound within the request's constraints. The lock is the
+    /// idempotency key: repeated commits under one lock pay at most once.
+    /// A handled refusal or downstream failure is `commit::Error`; only a
+    /// successful or pending commit is `commit::Response`.
     fn commit(
         &self,
-        inbound: Constraints,
-        instruction: Self::CommitInstruction,
-    ) -> impl Future<Output = Outcome> + Send;
+        request: commit::Request<Self::CommitInstruction>,
+    ) -> impl Future<Output = Result<commit::Response, commit::Error>> + Send;
 
     /// Delayed resolution. A rail caches a revealed secret at least as
     /// long as the corresponding commitment timeout.
-    fn reveal(&self, lock: &Lock) -> impl Future<Output = Resolution> + Send;
+    fn reveal(&self, lock: &Lock) -> impl Future<Output = commit::Resolution> + Send;
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -188,13 +156,15 @@ pub trait DynRail: Send + Sync {
 
     fn quote<'a>(
         &'a self,
-        amount: u64,
-        encoded: &'a Encoded,
-    ) -> BoxFuture<'a, Result<Quoted, QuoteProblem>>;
+        request: quote::Request<&'a Encoded>,
+    ) -> BoxFuture<'a, Result<quote::Response, quote::Error>>;
 
-    fn commit<'a>(&'a self, inbound: Constraints, encoded: &'a Encoded) -> BoxFuture<'a, Outcome>;
+    fn commit<'a>(
+        &'a self,
+        request: commit::Request<&'a Encoded>,
+    ) -> BoxFuture<'a, Result<commit::Response, commit::Error>>;
 
-    fn reveal<'a>(&'a self, lock: &'a Lock) -> BoxFuture<'a, Resolution>;
+    fn reveal<'a>(&'a self, lock: &'a Lock) -> BoxFuture<'a, commit::Resolution>;
 }
 
 impl<R: Rail> DynRail for R {
@@ -204,26 +174,43 @@ impl<R: Rail> DynRail for R {
 
     fn quote<'a>(
         &'a self,
-        amount: u64,
-        encoded: &'a Encoded,
-    ) -> BoxFuture<'a, Result<Quoted, QuoteProblem>> {
+        request: quote::Request<&'a Encoded>,
+    ) -> BoxFuture<'a, Result<quote::Response, quote::Error>> {
         Box::pin(async move {
-            let instruction = encoded.decode::<R::QuoteInstruction>()?;
-            Rail::quote(self, amount, instruction).await
+            let instruction = request.instruction.decode::<R::QuoteInstruction>()?;
+            Rail::quote(
+                self,
+                quote::Request {
+                    amount: request.amount,
+                    instruction,
+                },
+            )
+            .await
         })
     }
 
-    fn commit<'a>(&'a self, inbound: Constraints, encoded: &'a Encoded) -> BoxFuture<'a, Outcome> {
+    fn commit<'a>(
+        &'a self,
+        request: commit::Request<&'a Encoded>,
+    ) -> BoxFuture<'a, Result<commit::Response, commit::Error>> {
         Box::pin(async move {
-            match encoded.decode::<R::CommitInstruction>() {
-                Ok(instruction) => Rail::commit(self, inbound, instruction).await,
-                // Nothing is sent, so this is a pre-commitment failure.
-                Err(problem) => Outcome::FailedPre(problem.into()),
+            match request.instruction.decode::<R::CommitInstruction>() {
+                Ok(instruction) => {
+                    Rail::commit(
+                        self,
+                        commit::Request {
+                            constraints: request.constraints,
+                            instruction,
+                        },
+                    )
+                    .await
+                }
+                Err(error) => Err(commit::BeforeError::Quote(error).into()),
             }
         })
     }
 
-    fn reveal<'a>(&'a self, lock: &'a Lock) -> BoxFuture<'a, Resolution> {
+    fn reveal<'a>(&'a self, lock: &'a Lock) -> BoxFuture<'a, commit::Resolution> {
         Box::pin(Rail::reveal(self, lock))
     }
 }
@@ -247,19 +234,25 @@ mod tests {
         type QuoteInstruction = Payee;
         type CommitInstruction = Outbound;
 
-        async fn quote(&self, amount: u64, _: Payee) -> Result<Quoted, QuoteProblem> {
-            Ok(Quoted {
-                fee: amount,
+        async fn quote(
+            &self,
+            request: quote::Request<Payee>,
+        ) -> Result<quote::Response, quote::Error> {
+            Ok(quote::Response {
+                fee: request.amount,
                 timeout: Relative::from_secs(1),
             })
         }
 
-        async fn commit(&self, _: Constraints, _: Outbound) -> Outcome {
-            Outcome::Pending
+        async fn commit(
+            &self,
+            _: commit::Request<Outbound>,
+        ) -> Result<commit::Response, commit::Error> {
+            Ok(commit::Response::Pending)
         }
 
-        async fn reveal(&self, _: &Lock) -> Resolution {
-            Resolution::Unknown
+        async fn reveal(&self, _: &Lock) -> commit::Resolution {
+            commit::Resolution::Unknown
         }
     }
 
@@ -270,13 +263,16 @@ mod tests {
         type QuoteInstruction = Payee;
         type CommitInstruction = Outbound;
 
-        async fn quote(&self, _: u64, _: Payee) -> Result<Quoted, QuoteProblem> {
+        async fn quote(&self, _: quote::Request<Payee>) -> Result<quote::Response, quote::Error> {
             unreachable!()
         }
-        async fn commit(&self, _: Constraints, _: Outbound) -> Outcome {
+        async fn commit(
+            &self,
+            _: commit::Request<Outbound>,
+        ) -> Result<commit::Response, commit::Error> {
             unreachable!()
         }
-        async fn reveal(&self, _: &Lock) -> Resolution {
+        async fn reveal(&self, _: &Lock) -> commit::Resolution {
             unreachable!()
         }
     }
@@ -319,7 +315,10 @@ mod tests {
         let cbor = Encoded::Cbor(buf);
 
         for instruction in [json, cbor] {
-            let quoted = futures_lite_block_on(rail.quote(42, &instruction));
+            let quoted = futures_lite_block_on(rail.quote(quote::Request {
+                amount: 42,
+                instruction: &instruction,
+            }));
             assert_eq!(quoted.unwrap().fee, 42);
         }
     }
@@ -331,10 +330,12 @@ mod tests {
         let rail = registry.get("stub").unwrap().clone();
         let instruction = Encoded::Json(b"not an outbound".to_vec());
 
-        match futures_lite_block_on(rail.commit(constraints(), &instruction)) {
-            Outcome::FailedPre(problem) => assert_eq!(problem.slug(), "bad-instruction"),
-            other => panic!("expected FailedPre, got {other:?}"),
-        }
+        let error = futures_lite_block_on(rail.commit(commit::Request {
+            constraints: constraints(),
+            instruction: &instruction,
+        }))
+        .unwrap_err();
+        assert_eq!(error.slug(), "bad-instruction");
     }
 
     /// Enough of an executor to poll a future that never yields, so the

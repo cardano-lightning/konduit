@@ -365,8 +365,7 @@ impl Cli {
                     return Ok(());
                 }
 
-                let outcome =
-                    crate::rail::cln::pay(&l2, RESERVED_NAME, &invoice, &quote, Vec::new()).await?;
+                let outcome = crate::rail::cln::commit(&l2, &invoice, &quote, Vec::new()).await?;
                 println!("{}", serde_json::to_string_pretty(&outcome)?);
 
                 // The inbound leg is resolved by squash either way: a
@@ -387,6 +386,7 @@ impl Cli {
 
             #[cfg(feature = "cln")]
             L2Cmd::Cln { payee, amount } => {
+                // Pay flow stages: quote, commit, then squash to resolve.
                 // The invoice comes from the payee, not from the konduit
                 // this client has a channel with.
                 let invoice =
@@ -403,9 +403,7 @@ impl Cli {
                 }
 
                 let commit = crate::rail::cln::commit_instruction(invoice.payee, invoice.amount)?;
-                let outcome =
-                    crate::rail::cln::pay(&l2, crate::rail::cln::RAIL, &invoice, &quote, commit)
-                        .await?;
+                let outcome = crate::rail::cln::commit(&l2, &invoice, &quote, commit).await?;
                 println!("{}", serde_json::to_string_pretty(&outcome)?);
 
                 let res = l2.squash_status().await?;
@@ -434,7 +432,8 @@ impl Cli {
 
                 let commit = crate::rail::bln::commit_instruction(invoice.clone())?;
                 let outcome =
-                    crate::rail::bln::pay(&l2, Lock(parsed.payment_hash), &quote, commit).await?;
+                    crate::rail::bln::commit(&l2, Lock(parsed.payment_hash), &quote, commit)
+                        .await?;
                 println!("{}", serde_json::to_string_pretty(&outcome)?);
 
                 let res = l2.squash_status().await?;

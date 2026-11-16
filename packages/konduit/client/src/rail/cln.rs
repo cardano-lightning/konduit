@@ -9,12 +9,16 @@
 //! The instruction encodes as JSON because [`crate::Adaptor`] speaks
 //! JSON; a konduit reads the instruction back in whichever codec the
 //! request arrived in.
+//!
+//! The consumer pay flow is quote, commit, then squash to resolve. This
+//! module supplies CLN-specific instructions and invoice acquisition; the
+//! stage methods use the shared L2 client.
 
 use anyhow::anyhow;
 use cln_dto::{commit, quote};
 use http_client::{Transport, codec};
 use konduit_core::VerifyingKey;
-use konduit_l2_dto::{pay, quote as payment_quote};
+use konduit_l2_dto::{commit as l2_commit, quote as payment_quote};
 use konduit_rail::Rail;
 
 pub use cln_dto::invoice;
@@ -28,7 +32,7 @@ pub fn quote_instruction(payee: VerifyingKey) -> anyhow::Result<Vec<u8>> {
     serde_json::to_vec(&quote::Request { payee }).map_err(|err| anyhow!(err))
 }
 
-/// Encodes the CLN-specific commit instruction for `/pay/cln/pay`.
+/// Encodes the CLN-specific commit instruction for `/pay/cln/commit`.
 pub fn commit_instruction(payee: VerifyingKey, amount: u64) -> anyhow::Result<Vec<u8>> {
     serde_json::to_vec(&commit::Request { payee, amount }).map_err(|err| anyhow!(err))
 }
@@ -52,14 +56,13 @@ where
         .map_err(|err| anyhow!(err))
 }
 
-/// Builds and submits the Konduit cheque for a CLN-specific invoice.
-pub async fn pay<T: Transport>(
+/// Commits this stage of the pay flow through `/pay/{RAIL}/commit`.
+pub async fn commit<T: Transport>(
     l2: &crate::l2::Client<'_, T>,
-    rail: &str,
     invoice: &invoice::Response,
     quote: &payment_quote::Response,
     instruction: Vec<u8>,
-) -> anyhow::Result<pay::Response>
+) -> anyhow::Result<l2_commit::Response>
 where
     T::Error: Into<anyhow::Error>,
 {
@@ -71,5 +74,5 @@ where
         return Err(anyhow!("CLN invoice has expired"));
     }
 
-    l2.pay(rail, invoice.lock, quote, instruction).await
+    l2.commit(RAIL, invoice.lock, quote, instruction).await
 }

@@ -19,7 +19,7 @@ use crate::{
 };
 use konduit_core::keytag;
 use konduit_l2_dto::{
-    pay::{Request as PayRequest, Response as PayOutcome},
+    commit::{Request as PayRequest, Response as PayOutcome},
     quote::{Request as QuoteRequest, Response as Quote},
     squash::Response as SquashStatus,
 };

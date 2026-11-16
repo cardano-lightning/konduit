@@ -696,7 +696,6 @@ dependencies = [
  "konduit-rail",
  "lightning-invoice",
  "minicbor",
- "serde",
  "serde_json",
  "tokio",
 ]

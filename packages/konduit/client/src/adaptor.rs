@@ -1,7 +1,7 @@
 use crate::core::{Keytag, Locked, Tag};
 use anyhow::anyhow;
 use http_client::{HeaderPolicy, Transport, codec, header_policy};
-use konduit_l2_dto::{info, pay, quote, receipt, squash};
+use konduit_l2_dto::{commit, info, quote, receipt, squash};
 
 const HEADER_NAME_KEYTAG: &str = "KONDUIT";
 
@@ -95,19 +95,20 @@ impl<T: Transport> Adaptor<T> {
             .map_err(|e| anyhow!(e))
     }
 
-    pub async fn pay(
+    /// Submit the commit stage of a pay flow to `/pay/{rail}/commit`.
+    pub async fn commit(
         &self,
         rail: &str,
         inbound: Locked,
         instruction: Vec<u8>,
-    ) -> anyhow::Result<pay::Response> {
-        let request = pay::Request {
+    ) -> anyhow::Result<commit::Response> {
+        let request = commit::Request {
             inbound,
             instruction,
         };
         self.http_client
-            .post_with_headers::<pay::Request, pay::Response>(
-                &format!("/pay/{rail}/pay"),
+            .post_with_headers::<commit::Request, commit::Response>(
+                &format!("/pay/{rail}/commit"),
                 &request,
                 self.with_keytag_header(),
             )

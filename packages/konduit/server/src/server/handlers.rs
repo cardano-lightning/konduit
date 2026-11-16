@@ -7,7 +7,7 @@ use crate::server::{
 use actix_web::{HttpResponse, ResponseError, http::StatusCode, web};
 use cln_dto::invoice::Response as InvoiceResponse;
 use konduit_core::WireReceipt;
-use konduit_l2_dto::{info, pay, quote, receipt, squash};
+use konduit_l2_dto::{commit, info, quote, receipt, squash};
 use std::ops::Deref;
 
 type Data = web::Data<server::Data>;
@@ -38,8 +38,11 @@ impl ResponseError for Error {
     fn error_response(&self) -> HttpResponse {
         let status = self.status_code();
         if let Error::Data(data::Error::Problem { slug, detail, .. }) = self {
+            // Domain errors have a small JSON contract, independent of the
+            // negotiated success-body codec. `slug` is stable; `detail` is
+            // diagnostic. This is deliberately not RFC 9457.
             return HttpResponse::build(status).json(serde_json::json!({
-                "type": slug,
+                "slug": slug,
                 "status": status.as_u16(),
                 "detail": detail,
             }));
@@ -89,16 +92,18 @@ pub async fn quote(
     Ok(Mediate(mediation.accept, quote))
 }
 
-/// `POST /pay/{rail}/pay`
-pub async fn pay(
+/// `POST /pay/{rail}/commit`
+pub async fn commit(
     mediation: Mediation,
     keytag: AuthKeytag,
     rail: web::Path<String>,
     data: Data,
     body: web::Bytes,
-) -> Result<Mediate<pay::Response>, Error> {
+) -> Result<Mediate<commit::Response>, Error> {
     let request = Unmediate::unmediate(mediation.content, &body)?;
-    let outcome = data.pay(&keytag, &rail, request, mediation.content).await?;
+    let outcome = data
+        .commit(&keytag, &rail, request, mediation.content)
+        .await?;
     Ok(Mediate(mediation.accept, outcome))
 }
 

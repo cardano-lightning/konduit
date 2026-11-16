@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::anyhow;
 use http_client::Transport;
-use konduit_l2_dto::{info, pay, quote, receipt, squash};
+use konduit_l2_dto::{commit, info, quote, receipt, squash};
 use konduit_tx::{to_signing_key, to_verifying_key};
 use web_time::{SystemTime, UNIX_EPOCH};
 
@@ -58,15 +58,18 @@ where
         self.adaptor.receipt().await
     }
 
-    /// Hands over a cheque for `quote`, with the same `rail` and
-    /// `instruction` that quote was taken against.
-    pub async fn pay(
+    /// Commits the quoted payment: hands over a cheque with the same `rail`
+    /// and `instruction` that quote was taken against. The pay flow resolves
+    /// the resulting inbound leg separately through [`Self::squash`]. The
+    /// `anyhow::Result` also carries client/transport failures such as an
+    /// unreachable adaptor; those are distinct from the rail's handled error.
+    pub async fn commit(
         &self,
         rail: &str,
         lock: Lock,
         quote: &quote::Response,
         instruction: Vec<u8>,
-    ) -> anyhow::Result<pay::Response> {
+    ) -> anyhow::Result<commit::Response> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("failed calculate duration since UNIX epoch ?!")
@@ -86,7 +89,7 @@ where
         let locked = Locked::make(&to_signing_key(self.signing_key.clone()), tag, body);
 
         self.adaptor
-            .pay(rail, locked.into_unverified(), instruction)
+            .commit(rail, locked.into_unverified(), instruction)
             .await
     }
 

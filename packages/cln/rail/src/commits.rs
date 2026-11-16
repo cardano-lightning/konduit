@@ -21,7 +21,7 @@ use std::{
 };
 
 use konduit_core::{Duration, Lock, Secret};
-use konduit_rail::{Outcome, PostProblem, Resolution};
+use konduit_rail::commit::{self, AfterError};
 use serde::{Deserialize, Serialize};
 
 /// Where the rail keeps what it has committed.
@@ -38,7 +38,7 @@ pub enum State {
     /// Sent and unresolved.
     InFlight,
     Resolved(Secret),
-    Failed(PostProblem),
+    Failed(AfterError),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,24 +62,24 @@ impl Commit {
     }
 
     /// What to answer a commit that repeats this one.
-    pub fn outcome(&self) -> Outcome {
+    pub fn outcome(&self) -> Result<commit::Response, commit::Error> {
         match &self.state {
-            State::InFlight => Outcome::Pending,
-            State::Resolved(secret) => Outcome::Success(*secret),
-            State::Failed(problem) => Outcome::FailedPost(problem.clone()),
+            State::InFlight => Ok(commit::Response::Pending),
+            State::Resolved(secret) => Ok(commit::Response::Success(*secret)),
+            State::Failed(problem) => Err(commit::Error::After(problem.clone())),
         }
     }
 
     /// What to answer a reveal of this lock. An unresolved commitment
     /// past its timeout is a failure; before it, it is still pending.
-    pub fn resolution(&self, now: Duration) -> Resolution {
+    pub fn resolution(&self, now: Duration) -> commit::Resolution {
         match &self.state {
-            State::Resolved(secret) => Resolution::Success(*secret),
-            State::Failed(problem) => Resolution::Failed(problem.clone()),
-            State::InFlight if self.timeout <= now => Resolution::Failed(
-                PostProblem::OutboundTimeout(format!("outbound cheque {} elapsed", self.index)),
+            State::Resolved(secret) => commit::Resolution::Success(*secret),
+            State::Failed(problem) => commit::Resolution::Failed(problem.clone()),
+            State::InFlight if self.timeout <= now => commit::Resolution::Failed(
+                AfterError::OutboundTimeout(format!("outbound cheque {} elapsed", self.index)),
             ),
-            State::InFlight => Resolution::Pending,
+            State::InFlight => commit::Resolution::Pending,
         }
     }
 }
@@ -89,7 +89,7 @@ impl Commit {
 #[derive(Debug, Clone)]
 pub enum Claim {
     Fresh,
-    Existing(Outcome),
+    Existing(Result<commit::Response, commit::Error>),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -195,7 +195,7 @@ impl Commits {
         Ok(())
     }
 
-    pub fn fail(&self, lock: &Lock, problem: PostProblem) -> Result<(), Error> {
+    pub fn fail(&self, lock: &Lock, problem: AfterError) -> Result<(), Error> {
         let mut commits = self.commits();
         let commit = commits.get_mut(lock).ok_or(Error::NotCommitted)?;
         commit.state = State::Failed(problem);
@@ -220,7 +220,7 @@ impl Commits {
     }
 
     /// What a reveal of `lock` answers, for a lock this store knows.
-    pub fn resolution_of(&self, lock: &Lock) -> Option<Resolution> {
+    pub fn resolution_of(&self, lock: &Lock) -> Option<commit::Resolution> {
         self.get(lock)
             .map(|commit| commit.resolution(Duration::from_secs(0)))
     }
@@ -269,7 +269,7 @@ mod tests {
         );
         assert_eq!(
             reloaded.resolution_of(&lock()),
-            Some(Resolution::Success(secret))
+            Some(commit::Resolution::Success(secret))
         );
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -289,7 +289,7 @@ mod tests {
 
         let reloaded = Commits::from_config(&config).unwrap();
         match reloaded.claim(lock(), commit()) {
-            Claim::Existing(Outcome::Pending) => (),
+            Claim::Existing(Ok(commit::Response::Pending)) => (),
             other => panic!("expected the claim to stand, got {other:?}"),
         }
         std::fs::remove_dir_all(&dir).ok();
