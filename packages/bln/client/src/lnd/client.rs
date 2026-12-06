@@ -1,6 +1,6 @@
 use super::types::{get_info, graph_routes, payments, router_send, stream_wrapper};
 use crate::{
-    Api, CreateInvoiceRequest, CreatedInvoice, Error, Health,
+    Api, CreateInvoiceRequest, CreatedInvoice, Error, Health, InvoiceState, InvoiceStatus,
     api::validate_commit_quote,
     lnd::{Config, types::route_hints},
     types::{PayRequest, PayResponse, QuoteRequest, QuoteResponse, RevealRequest, RevealResponse},
@@ -248,6 +248,43 @@ impl Api for Client {
 
     async fn create_invoice(&self, request: CreateInvoiceRequest) -> crate::Result<CreatedInvoice> {
         Client::create_invoice(self, request).await
+    }
+
+    async fn invoice_status(&self, payment_hash: [u8; 32]) -> crate::Result<InvoiceStatus> {
+        // Only the fields the status needs: the full `types::invoices::Invoice`
+        // is strict and breaks on fields LND versions disagree about.
+        #[serde_with::serde_as]
+        #[derive(serde::Deserialize)]
+        struct LookupInvoice {
+            state: String,
+            #[serde_as(as = "Option<serde_with::DisplayFromStr>")]
+            #[serde(default)]
+            amt_paid_msat: Option<u64>,
+            #[serde_as(as = "Option<serde_with::base64::Base64>")]
+            #[serde(default)]
+            r_preimage: Option<Vec<u8>>,
+        }
+
+        let invoice: LookupInvoice = self
+            .execute(self.get(&format!("v1/invoice/{}", hex::encode(payment_hash))))
+            .await?;
+        let state = match invoice.state.as_str() {
+            "OPEN" | "ACCEPTED" => InvoiceState::Open,
+            "SETTLED" => InvoiceState::Paid,
+            "CANCELED" => InvoiceState::Canceled,
+            other => {
+                return Err(Error::Parse(format!("unknown LND invoice state {other:?}")));
+            }
+        };
+        let paid = state == InvoiceState::Paid;
+        Ok(InvoiceStatus {
+            state,
+            amount_received_msat: invoice.amt_paid_msat.filter(|_| paid),
+            preimage: invoice
+                .r_preimage
+                .filter(|preimage| paid && !preimage.is_empty())
+                .map(hex::encode),
+        })
     }
 
     async fn quote(&self, req: QuoteRequest) -> crate::Result<QuoteResponse> {

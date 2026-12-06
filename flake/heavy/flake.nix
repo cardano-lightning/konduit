@@ -2,14 +2,12 @@
   description = "Konduit Cardano/testnet development shell";
 
   inputs = {
-    capkgs.url = "github:input-output-hk/capkgs/c9c88ae5e7595ba56bed7cf6e73a1d9727a6433e";
     cardano-node.url = "github:IntersectMBO/cardano-node/11.0.1";
     cardonnay-src = {
-      url = "github:IntersectMBO/cardonnay?ref=v0.3.6";
+      url = "github:IntersectMBO/cardonnay?ref=v0.4.11";
       flake = false;
     };
     flake-parts.url = "github:hercules-ci/flake-parts";
-    jailed-agents.url = "github:andersonjoseph/jailed-agents";
     kupo.url = "github:paluh/kupo/konduit-kupo";
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     konduit.url = "github:cardano-lightning/konduit";
@@ -32,8 +30,8 @@
       }: let
         cardonnay = pkgs.python313.pkgs.buildPythonApplication {
           pname = "cardonnay";
-          version = "0.3.6";
-          SETUPTOOLS_SCM_PRETEND_VERSION_FOR_CARDONNAY = "0.3.6";
+          version = "0.4.11";
+          SETUPTOOLS_SCM_PRETEND_VERSION_FOR_CARDONNAY = "0.4.11";
           src = inputs.cardonnay-src;
           pyproject = true;
           build-system = with pkgs.python313.pkgs; [setuptools setuptools-scm];
@@ -41,8 +39,8 @@
           nativeBuildInputs = with pkgs.python313.pkgs; [pythonRelaxDepsHook];
           dependencies = with pkgs.python313.pkgs; [supervisor click pygments pydantic filelock];
         };
-        # Use the node version paired with the flake input. The older capkgs
-        # package only forges protocol version 10, which cannot run a devnet
+        # Use the node version paired with the flake input. Older packaged nodes
+        # only forge protocol version 10, which cannot run a devnet
         # configured for Aiken 1.1.24's Plutus V3 Value builtins.
         cardano-cli = inputs.cardano-node.packages.${system}.cardano-cli;
         cardano-node = inputs.cardano-node.packages.${system}.cardano-node;
@@ -77,6 +75,9 @@
             echo 1>&2 "Welcome to the Konduit IOG development shell!"
             export ROOT_DIR="$(git rev-parse --show-toplevel)"
             export RUN_DIR="''${KONDUIT_RUN_DIR:-$ROOT_DIR/.run}"
+            # Every config, key and env file the dev env generates or reads lands
+            # here, so one directory shows what this run was started with.
+            export KONDUIT_CONFIGS_DIR="$RUN_DIR/configs"
             export TESTNET_DIR="$RUN_DIR/testnet"
             export CARDONNAY_TESTNET_ID=9
             export KUPO_INDEXER_DIR="$RUN_DIR/kupo-indexer"
@@ -95,8 +96,10 @@
             export KONDUIT_SERVER_PORT=5663
             export KONDUIT_SERVER_GATEWAY_PORT=5663
             export KONDUIT_SERVER_MERCHANT_PORT=5664
-            export CLN_DEMO_CONFIG_DIR="$RUN_DIR/cln-demo"
+            export CLN_DEMO_CONFIG_DIR="$KONDUIT_CONFIGS_DIR"
             export KONDUIT_BLN_ENV_FILE="''${KONDUIT_BLN_ENV_FILE:-$ROOT_DIR/.env.bln}"
+            # The smoke test's BLN payee: a second node, read only by the script.
+            export KONDUIT_BLN_PAYEE_ENV_FILE="''${KONDUIT_BLN_PAYEE_ENV_FILE:-$ROOT_DIR/.env.bln.payee}"
             export KONDUIT_FX_EVERY=10m
             source <(cardonnay control print-env -i "$CARDONNAY_TESTNET_ID" -w "$TESTNET_DIR")
             NODE_SOCKET_DIR="''${CARDANO_NODE_SOCKET_PATH%/*}"
@@ -104,9 +107,9 @@
             export CARDANO_NODE_CONFIG_PATH="$NODE_SOCKET_DIR/config-''${NODE_SOCKET_NAME%.socket}.json"
             export CARDANO_NODE_NETWORK_ID=42
             export KONDUIT_VALIDATOR_HASH="$(jq -r '.validators[0].hash' "$ROOT_DIR/packages/kernel/plutus.json")"
-            export FAUCET_ADDR_FILE="$TESTNET_DIR/faucet.addr"
-            export FAUCET_SKEY_FILE="$TESTNET_DIR/faucet.skey"
-            export FAUCET_WALLET_FILE="$TESTNET_DIR/faucet.wallet"
+            export FAUCET_ADDR_FILE="$KONDUIT_CONFIGS_DIR/faucet.addr"
+            export FAUCET_SKEY_FILE="$KONDUIT_CONFIGS_DIR/faucet.skey"
+            export FAUCET_WALLET_FILE="$KONDUIT_CONFIGS_DIR/faucet.wallet"
             export PROCESS_COMPOSE_YAML=${process-compose-yaml}
             export PC_PORT_NUM=8100
           '';

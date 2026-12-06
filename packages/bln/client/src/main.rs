@@ -82,6 +82,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
             println!("{}", serde_json::to_string_pretty(&invoice)?);
         }
+        Cmd::InvoiceStatus {
+            invoice,
+            payment_hash,
+        } => {
+            let client = config.build()?;
+            let payment_hash: [u8; 32] = match (invoice, payment_hash) {
+                (Some(invoice), _) => {
+                    Invoice::try_from(&invoice)
+                        .map_err(|_| "Failed to parse BOLT11 invoice")?
+                        .payment_hash
+                }
+                (None, Some(hash)) => hex::decode(hash)?
+                    .try_into()
+                    .map_err(|_| "payment hash must be 32 bytes")?,
+                (None, None) => unreachable!("clap requires --invoice or --payment-hash"),
+            };
+            let status = client.invoice_status(payment_hash).await?;
+            println!("{}", serde_json::to_string_pretty(&status)?);
+        }
         Cmd::Quote { invoice } => {
             let client = config.build()?;
             let parsed_invoice =

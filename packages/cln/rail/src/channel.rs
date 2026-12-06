@@ -354,7 +354,7 @@ impl Client {
             inbound,
             instruction,
         };
-        self.post(&format!("/pay/{rail}/pay"), &req, auth).await
+        self.post(&format!("/pay/{rail}/commit"), &req, auth).await
     }
 
     pub async fn squash(
