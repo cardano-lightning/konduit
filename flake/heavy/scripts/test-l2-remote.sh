@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Repeat the L2 tests from note-test-against-remote-process-compose.md:
+# Repeat the L2 tests from docs/notes/test-against-remote-process-compose.md:
 # one cln payment (consumer -> gateway -> merchant) and one bln payment,
 # each checked against its lock. Any failure exits non-zero with a "FAIL:" line.
 #

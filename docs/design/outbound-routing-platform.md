@@ -211,7 +211,7 @@ an object safe trait over bytes and boxed futures, which deserializes each instr
 ### Problem
 
 The enums are the trait's, and carry no HTTP.
-Slug and status are the boundary's mapping, applied by konduit as a problem leaves over HTTP, per [ADR 10](./docs/adrs/10-problem-details.md). Slugs are stable across rails.
+Slug and status are the boundary's mapping, applied by konduit as a problem leaves over HTTP, per [ADR 10](../adrs/10-problem-details.md). Slugs are stable across rails.
 The sets are distinct, so they are separate types: what blocks a quote also blocks a commit before anything is sent, and what fails after is of another kind entirely.
 
 `QuoteProblem`, also every way a commit fails before sending:
