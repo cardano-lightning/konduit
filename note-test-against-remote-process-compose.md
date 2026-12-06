@@ -328,4 +328,5 @@ including wasm, was not rebuilt after the `uplc` bump):
   cost model instead of the evaluator's default.
 - `Cargo.toml` / `Cargo.lock`: `uplc` 1.1.24, `bitvec` 1.1.1.
 - Also noted: `tx2`'s `StagedTx::build` maps every builder error to `BuildError::Balancing`
-  and drops the cause; worth keeping the cause so errors like the above show up.
+  and drops the cause; worth keeping the cause so errors like the above show up. Fixed
+  2026-12-06: now `BuildError::Build(String)` with the full chain, script traces included.

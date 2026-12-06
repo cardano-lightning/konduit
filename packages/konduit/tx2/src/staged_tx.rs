@@ -31,8 +31,10 @@ pub enum BuildError {
     MissingUtxo,
     #[error(transparent)]
     Fuel(#[from] fuel::SelectError),
-    #[error("cannot balance tx")]
-    Balancing,
+    /// The builder failed: balancing, script evaluation, or anything else. Carries the full
+    /// error chain (as text, to keep this `Clone`), script traces included.
+    #[error("cannot build tx: {0}")]
+    Build(String),
 }
 
 /// The "Stage" artifact of the pipeline:
@@ -268,7 +270,7 @@ impl StagedTx {
                     .ok()
             },
         )
-        .map_err(|_err| BuildError::Balancing)?;
+        .map_err(|err| BuildError::Build(format!("{err:#}")))?;
 
         self.wills.clear();
         self.opens.clear();
