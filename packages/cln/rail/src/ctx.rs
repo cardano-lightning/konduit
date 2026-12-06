@@ -25,10 +25,8 @@ use konduit_core::Keytag;
 use konduit_core::{
     ChequeBody, Duration, Lock, Secret, Squash, SquashBody, Verified, VerifyingKey,
 };
-use konduit_l2_dto::pay::Response as PayOutcome;
-use konduit_rail::{
-    Constraints, Outcome, PreProblem, QuoteProblem, Quoted, Rail, Relative, Resolution,
-};
+use konduit_l2_dto::commit::Response as PayOutcome;
+use konduit_rail::{Rail, Relative, commit, quote};
 
 pub struct Ctx {
     channels: Channels,
@@ -206,18 +204,17 @@ impl Rail for Ctx {
     /// nothing of its own.
     async fn quote(
         &self,
-        amount: u64,
-        instruction: QuoteInstruction,
-    ) -> Result<Quoted, QuoteProblem> {
+        request: quote::Request<Self::QuoteInstruction>,
+    ) -> Result<quote::Response, quote::Error> {
         let channel = self
             .channels
-            .get(&instruction.payee)
-            .map_err(|err| QuoteProblem::Unroutable(err.to_string()))?;
+            .get(&request.instruction.payee)
+            .map_err(|err| quote::Error::Unroutable(err.to_string()))?;
         let quote = channel
-            .quote(amount)
+            .quote(request.amount)
             .await
-            .map_err(|err| QuoteProblem::RailUnavailable(err.to_string()))?;
-        Ok(Quoted {
+            .map_err(|err| quote::Error::RailUnavailable(err.to_string()))?;
+        Ok(quote::Response {
             fee: quote.fee,
             timeout: Relative(Duration::from_millis(quote.relative_timeout)),
         })
@@ -232,30 +229,39 @@ impl Rail for Ctx {
     #[tracing::instrument(
         skip(self),
             fields(
-                ceiling = inbound.amount,
-                amount = instruction.amount,
-            timeout = %inbound.timeout,
-            lock = %inbound.lock,
+                ceiling = request.constraints.amount,
+                amount = request.instruction.amount,
+            timeout = %request.constraints.timeout,
+            lock = %request.constraints.lock,
         )
     )]
-    async fn commit(&self, inbound: Constraints, instruction: CommitInstruction) -> Outcome {
+    async fn commit(
+        &self,
+        request: commit::Request<Self::CommitInstruction>,
+    ) -> Result<commit::Response, commit::Error> {
+        let inbound = request.constraints;
+        let instruction = request.instruction;
         // Constraints first, since refusing them costs nothing and
         // touches no network.
         if instruction.amount > inbound.amount {
-            return Outcome::FailedPre(PreProblem::InsufficientMargin(format!(
+            return Err(commit::BeforeError::InsufficientMargin(format!(
                 "instructed to pay {} with {} claimable net of fee",
                 instruction.amount, inbound.amount
-            )));
+            ))
+            .into());
         }
         if inbound.timeout.is_zero() {
-            return Outcome::FailedPre(PreProblem::InsufficientMargin(
+            return Err(commit::BeforeError::InsufficientMargin(
                 "no time left to make an outbound commitment".to_string(),
-            ));
+            )
+            .into());
         }
         let channel = match self.channels.get(&instruction.payee) {
             Ok(channel) => channel,
             Err(err) => {
-                return Outcome::FailedPre(QuoteProblem::Unroutable(err.to_string()).into());
+                return Err(
+                    commit::BeforeError::Quote(quote::Error::Unroutable(err.to_string())).into(),
+                );
             }
         };
 
@@ -267,15 +273,19 @@ impl Rail for Ctx {
         let peer = match channel.quote(instruction.amount).await {
             Ok(quote) => quote,
             Err(err) => {
-                return Outcome::FailedPre(QuoteProblem::RailUnavailable(err.to_string()).into());
+                return Err(commit::BeforeError::Quote(quote::Error::RailUnavailable(
+                    err.to_string(),
+                ))
+                .into());
             }
         };
         let outbound = instruction.amount.saturating_add(peer.fee);
         if outbound > inbound.amount {
-            return Outcome::FailedPre(PreProblem::InsufficientMargin(format!(
+            return Err(commit::BeforeError::InsufficientMargin(format!(
                 "paying {} costs {outbound} with the peer's fee, with {} claimable net of ours",
                 instruction.amount, inbound.amount
-            )));
+            ))
+            .into());
         }
 
         // Our receipt tracking is in-memory only, so it can lag behind
@@ -283,7 +293,9 @@ impl Rail for Ctx {
         // restart). Recover it before proposing an index, so we don't
         // propose one that collides with state the partner has seen.
         if let Err(err) = self.recover_receipt(&channel).await {
-            return Outcome::FailedPre(QuoteProblem::RailUnavailable(err.to_string()).into());
+            return Err(
+                commit::BeforeError::Quote(quote::Error::RailUnavailable(err.to_string())).into(),
+            );
         }
 
         let timeout = inbound.timeout.absolute(now());
@@ -304,8 +316,11 @@ impl Rail for Ctx {
             // Nothing is sent, so the claim is given up and a retry
             // under this lock is free to proceed.
             self.commits.release(&inbound.lock);
-            return Outcome::FailedPre(
-                QuoteProblem::RailUnavailable(format!("outbound channel: {err}")).into(),
+            return Err(
+                commit::BeforeError::Quote(quote::Error::RailUnavailable(format!(
+                    "outbound channel: {err}"
+                )))
+                .into(),
             );
         }
 
@@ -316,11 +331,11 @@ impl Rail for Ctx {
             Err(err) => {
                 // Dispatched. Whether it paid is not ours to say.
                 tracing::warn!("outbound commit unanswered, reporting pending: {err}");
-                return Outcome::Pending;
+                return Ok(commit::Response::Pending);
             }
         };
         let PayOutcome::Success(secret) = outcome else {
-            return Outcome::Pending;
+            return Ok(commit::Response::Pending);
         };
 
         // Cache the secret before anything can squash the unlocked
@@ -335,11 +350,11 @@ impl Rail for Ctx {
         // but in the background: the caller is waiting on this answer and
         // doesn't need to wait on that round-trip too.
         self.spawn_dispatch_squash(&channel);
-        Outcome::Success(secret)
+        Ok(commit::Response::Success(secret))
     }
 
     /// Delayed resolution for a lock this rail committed under.
-    async fn reveal(&self, lock: &Lock) -> Resolution {
+    async fn reveal(&self, lock: &Lock) -> commit::Resolution {
         if let Some(commit) = self.commits.get(lock) {
             return commit.resolution(now());
         }
@@ -351,8 +366,8 @@ impl Rail for Ctx {
             .iter()
             .find_map(|(_, channel)| channel.reveal(lock))
         {
-            Some(secret) => Resolution::Success(secret),
-            None => Resolution::Unknown,
+            Some(secret) => commit::Resolution::Success(secret),
+            None => commit::Resolution::Unknown,
         }
     }
 }

@@ -42,7 +42,7 @@ use cardano_connector::CardanoConnector;
 use cardano_wallet::Wallet;
 use http_client::{Transport, codec};
 use konduit_core::VerifyingKey;
-use konduit_l2_dto::{info, pay, quote, squash};
+use konduit_l2_dto::{commit, info, quote, squash};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How to reach an adaptor, given its url.
@@ -510,20 +510,20 @@ where
         Ok(quoted)
     }
 
-    /// Pays `quote`. Refused if `lock` was already signed for another cheque; the same
+    /// Commits `quote`. Refused if `lock` was already signed for another cheque; the same
     /// cheque may be signed again. The stub is on record before the cheque leaves.
-    pub async fn pay(
+    pub async fn commit(
         &mut self,
         keytag: &Keytag,
         rail: &str,
         lock: Lock,
         quote: &quote::Response,
         instruction: Vec<u8>,
-    ) -> Result<pay::Response> {
+    ) -> Result<commit::Response> {
         let url = self.serving(keytag).await?;
         let signer = self.keyring.signer(&keytag.split().0)?;
         let outcome = l2_for(&mut self.adaptors, &signer, &url, keytag)?
-            .pay(&mut self.book, rail, lock, quote, instruction)
+            .commit(&mut self.book, rail, lock, quote, instruction)
             .await?;
         log_l2(
             &mut self.cache,

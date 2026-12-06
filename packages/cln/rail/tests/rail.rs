@@ -5,7 +5,7 @@
 use cln_dto::{commit::Request as CommitInstruction, quote::Request as QuoteInstruction};
 use cln_rail::{Channels, Commits, Ctx, Signer, signer};
 use konduit_core::{Duration, Lock, SigningKey};
-use konduit_rail::{Constraints, Outcome, Rail, Registry, Relative, Resolution};
+use konduit_rail::{Constraints, Rail, Registry, Relative, commit, quote};
 
 /// A rail with no outbound peers at all.
 fn rail() -> Ctx {
@@ -43,12 +43,12 @@ fn constraints(timeout: Relative) -> Constraints {
 #[tokio::test]
 async fn a_payee_with_no_channel_is_unroutable() {
     let outcome = rail()
-        .commit(constraints(Relative::from_secs(60)), commit_instruction())
+        .commit(commit::Request {
+            constraints: constraints(Relative::from_secs(60)),
+            instruction: commit_instruction(),
+        })
         .await;
-    match outcome {
-        Outcome::FailedPre(problem) => assert_eq!(problem.slug(), "unroutable"),
-        other => panic!("expected FailedPre, got {other:?}"),
-    }
+    assert_eq!(outcome.unwrap_err().slug(), "unroutable");
 }
 
 #[tokio::test]
@@ -57,12 +57,12 @@ async fn no_time_left_is_insufficient_margin() {
     // to commit within. The rail keeps no margin of its own, but it
     // still cannot write a cheque that has already elapsed.
     let outcome = rail()
-        .commit(constraints(Relative::from_secs(0)), commit_instruction())
+        .commit(commit::Request {
+            constraints: constraints(Relative::from_secs(0)),
+            instruction: commit_instruction(),
+        })
         .await;
-    match outcome {
-        Outcome::FailedPre(problem) => assert_eq!(problem.slug(), "insufficient-margin"),
-        other => panic!("expected FailedPre, got {other:?}"),
-    }
+    assert_eq!(outcome.unwrap_err().slug(), "insufficient-margin");
 }
 
 #[tokio::test]
@@ -73,19 +73,22 @@ async fn paying_more_than_the_constraints_allow_is_refused() {
         payee: payee(),
         amount: 1_001,
     };
-    match rail()
-        .commit(constraints(Relative::from_secs(60)), over)
-        .await
-    {
-        Outcome::FailedPre(problem) => assert_eq!(problem.slug(), "insufficient-margin"),
-        other => panic!("expected FailedPre, got {other:?}"),
-    }
+    let outcome = rail()
+        .commit(commit::Request {
+            constraints: constraints(Relative::from_secs(60)),
+            instruction: over,
+        })
+        .await;
+    assert_eq!(outcome.unwrap_err().slug(), "insufficient-margin");
 }
 
 #[tokio::test]
 async fn an_unroutable_quote_is_not_a_rail_fault() {
     let problem = rail()
-        .quote(1_000, quote_instruction())
+        .quote(quote::Request {
+            amount: 1_000,
+            instruction: quote_instruction(),
+        })
         .await
         .expect_err("no channel to quote over");
     assert_eq!(problem.slug(), "unroutable");
@@ -93,7 +96,10 @@ async fn an_unroutable_quote_is_not_a_rail_fault() {
 
 #[tokio::test]
 async fn a_lock_never_committed_is_unknown() {
-    assert_eq!(rail().reveal(&Lock([2; 32])).await, Resolution::Unknown);
+    assert_eq!(
+        rail().reveal(&Lock([2; 32])).await,
+        commit::Resolution::Unknown
+    );
 }
 
 #[tokio::test]
@@ -109,12 +115,12 @@ async fn the_rail_registers_as_cln() {
     let outcome = registry
         .get("cln")
         .unwrap()
-        .commit(constraints(Relative::from_secs(60)), &instruction)
+        .commit(commit::Request {
+            constraints: constraints(Relative::from_secs(60)),
+            instruction: &instruction,
+        })
         .await;
-    match outcome {
-        Outcome::FailedPre(problem) => assert_eq!(problem.slug(), "unroutable"),
-        other => panic!("expected FailedPre, got {other:?}"),
-    }
+    assert_eq!(outcome.unwrap_err().slug(), "unroutable");
 }
 
 #[test]
@@ -134,14 +140,14 @@ fn a_secret_is_cached_as_long_as_the_commitment_it_unlocked() {
     // paying again or erroring.
     assert!(matches!(
         commits.claim(lock, Commit::new(2, 1_000, timeout)),
-        Claim::Existing(Outcome::Pending)
+        Claim::Existing(Ok(commit::Response::Pending))
     ));
 
     let secret = Secret([4; 32]);
     commits.resolve(&lock, secret).unwrap();
     assert!(matches!(
         commits.claim(lock, Commit::new(2, 1_000, timeout)),
-        Claim::Existing(Outcome::Success(s)) if s == secret
+        Claim::Existing(Ok(commit::Response::Success(s))) if s == secret
     ));
 
     commits.prune(Duration::from_secs(99));

@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::anyhow;
 use http_client::Transport;
-use konduit_l2_dto::{info, pay, quote, receipt, squash};
+use konduit_l2_dto::{commit, info, quote, receipt, squash};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 /// How much longer than the quoted minimum a cheque is written for, to
@@ -66,14 +66,14 @@ where
     ///
     /// Callers that keep their own state use [`Self::prepare`] and
     /// [`Self::send`] directly, saving in between.
-    pub async fn pay(
+    pub async fn commit(
         &self,
         book: &mut BookKeeper,
         rail: &str,
         lock: Lock,
         quote: &quote::Response,
         instruction: Vec<u8>,
-    ) -> anyhow::Result<pay::Response> {
+    ) -> anyhow::Result<commit::Response> {
         let now = now();
         book.gc(now)?;
         let (locked, stub) = self.prepare(book, lock, quote, now).await?;
@@ -125,8 +125,8 @@ where
         rail: &str,
         locked: Locked,
         instruction: Vec<u8>,
-    ) -> anyhow::Result<pay::Response> {
-        self.adaptor.pay(rail, locked, instruction).await
+    ) -> anyhow::Result<commit::Response> {
+        self.adaptor.commit(rail, locked, instruction).await
     }
 
     pub async fn squash(&self, squash_body: SquashBody) -> anyhow::Result<squash::Response> {

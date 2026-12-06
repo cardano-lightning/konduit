@@ -30,6 +30,27 @@ pub struct CreatedInvoice {
     pub bolt11: String,
 }
 
+/// Where an invoice this node issued stands, as the payee sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvoiceState {
+    /// Not paid yet. Includes LND's held-but-unsettled `ACCEPTED`.
+    Open,
+    Paid,
+    Expired,
+    Canceled,
+}
+
+/// The payee's view of one of its own invoices.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InvoiceStatus {
+    pub state: InvoiceState,
+    /// What actually arrived, which may exceed the invoice amount.
+    pub amount_received_msat: Option<u64>,
+    /// Hex preimage. Present once paid.
+    pub preimage: Option<String>,
+}
+
 #[allow(clippy::double_must_use)] // async_trait adds must_use to its generated Future return type.
 #[async_trait]
 pub trait Api: Send + Sync {
@@ -38,6 +59,13 @@ pub trait Api: Send + Sync {
 
     /// Create an invoice for receiving a fixed amount.
     async fn create_invoice(&self, request: CreateInvoiceRequest) -> crate::Result<CreatedInvoice>;
+
+    /// Look up an invoice this node issued, by payment hash. Read-only.
+    async fn invoice_status(&self, _payment_hash: [u8; 32]) -> crate::Result<InvoiceStatus> {
+        Err(crate::Error::Unsupported(
+            "this backend cannot look up invoices".into(),
+        ))
+    }
 
     /// Get a quote for paying an invoice.
     async fn quote(&self, quote_request: QuoteRequest) -> crate::Result<QuoteResponse>;

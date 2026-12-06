@@ -11,7 +11,7 @@ use bln_dto::{CommitInstruction, QuoteInstruction};
 use bln_sdk::types::RouteHint;
 use konduit_core::Lock;
 use konduit_rail::fx::{self, Fx};
-use konduit_rail::{Constraints, Outcome, PreProblem, QuoteProblem, Quoted, Rail, Resolution};
+use konduit_rail::{Rail, commit, quote};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -35,17 +35,16 @@ impl Rail for Bln {
 
     async fn quote(
         &self,
-        amount: u64,
-        instruction: Self::QuoteInstruction,
-    ) -> Result<Quoted, QuoteProblem> {
-        let invoice = parse_invoice(&instruction.invoice)?;
+        request: quote::Request<Self::QuoteInstruction>,
+    ) -> Result<quote::Response, quote::Error> {
+        let invoice = parse_invoice(&request.instruction.invoice)?;
         let outbound_ceiling = self
             .fx
-            .inbound_to_outbound(amount)
+            .inbound_to_outbound(request.amount)
             .await
             .map_err(fx_problem)?;
         if invoice.amount_msat > outbound_ceiling {
-            return Err(QuoteProblem::Unroutable(
+            return Err(quote::Error::Unroutable(
                 "invoice amount exceeds the requested inbound amount after FX conversion".into(),
             ));
         }
@@ -57,7 +56,7 @@ impl Rail for Bln {
         if response.amount_msat != invoice.amount_msat
             || response.payee != invoice.payee_compressed.serialize()
         {
-            return Err(QuoteProblem::RailUnavailable(
+            return Err(quote::Error::RailUnavailable(
                 "Lightning backend returned a quote for a different invoice".into(),
             ));
         }
@@ -72,17 +71,17 @@ impl Rail for Bln {
             fee
         } else {
             fee.checked_add(1).ok_or_else(|| {
-                QuoteProblem::AmountOutOfRange("converted fee overflows lovelace".into())
+                quote::Error::AmountOutOfRange("converted fee overflows lovelace".into())
             })?
         };
         let timeout = invoice_timeout(&invoice, response.relative_timeout)
-            .ok_or_else(|| QuoteProblem::Unroutable("invoice has expired".into()))?;
+            .ok_or_else(|| quote::Error::Unroutable("invoice has expired".into()))?;
         if timeout.is_zero() {
-            return Err(QuoteProblem::Unroutable(
+            return Err(quote::Error::Unroutable(
                 "no payment timeout remains before invoice expiry".into(),
             ));
         }
-        Ok(Quoted {
+        Ok(quote::Response {
             fee,
             timeout: konduit_rail::Relative::from_millis(
                 u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
@@ -90,48 +89,57 @@ impl Rail for Bln {
         })
     }
 
-    async fn commit(&self, inbound: Constraints, instruction: Self::CommitInstruction) -> Outcome {
-        let invoice = match parse_invoice(&instruction.invoice) {
+    async fn commit(
+        &self,
+        request: commit::Request<Self::CommitInstruction>,
+    ) -> Result<commit::Response, commit::Error> {
+        let inbound = request.constraints;
+        let invoice = match parse_invoice(&request.instruction.invoice) {
             Ok(invoice) => invoice,
-            Err(problem) => return Outcome::FailedPre(problem.into()),
+            Err(problem) => return Err(commit::BeforeError::Quote(problem).into()),
         };
         if invoice.payment_hash != inbound.lock.0 {
-            return Outcome::FailedPre(PreProblem::Quote(QuoteProblem::Unroutable(
+            return Err(commit::BeforeError::Quote(quote::Error::Unroutable(
                 "invoice payment hash does not match inbound lock".to_string(),
-            )));
+            ))
+            .into());
         }
         let outbound_ceiling = match self.fx.inbound_to_outbound(inbound.amount).await {
             Ok(amount) => amount,
-            Err(error) => return Outcome::FailedPre(PreProblem::Quote(fx_problem(error))),
+            Err(error) => return Err(commit::BeforeError::Quote(fx_problem(error)).into()),
         };
         if invoice.amount_msat > outbound_ceiling {
-            return Outcome::FailedPre(PreProblem::Quote(QuoteProblem::Unroutable(
+            return Err(commit::BeforeError::Quote(quote::Error::Unroutable(
                 "invoice amount exceeds the authorized inbound amount after FX conversion".into(),
-            )));
+            ))
+            .into());
         }
         let available_fee_msat = outbound_ceiling - invoice.amount_msat;
         let route_quote = match self.api.quote(quote_request(&invoice)).await {
             Ok(quote) => quote,
             // A quote is read-only: failure is certain to precede payment dispatch.
-            Err(error) => return Outcome::FailedPre(PreProblem::Quote(api_problem(error))),
+            Err(error) => return Err(commit::BeforeError::Quote(api_problem(error)).into()),
         };
         let remaining_timeout = match invoice_timeout(&invoice, route_quote.relative_timeout) {
             Some(timeout) => timeout,
             None => {
-                return Outcome::FailedPre(PreProblem::Quote(QuoteProblem::Unroutable(
+                return Err(commit::BeforeError::Quote(quote::Error::Unroutable(
                     "invoice is expired or has no remaining payment timeout".into(),
-                )));
+                ))
+                .into());
             }
         };
         if remaining_timeout > *inbound.timeout.0 {
-            return Outcome::FailedPre(PreProblem::Quote(QuoteProblem::Unroutable(
+            return Err(commit::BeforeError::Quote(quote::Error::Unroutable(
                 "payment route timeout exceeds the inbound cheque timeout".into(),
-            )));
+            ))
+            .into());
         }
         if route_quote.fee_msat > available_fee_msat {
-            return Outcome::FailedPre(PreProblem::Quote(QuoteProblem::Unroutable(
+            return Err(commit::BeforeError::Quote(quote::Error::Unroutable(
                 "current Lightning fee exceeds the authorized maximum".into(),
-            )));
+            ))
+            .into());
         }
         // Reuse the current route quote but replace its fee with the maximum
         // authorized by the cheque. The backend enforces this as an absolute cap.
@@ -148,39 +156,39 @@ impl Rail for Bln {
         {
             Ok(response) => match response.secret {
                 Some(secret) if payment_hash(&secret) == invoice.payment_hash => {
-                    Outcome::Success(konduit_core::Secret(secret))
+                    Ok(commit::Response::Success(konduit_core::Secret(secret)))
                 }
-                Some(_) => Outcome::Pending,
-                None => Outcome::Pending,
+                Some(_) => Ok(commit::Response::Pending),
+                None => Ok(commit::Response::Pending),
             },
             // A REST failure can happen after dispatch reached the node.
             // Let reveal recover the result rather than release the cheque.
-            Err(_) => Outcome::Pending,
+            Err(_) => Ok(commit::Response::Pending),
         }
     }
 
-    async fn reveal(&self, lock: &Lock) -> Resolution {
+    async fn reveal(&self, lock: &Lock) -> commit::Resolution {
         match self.api.reveal(RevealRequest { lock: lock.0 }).await {
             Ok(response) => match response.secret {
                 Some(secret) if payment_hash(&secret) == lock.0 => {
-                    Resolution::Success(konduit_core::Secret(secret))
+                    commit::Resolution::Success(konduit_core::Secret(secret))
                 }
-                Some(_) => Resolution::Failed(konduit_rail::PostProblem::OutboundRejected(
+                Some(_) => commit::Resolution::Failed(commit::AfterError::OutboundRejected(
                     "backend returned a preimage that does not match the payment hash".into(),
                 )),
-                None => Resolution::Unknown,
+                None => commit::Resolution::Unknown,
             },
-            Err(_) => Resolution::Pending,
+            Err(_) => commit::Resolution::Pending,
         }
     }
 }
 
-fn fx_problem(error: fx::Error) -> QuoteProblem {
-    QuoteProblem::FxUnavailable(error.to_string())
+fn fx_problem(error: fx::Error) -> quote::Error {
+    quote::Error::FxUnavailable(error.to_string())
 }
 
-fn parse_invoice(invoice: &str) -> Result<Invoice, QuoteProblem> {
-    Invoice::from_str(invoice).map_err(|error| QuoteProblem::Unroutable(error.to_string()))
+fn parse_invoice(invoice: &str) -> Result<Invoice, quote::Error> {
+    Invoice::from_str(invoice).map_err(|error| quote::Error::Unroutable(error.to_string()))
 }
 
 fn quote_request(invoice: &Invoice) -> QuoteRequest {
@@ -212,13 +220,13 @@ fn payment_hash(secret: &[u8; 32]) -> [u8; 32] {
     bitcoin::hashes::sha256::Hash::hash(secret).to_byte_array()
 }
 
-fn api_problem(error: bln_client::Error) -> QuoteProblem {
+fn api_problem(error: bln_client::Error) -> quote::Error {
     match error {
         bln_client::Error::ApiError {
             status: 404,
             message,
-        } => QuoteProblem::Unroutable(message),
-        other => QuoteProblem::RailUnavailable(other.to_string()),
+        } => quote::Error::Unroutable(message),
+        other => quote::Error::RailUnavailable(other.to_string()),
     }
 }
 
@@ -233,6 +241,7 @@ mod tests {
         CreateInvoiceRequest, CreatedInvoice, Health,
         types::{PayResponse, QuoteResponse, RevealResponse},
     };
+    use konduit_rail::Constraints;
     use std::sync::Mutex;
 
     struct IdentityFx;
@@ -363,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn converter_failure_becomes_the_rail_fx_problem() {
+    fn converter_failure_becomes_a_quote_error() {
         let problem = fx_problem(fx::Error::Unavailable("no rate data".to_string()));
         assert_eq!(problem.slug(), "fx-unavailable");
         assert_eq!(problem.status(), 503);
@@ -374,18 +383,21 @@ mod tests {
         let (invoice, secret, lock) = signed_invoice();
         let (rail, _) = test_rail(secret, lock);
         let quoted = rail
-            .quote(
-                100_000,
-                QuoteInstruction {
+            .quote(quote::Request {
+                amount: 100_000,
+                instruction: QuoteInstruction {
                     invoice: invoice.clone(),
                 },
-            )
+            })
             .await
             .unwrap();
         assert_eq!(quoted.fee, 11, "one unit covers integer FX truncation");
 
         let too_small = rail
-            .quote(99_999, QuoteInstruction { invoice })
+            .quote(quote::Request {
+                amount: 99_999,
+                instruction: QuoteInstruction { invoice },
+            })
             .await
             .unwrap_err();
         assert_eq!(too_small.slug(), "unroutable");
@@ -395,17 +407,20 @@ mod tests {
     async fn commit_caps_backend_fee_and_validates_the_returned_preimage() {
         let (invoice, secret, lock) = signed_invoice();
         let (rail, api) = test_rail(secret, lock);
-        let outcome = rail
-            .commit(
-                Constraints {
+        let response = rail
+            .commit(commit::Request {
+                constraints: Constraints {
                     amount: 105_000,
                     timeout: konduit_rail::Relative::from_secs(60),
                     lock: Lock(lock),
                 },
-                CommitInstruction { invoice },
-            )
+                instruction: CommitInstruction { invoice },
+            })
             .await;
-        assert_eq!(outcome, Outcome::Success(konduit_core::Secret(secret)));
+        assert_eq!(
+            response,
+            Ok(commit::Response::Success(konduit_core::Secret(secret)))
+        );
         assert_eq!(*api.committed_fee_cap.lock().unwrap(), Some(5_000));
     }
 
@@ -414,16 +429,16 @@ mod tests {
         let (invoice, secret, lock) = signed_invoice();
         let (rail, api) = test_rail(secret, lock);
         let outcome = rail
-            .commit(
-                Constraints {
+            .commit(commit::Request {
+                constraints: Constraints {
                     amount: 105_000,
                     timeout: konduit_rail::Relative::from_secs(60),
                     lock: Lock([0; 32]),
                 },
-                CommitInstruction { invoice },
-            )
+                instruction: CommitInstruction { invoice },
+            })
             .await;
-        assert!(matches!(outcome, Outcome::FailedPre(_)));
+        assert!(matches!(outcome, Err(commit::Error::Before(_))));
         assert_eq!(*api.committed_fee_cap.lock().unwrap(), None);
     }
 
@@ -434,7 +449,7 @@ mod tests {
         let (rail, _) = test_rail([0x99; 32], parsed.payment_hash);
         assert!(matches!(
             rail.reveal(&Lock(lock)).await,
-            Resolution::Failed(_)
+            commit::Resolution::Failed(_)
         ));
     }
 }

@@ -731,7 +731,7 @@ impl Cli {
 
                 konduit_client::rail::cln::ensure_unexpired(&invoice)?;
                 let outcome = session
-                    .pay(tag, RESERVED_NAME, invoice.lock, &quote, Vec::new())
+                    .commit(tag, RESERVED_NAME, invoice.lock, &quote, Vec::new())
                     .await?;
 
                 let squashed = self.settle(&mut session).await?;
@@ -769,7 +769,7 @@ impl Cli {
                 cln::ensure_unexpired(&invoice)?;
                 let commit = cln::commit_instruction(invoice.payee, invoice.amount)?;
                 let outcome = session
-                    .pay(tag, cln::RAIL, invoice.lock, &quote, commit)
+                    .commit(tag, cln::RAIL, invoice.lock, &quote, commit)
                     .await?;
 
                 let squashed = self.settle(&mut session).await?;
@@ -798,7 +798,7 @@ impl Cli {
 
                 let commit = bln::commit_instruction(invoice.clone())?;
                 let outcome = session
-                    .pay(tag, bln::RAIL, Lock(parsed.payment_hash), &quote, commit)
+                    .commit(tag, bln::RAIL, Lock(parsed.payment_hash), &quote, commit)
                     .await?;
 
                 let squashed = self.settle(&mut session).await?;

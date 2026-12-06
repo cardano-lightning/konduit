@@ -20,12 +20,12 @@
 #
 # Output discipline: stdout is nothing but `export` lines, so it can be
 # sourced or eval'd; the narration and the suggested commands go to
-# stderr. The same exports are written to $RUN_DIR/cln-channels.env.
+# stderr. The same exports are written to $KONDUIT_CONFIGS_DIR/cln-channels.env.
 #
 # Usage:
 #   flake/heavy/scripts/fund-cln-wallets.sh              # fund, then print
 #   eval "$(flake/heavy/scripts/fund-cln-wallets.sh)"    # ... and load into this shell
-#   source "$RUN_DIR/cln-channels.env"       # reload later, no funding
+#   source "$KONDUIT_CONFIGS_DIR/cln-channels.env"       # reload later, no funding
 #   flake/heavy/scripts/fund-cln-wallets.sh --print-only # resolve and print, fund nothing
 #
 # Env knobs:
@@ -35,6 +35,8 @@
 #                             consumer-gateway-2 / gateway-merchant-2
 #   CONSUMER_GATEWAY_TAG_ASCII / GATEWAY_MERCHANT_TAG_ASCII
 #                             override a tag name outright
+#   WALLET_MIN_LOVELACE (default 15000000)  fund a wallet holding less
+#   WALLET_FUNDS        (default 50000000)  lovelace sent when funding
 #
 # Only the default tag names are wired into the CLN rail configs, so channels
 # on other tags are ordinary Konduit channels that the CLN demo won't route
@@ -70,8 +72,9 @@ CHANNEL_ADA="${CHANNEL_ADA:-10}"
 TAG_SUFFIX="${TAG_SUFFIX:-}"
 CONSUMER_GATEWAY_TAG_ASCII="${CONSUMER_GATEWAY_TAG_ASCII:-consumer-gateway$TAG_SUFFIX}"
 GATEWAY_MERCHANT_TAG_ASCII="${GATEWAY_MERCHANT_TAG_ASCII:-gateway-merchant$TAG_SUFFIX}"
-WALLET_MIN_LOVELACE=15000000 # channel amount + buffer/fees headroom
-WALLET_FUNDS=50000000
+# Overridable so add-channel-funds.sh can top a wallet up for a larger add.
+WALLET_MIN_LOVELACE="${WALLET_MIN_LOVELACE:-15000000}" # channel amount + buffer/fees headroom
+WALLET_FUNDS="${WALLET_FUNDS:-50000000}"
 
 say() { echo "$@" >&2; }
 
@@ -213,7 +216,11 @@ GATEWAY_MERCHANT_TAG="$(tag_hex "$GATEWAY_MERCHANT_TAG_ASCII")"
 CONSUMER_GATEWAY_OPEN="$(open_csv "$GATEWAY_URL" "$CONSUMER_GATEWAY_TAG")"
 GATEWAY_MERCHANT_OPEN="$(open_csv "$MERCHANT_URL" "$GATEWAY_MERCHANT_TAG")"
 
-ENV_FILE="${RUN_DIR:-./.run}/cln-channels.env"
+ENV_FILE="${KONDUIT_CONFIGS_DIR:-${RUN_DIR:-./.run}/configs}/cln-channels.env"
+mkdir -p "$(dirname "$ENV_FILE")"
+# carries wallet keys: owner-only
+(umask 077; : > "$ENV_FILE")
+chmod 600 "$ENV_FILE"
 
 # stdout: exports only, so this is sourceable as-is.
 {

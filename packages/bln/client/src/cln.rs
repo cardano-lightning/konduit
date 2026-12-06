@@ -1,5 +1,5 @@
 use crate::{
-    Api, CreateInvoiceRequest, CreatedInvoice, Error, Health,
+    Api, CreateInvoiceRequest, CreatedInvoice, Error, Health, InvoiceState, InvoiceStatus,
     api::validate_commit_quote,
     types::{PayRequest, PayResponse, QuoteRequest, QuoteResponse, RevealRequest, RevealResponse},
 };
@@ -223,6 +223,60 @@ impl Api for Client {
 
     async fn create_invoice(&self, request: CreateInvoiceRequest) -> crate::Result<CreatedInvoice> {
         Client::create_invoice(self, request).await
+    }
+
+    async fn invoice_status(&self, payment_hash: [u8; 32]) -> crate::Result<InvoiceStatus> {
+        #[derive(serde::Serialize)]
+        struct Request {
+            payment_hash: String,
+        }
+
+        #[derive(Deserialize)]
+        struct Response {
+            invoices: Vec<ListedInvoice>,
+        }
+
+        #[derive(Deserialize)]
+        struct ListedInvoice {
+            status: String,
+            #[serde(default)]
+            amount_received_msat: Option<RpcAmount>,
+            #[serde(default)]
+            payment_preimage: Option<String>,
+        }
+
+        let response: Response = self
+            .execute(self.rpc("listinvoices").json(&Request {
+                payment_hash: hex::encode(payment_hash),
+            }))
+            .await?;
+        let invoice = response
+            .invoices
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::ApiError {
+                status: 404,
+                message: "Core Lightning has no invoice with this payment hash".into(),
+            })?;
+        let state = match invoice.status.as_str() {
+            "unpaid" => InvoiceState::Open,
+            "paid" => InvoiceState::Paid,
+            "expired" => InvoiceState::Expired,
+            other => {
+                return Err(Error::Parse(format!(
+                    "unknown Core Lightning invoice status {other:?}"
+                )));
+            }
+        };
+        let amount_received_msat = invoice
+            .amount_received_msat
+            .map(|amount| amount.to_msat())
+            .transpose()?;
+        Ok(InvoiceStatus {
+            state,
+            amount_received_msat,
+            preimage: invoice.payment_preimage,
+        })
     }
 
     async fn quote(&self, request: QuoteRequest) -> crate::Result<QuoteResponse> {

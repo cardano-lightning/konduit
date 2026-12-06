@@ -1,5 +1,10 @@
 # `problem-details`: Design & Usage
 
+> **Experimental and not the Konduit API error contract.** This crate explores
+> an RFC 9457-based JSON/CBOR error format. The Konduit L2 API currently uses a
+> smaller domain-specific error response; see
+> [ADR 10](../../../docs/adrs/10-problem-details.md) for the adoption decision.
+
 ## Problem
 
 In a multi-crate service, errors need to be:

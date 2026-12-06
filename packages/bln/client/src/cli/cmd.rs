@@ -13,6 +13,17 @@ pub enum Cmd {
         #[arg(long)]
         description: String,
     },
+    /// Look up an invoice this node issued and print whether it has been paid.
+    #[command(group(clap::ArgGroup::new("which").required(true).args(["invoice", "payment_hash"])))]
+    InvoiceStatus {
+        /// BOLT11 invoice this node issued.
+        #[arg(long)]
+        invoice: Option<String>,
+
+        /// Payment hash of the invoice, hex.
+        #[arg(long)]
+        payment_hash: Option<String>,
+    },
     /// Quote an invoice and print the amount and maximum total debit.
     Quote {
         /// BOLT11 invoice to quote.

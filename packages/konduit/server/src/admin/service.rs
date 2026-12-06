@@ -11,7 +11,7 @@ use cardano_sdk::{
     Credential, Hash, Input, Output, ShelleySlotConfig, SigningKey, Slot, VerificationKey,
 };
 use konduit_core::{Keytag, Lock, Secret};
-use konduit_rail::{Registry, Resolution};
+use konduit_rail::{Registry, commit};
 use konduit_tx::{Bounds, KONDUIT_VALIDATOR, NetworkParameters, adaptor::AdaptorPreferences};
 
 use super::{SyncApi, config::Config};
@@ -131,7 +131,7 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
                 continue;
             }
             for (_, rail) in self.rails.iter() {
-                if let Resolution::Success(secret) = rail.reveal(&lock).await {
+                if let commit::Resolution::Success(secret) = rail.reveal(&lock).await {
                     secrets.push(secret);
                     break;
                 }

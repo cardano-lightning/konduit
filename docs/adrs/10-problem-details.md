@@ -17,10 +17,24 @@ HTTP APIs) provides a well-specified, interoperable structure for this.
 This came about during a broader exploration of how to version APIs and their
 error contracts.
 
+The `problem-details` crate family was implemented as an experiment, including
+JSON/CBOR encodings and server integration. It was not integrated into the
+Konduit L2 API. The current domain model and client error handling do not yet
+justify the additional RFC contract, derive system, manifests, and content-type
+negotiation.
+
 ## Decision
 
-We will adopt RFC 9457 as our standard error response format, implemented in a
-`problem-details` family of crates under `packages/util/problem-details/`.
+Defer adopting RFC 9457 for Konduit APIs. The `problem-details` crate family
+remains an experimental, standalone implementation and is not the Konduit L2
+error contract. Konduit will use its small domain-specific error representation
+until there is a concrete interoperability need for RFC 9457.
+
+Domain-problem responses use JSON with `slug`, `status`, and `detail`, even
+when the request used CBOR for its successful-body codec. `slug` is the stable
+machine-readable identifier; `detail` is diagnostic text, not a stable
+contract. The HTTP status is authoritative. This intentionally small response
+is not advertised as RFC 9457 and does not use its media types.
 
 ## Decent, counter, and comments
 
@@ -42,11 +56,14 @@ flags.
 
 ## Status
 
-Proposed
+Accepted (adoption deferred)
 
 ## Consequences
 
-- **Positive**: Consistent, spec-backed error responses across all HTTP APIs.
-- **Positive**: Clean target boundary — wasm consumers depend only on `wire`.
-- **Negative**: Small overhead of an additional crate family for what might
-  otherwise be inline error types.
+- **Positive**: The live API remains focused on the domain errors it currently
+  produces and on the client behavior it currently supports.
+- **Negative**: Konduit errors are not RFC 9457 responses and should not be
+  presented as such.
+- **Negative**: The experimental helper crate remains in the workspace for its
+  optional users, so its existence can still be mistaken for an adopted API
+  standard unless its status is made explicit.

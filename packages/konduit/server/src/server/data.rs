@@ -7,10 +7,9 @@ use crate::{
 };
 use cln_dto::invoice;
 use konduit_core::{Keytag, Receipt, Squash};
-use konduit_l2_dto::{info, pay, quote, squash};
+use konduit_l2_dto::{commit, info, quote, squash};
 use konduit_rail::{
-    Encoded, Outcome, PostProblem, PreProblem, QuoteProblem, Quoted, RESERVED_NAME, Registry,
-    Relative,
+    Encoded, RESERVED_NAME, Registry, Relative, commit as rail_commit, quote as rail_quote,
 };
 /// Actix web server "Data" ie the context of handlers.
 use std::sync::Arc;
@@ -65,8 +64,8 @@ pub enum Error {
     Other,
 }
 
-impl From<QuoteProblem> for Error {
-    fn from(problem: QuoteProblem) -> Self {
+impl From<rail_quote::Error> for Error {
+    fn from(problem: rail_quote::Error) -> Self {
         Error::Problem {
             slug: problem.slug(),
             status: problem.status(),
@@ -75,18 +74,8 @@ impl From<QuoteProblem> for Error {
     }
 }
 
-impl From<PreProblem> for Error {
-    fn from(problem: PreProblem) -> Self {
-        Error::Problem {
-            slug: problem.slug(),
-            status: problem.status(),
-            detail: problem.to_string(),
-        }
-    }
-}
-
-impl From<PostProblem> for Error {
-    fn from(problem: PostProblem) -> Self {
+impl From<rail_commit::Error> for Error {
+    fn from(problem: rail_commit::Error) -> Self {
         Error::Problem {
             slug: problem.slug(),
             status: problem.status(),
@@ -224,7 +213,7 @@ impl Data {
     ) -> Result<quote::Response, Error> {
         let channel = self.channel(keytag)?;
         let downstream = if rail == RESERVED_NAME {
-            Quoted {
+            rail_quote::Response {
                 fee: 0,
                 timeout: Relative(konduit_core::Duration::from_millis(0)),
             }
@@ -233,7 +222,12 @@ impl Data {
             // Konduit keeps its own copy for the arithmetic below, and
             // tells the rail nothing it did not instruct.
             let instruction = encoded(codec, request.instruction);
-            self.rail(rail)?.quote(request.amount, &instruction).await?
+            self.rail(rail)?
+                .quote(rail_quote::Request {
+                    amount: request.amount,
+                    instruction: &instruction,
+                })
+                .await?
         };
         let offered = self.margins.pad(downstream);
         let index = channel.can_commit(request.amount + offered.fee)?;
@@ -250,13 +244,13 @@ impl Data {
     /// instruction. The reserved name has no rail: the payment ends
     /// here, and konduit reveals its own secret.
     #[tracing::instrument(skip_all, fields(rail, lock = %request.inbound.lock()), err)]
-    pub async fn pay(
+    pub async fn commit(
         &self,
         keytag: &Keytag,
         rail: &str,
-        request: pay::Request,
+        request: commit::Request,
         codec: MediaType,
-    ) -> Result<pay::Response, Error> {
+    ) -> Result<commit::Response, Error> {
         // Konduit's alone: that the channel is backed, and that the
         // cheque is one it can claim.
         self.channel(keytag)?.assert_backed()?;
@@ -277,37 +271,33 @@ impl Data {
                 .invoices
                 .reveal(&constraints.lock, constraints.amount, now()?)
             {
-                Ok(secret) => Outcome::Success(secret),
+                Ok(secret) => rail_commit::Response::Success(secret),
                 Err(err) => {
-                    Outcome::FailedPre(PreProblem::from(QuoteProblem::Unroutable(err.to_string())))
+                    return Err(rail_commit::Error::from(rail_commit::BeforeError::Quote(
+                        rail_quote::Error::Unroutable(err.to_string()),
+                    ))
+                    .into());
                 }
             }
         } else {
             let instruction = encoded(codec, request.instruction);
-            self.rail(rail)?.commit(constraints, &instruction).await
+            self.rail(rail)?
+                .commit(rail_commit::Request {
+                    constraints,
+                    instruction: &instruction,
+                })
+                .await?
         };
 
         match outcome {
-            Outcome::Success(secret) => {
+            rail_commit::Response::Success(secret) => {
                 tracing::info!(secret = %hex::encode(secret.as_ref()), "secret revealed");
                 self.db().update(keytag, apply_secrets(vec![secret]))?;
-                Ok(pay::Response::Success(secret))
+                Ok(commit::Response::Success(secret))
             }
             // Committed and unresolved: the consumer polls squash
             // status, where the secret arrives as an unlocked cheque.
-            Outcome::Pending => Ok(pay::Response::Pending),
-            // The inbound cheque is left live to elapse either way, and
-            // dropping it on a pre-commitment failure is not konduit's
-            // to do: `Receipt::apply_locked` takes cheques strictly in
-            // index order, so a hole would refuse the consumer's next
-            // one until the two resynced. The protocol already answers
-            // this — the consumer retries under the same lock and
-            // `apply_replace` takes the better cheque at the same index
-            // — and anything never retried elapses on its own timeout.
-            Outcome::FailedPre(problem) => Err(problem.into()),
-            // Committed outbound, so the cheque is owed whatever the
-            // peer says: it stays.
-            Outcome::FailedPost(problem) => Err(problem.into()),
+            rail_commit::Response::Pending => Ok(commit::Response::Pending),
         }
     }
 
@@ -328,7 +318,7 @@ impl Data {
 /// Konduit's own grounds for not committing. Note what is absent: the
 /// lock. Konduit takes it from the cheque and compares it to nothing —
 /// whether an instruction disagrees with it is the rail's question, and
-/// its `FailedPre` to raise.
+/// its pre-commit error to raise.
 #[derive(Debug, thiserror::Error)]
 pub enum CommitmentError {
     #[error("no or insufficient fee")]

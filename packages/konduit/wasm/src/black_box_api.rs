@@ -321,7 +321,7 @@ impl Konduit {
                 return Err(anyhow!("CLN invoice has expired").into());
             }
             let outcome = client
-                .pay(
+                .commit(
                     lockeds.keeper(),
                     RESERVED_NAME,
                     invoice.lock,

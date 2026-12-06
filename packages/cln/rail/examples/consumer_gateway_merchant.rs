@@ -110,12 +110,15 @@ fn write_consumer_env(server_url: &str, tag: &Tag) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Where a role's rail keeps what it has committed. Beside its config,
-/// so a demo rerun that keeps the config dir keeps the commitments its
-/// servers are still answering for.
+/// Where a role's rail keeps what it has committed: `CLN_EXAMPLE_STATE_DIR`
+/// if set, else beside its config, so a demo rerun that keeps the config dir
+/// keeps the commitments its servers are still answering for.
 fn commits_config(role: &str) -> commits::Config {
+    let dir = std::env::var_os("CLN_EXAMPLE_STATE_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(config_dir);
     commits::Config {
-        path: Some(config_dir().join(format!("commits.{role}.json"))),
+        path: Some(dir.join(format!("commits.{role}.json"))),
     }
 }
 

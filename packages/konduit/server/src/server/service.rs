@@ -52,7 +52,7 @@ impl Service {
                         .route("/konduit/squash", web::get().to(handlers::squash_status))
                         .route("/konduit/squash", web::post().to(handlers::squash))
                         .route("/{rail}/quote", web::post().to(handlers::quote))
-                        .route("/{rail}/commit", web::post().to(handlers::pay)),
+                        .route("/{rail}/commit", web::post().to(handlers::commit)),
                 )
                 .service(web::scope("/opt").route("/fx", web::get().to(handlers::fx)))
                 .service(

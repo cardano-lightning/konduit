@@ -13,7 +13,7 @@
 
 use konduit_core::{Duration, Locked};
 use konduit_l2_dto::info::TosInfo;
-use konduit_rail::{Constraints, Quoted, Relative};
+use konduit_rail::{Constraints, Relative, quote};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Margins {
@@ -59,8 +59,8 @@ impl Margins {
 
     /// What a consumer is quoted: the rail's terms, padded with
     /// konduit's.
-    pub fn pad(&self, quoted: Quoted) -> Quoted {
-        Quoted {
+    pub fn pad(&self, quoted: quote::Response) -> quote::Response {
+        quote::Response {
             fee: quoted.fee.saturating_add(self.fee),
             timeout: Relative(quoted.timeout.0.saturating_add(self.time.0)),
         }
@@ -111,8 +111,8 @@ mod tests {
         Margins::new(1_000, Relative::from_secs(30))
     }
 
-    fn quoted() -> Quoted {
-        Quoted {
+    fn quoted() -> quote::Response {
+        quote::Response {
             fee: 20,
             timeout: Relative::from_secs(60),
         }

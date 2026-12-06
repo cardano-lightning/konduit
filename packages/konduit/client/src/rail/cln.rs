@@ -14,7 +14,7 @@ use anyhow::anyhow;
 use cln_dto::{commit, quote};
 use http_client::{Transport, codec};
 use konduit_core::VerifyingKey;
-use konduit_l2_dto::{pay, quote as payment_quote};
+use konduit_l2_dto::{commit as l2_commit, quote as payment_quote};
 use konduit_rail::Rail;
 
 pub use cln_dto::invoice;
@@ -64,19 +64,20 @@ pub fn ensure_unexpired(invoice: &invoice::Response) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Builds and submits the Konduit cheque for a CLN-specific invoice.
-pub async fn pay<T: Transport, S: crate::signer::Signer>(
+/// Commits this stage of the pay flow through `/pay/{rail}/commit`.
+pub async fn commit<T: Transport, S: crate::signer::Signer>(
     l2: &crate::l2::Client<'_, T, S>,
     book: &mut crate::book_keeper::BookKeeper,
     rail: &str,
     invoice: &invoice::Response,
     quote: &payment_quote::Response,
     instruction: Vec<u8>,
-) -> anyhow::Result<pay::Response>
+) -> anyhow::Result<l2_commit::Response>
 where
     T::Error: Into<anyhow::Error>,
 {
     ensure_unexpired(invoice)?;
 
-    l2.pay(book, rail, invoice.lock, quote, instruction).await
+    l2.commit(book, rail, invoice.lock, quote, instruction)
+        .await
 }

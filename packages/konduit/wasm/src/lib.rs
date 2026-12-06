@@ -42,7 +42,7 @@ mod prelude {
         };
         pub use cln_dto::invoice;
         pub use konduit_core::{Duration, Keytag, Lock, Receipt, SquashBody, Stage, Tag};
-        pub use konduit_l2_dto::{AdaptorChannelParameters, info, pay, quote, receipt, squash};
+        pub use konduit_l2_dto::{AdaptorChannelParameters, commit, info, quote, receipt, squash};
         pub use konduit_tx::{
             Channel, MIN_ADA_BUFFER, consumer, from_signature, from_signing_key,
             from_verifying_key, to_signature, to_signing_key, to_verifying_key,

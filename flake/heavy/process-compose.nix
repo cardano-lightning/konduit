@@ -17,6 +17,47 @@
     inherit lib coreutils writeShellApplication writeText formats cardonnay cardano-node cardano-cli;
   };
 
+  # Shell snippet defining `write_env_file FILE REGEX`: writes every exported
+  # variable whose name matches REGEX to FILE as sourceable `NAME=value`
+  # lines, owner-only since these carry keys, runes and macaroons.
+  write-env-file = ''
+    write_env_file() {
+      local file="$1" re="$2" name
+      mkdir -p "$(dirname "$file")"
+      (
+        umask 077
+        while IFS= read -r name; do
+          printf '%s=%q\n' "$name" "''${!name}"
+        done < <(export -p | sed -n 's/^declare -x \([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | grep -E "$re" | sort) > "$file.tmp"
+        mv "$file.tmp" "$file"
+      )
+    }
+  '';
+
+  # Writes the dev shell's own environment and snapshots of the repo-root env
+  # files the dev env reads into $KONDUIT_CONFIGS_DIR. The generated files
+  # (wallet keys, CLN TOMLs, faucet keys, per-server env) are written there by
+  # the processes that produce them.
+  dev-env-configs = writeShellApplication {
+    name = "dev-env-configs";
+    runtimeInputs = [coreutils];
+    text = ''
+      set -euo pipefail
+      : "''${KONDUIT_CONFIGS_DIR:?}"
+      ${write-env-file}
+      write_env_file "$KONDUIT_CONFIGS_DIR/dev-shell.env" \
+        '^(ROOT_DIR|RUN_DIR|TESTNET_DIR|PROCESS_COMPOSE_YAML|PC_PORT_NUM|CARDONNAY_|CARDANO_|KUPO_|KONDUIT_|CLN_|FAUCET_)'
+
+      # Snapshots of the user-owned inputs, as they were when this run started.
+      mkdir -p "$KONDUIT_CONFIGS_DIR/repo"
+      for f in .env .env.admin "''${KONDUIT_BLN_ENV_FILE:-}" "''${KONDUIT_BLN_PAYEE_ENV_FILE:-}"; do
+        if [ -n "$f" ] && [ -r "$f" ]; then
+          install -m 600 "$f" "$KONDUIT_CONFIGS_DIR/repo/$(basename "$f")"
+        fi
+      done
+    '';
+  };
+
   validate-dev-env = writeShellApplication {
     name = "validate-testnet-env";
     runtimeInputs = [coreutils];
@@ -118,13 +159,23 @@
       set -euo pipefail
       export CARGO_TARGET_DIR="$RUN_DIR/cargo-target-cln-demo"
       mkdir -p "$CLN_DEMO_CONFIG_DIR"
+      # The wallet keys used to live in $RUN_DIR/cln-demo. They are kept once
+      # written, so carry existing ones over rather than mint new ones.
+      for role in consumer gateway merchant; do
+        if [ -f "$RUN_DIR/cln-demo/.env.$role" ]; then
+          cp -n "$RUN_DIR/cln-demo/.env.$role" "$CLN_DEMO_CONFIG_DIR/"
+        fi
+      done
       # No .env.adaptor here any more: the fee is konduit's own, read by
       # konduit-server itself, and the generated rail config carries no
       # fee to keep consistent with it.
       CLN_GATEWAY_URL="127.0.0.1:$KONDUIT_SERVER_GATEWAY_PORT" \
         CLN_MERCHANT_URL="127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT" \
         CLN_EXAMPLE_CONFIG_DIR="$CLN_DEMO_CONFIG_DIR" \
+        CLN_EXAMPLE_STATE_DIR="$KONDUIT_SERVER_DIR" \
         cargo run -p cln-rail --example consumer_gateway_merchant
+      # Wallet keys: owner-only.
+      chmod 600 "$CLN_DEMO_CONFIG_DIR"/.env.* "$CLN_DEMO_CONFIG_DIR/consumer.env"
     '';
   };
 
@@ -184,6 +235,11 @@
         export KONDUIT_SERVER_DB_PATH="$RUN_DIR/konduit-server-${role}/konduit-server.db"
         export KONDUIT_DB_PATH="$KONDUIT_SERVER_DB_PATH"
         mkdir -p "$(dirname "$KONDUIT_DB_PATH")"
+
+        # The environment this server starts with, secrets included.
+        ${write-env-file}
+        write_env_file "$KONDUIT_CONFIGS_DIR/konduit-server-${role}.env" \
+          '^(KONDUIT_|ADMIN_|FX_|CARGO_TARGET_DIR$)'
 
         cargo run -p konduit-server
       '';
@@ -439,6 +495,27 @@ in
           };
         };
 
+        # Genesis can only carry the original 251 PlutusV3 cost parameters, so
+        # the full model is voted in after start (~7 min). Scripts using newer
+        # builtins (Aiken's Value builtins, e.g. unValueData) fail with an
+        # OutOfExError until this completes. Nothing waits on it.
+        enact-plutusv3-cost-model = {
+          depends_on."initialize-testnet".condition = "process_healthy";
+          command = "bash \"$ROOT_DIR/flake/heavy/scripts/enact-plutusv3-cost-model.sh\"";
+          log_location = "./.run/enact-plutusv3-cost-model.log";
+          namespace = "testnet";
+        };
+
+        dev-env-configs = {
+          depends_on = {
+            "validate-dev-env".condition = "process_completed_successfully";
+            "initialize-testnet".condition = "process_healthy";
+          };
+          command = "${dev-env-configs}/bin/dev-env-configs";
+          log_location = "./.run/dev-env-configs.log";
+          namespace = "server";
+        };
+
         cln-demo-configs = {
           depends_on = {
             "validate-dev-env".condition = "process_completed_successfully";
@@ -486,6 +563,18 @@ in
             success_threshold = 1;
             failure_threshold = 60;
           };
+        };
+
+        # On demand: `process-compose process start smoke-dual-rail`.
+        smoke-dual-rail = {
+          disabled = true;
+          depends_on = {
+            "konduit-server-gateway".condition = "process_healthy";
+            "konduit-server-merchant".condition = "process_healthy";
+          };
+          command = "bash \"$ROOT_DIR/flake/heavy/scripts/smoke-dual-rail.sh\"";
+          log_location = "./.run/smoke-dual-rail.log";
+          namespace = "server";
         };
 
         konduit-server-gateway = {

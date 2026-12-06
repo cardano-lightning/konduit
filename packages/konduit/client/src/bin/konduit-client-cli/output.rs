@@ -5,7 +5,7 @@
 //! and nothing on stdout. Prompts, notices and warnings go to stderr whatever the format.
 
 use konduit_core::Lock;
-use konduit_l2_dto::{pay, quote};
+use konduit_l2_dto::{commit, quote};
 use serde::Serialize;
 use serde_json::Value;
 use std::io::Write;
@@ -34,7 +34,7 @@ pub enum Report {
     /// A payment, and the squash that settled it.
     Paid {
         quote: quote::Response,
-        outcome: pay::Response,
+        outcome: commit::Response,
         squashed: Vec<Lock>,
     },
     Squashed {

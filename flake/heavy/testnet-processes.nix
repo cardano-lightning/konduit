@@ -64,8 +64,8 @@
       # Dijkstra from epoch 0; flake/heavy pins a node version that supports it.
       export PROTOCOL_VERSION=12
       # See:
-      # https://github.com/IntersectMBO/cardonnay/blob/4c9f5396b41d9f959e3da4708690f0789547ddcc/src/cardonnay_scripts/scripts/common/common-start-fast#L236
-      cardonnay create -t conway_fast -w "$TESTNET_DIR" -i "$CARDONNAY_TESTNET_ID"
+      # https://github.com/IntersectMBO/cardonnay/blob/v0.4.11/src/cardonnay_scripts/scripts/common/common-start-fast
+      cardonnay create -t local_fast -w "$TESTNET_DIR" -i "$CARDONNAY_TESTNET_ID"
     '';
   };
 
@@ -74,6 +74,8 @@
     runtimeInputs = [coreutils];
     text = ''
       set -x
+      mkdir -p "$(dirname "$FAUCET_SKEY_FILE")" "$(dirname "$FAUCET_WALLET_FILE")" "$(dirname "$FAUCET_ADDR_FILE")"
+      umask 077
       cp "$(cardonnay inspect faucet -i 9 -w "$TESTNET_DIR" | jq -r .skey_file)" "$FAUCET_SKEY_FILE"
       cat "$FAUCET_SKEY_FILE" | jq -r '.cborHex | ltrimstr("5820")' > "$FAUCET_WALLET_FILE"
       cardonnay inspect faucet -i 9 -w "$TESTNET_DIR" | jq -r .address > "$FAUCET_ADDR_FILE"

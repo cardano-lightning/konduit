@@ -1,3 +1,7 @@
+//! The commit stage of the L2 pay flow: submit the inbound lock and
+//! rail-specific instruction after quoting; resolve the resulting inbound
+//! leg separately with `squash`.
+
 use konduit_core::{Locked, Secret};
 #[cfg(feature = "cbor")]
 use minicbor::{Decode, Encode};
@@ -20,8 +24,8 @@ pub struct Request {
     pub instruction: Vec<u8>,
 }
 
-/// What a consumer is told of a payment. A failure is a problem
-/// response, not an outcome here.
+/// What a consumer is told when the commit stage completes. A failure is a
+/// problem response, not an outcome here; resolution remains a `squash` stage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "cbor", derive(Encode, Decode))]
@@ -34,8 +38,6 @@ pub enum Response {
     #[cfg_attr(feature = "cbor", n(1))]
     Pending,
 }
-
-pub type Result = std::result::Result<Response, Error>;
 
 impl Response {
     pub fn secret(&self) -> Option<Secret> {

@@ -32,5 +32,3 @@ pub struct Response {
     /// Everything on top of `amount`: the rail's and konduit's.
     pub fee: u64,
 }
-
-pub type Result = std::result::Result<Response, Error>;
