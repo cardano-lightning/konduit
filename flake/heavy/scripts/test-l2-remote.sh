@@ -3,7 +3,8 @@
 # one cln payment (consumer -> gateway -> merchant) and one bln payment,
 # each checked against its lock. Any failure exits non-zero with a "FAIL:" line.
 #
-# Run from anywhere; needs the tunnels up and the smoke run done (see the note).
+# Run from anywhere; needs the tunnels up and the channels open
+# (setup-remote-channels.sh, or the smoke run on the dev host; see the note).
 #   flake/heavy/scripts/test-l2-remote.sh [--no-bln] [--no-cln]
 # Overrides: GATEWAY=http://127.0.0.1:5663 MERCHANT=http://127.0.0.1:5664
 set -euo pipefail
@@ -12,6 +13,9 @@ cd "$(dirname "$0")/../../.."
 ROOT=$PWD
 GATEWAY=${GATEWAY:-http://127.0.0.1:5663}
 MERCHANT=${MERCHANT:-http://127.0.0.1:5664}
+# Demo keys from the dev host: .run/configs (current), else .run/cln-demo (older copies).
+CONFIGS=${CONFIGS:-$ROOT/.run/configs}
+[ -d "$CONFIGS" ] || CONFIGS=$ROOT/.run/cln-demo
 DO_CLN=1 DO_BLN=1
 for a in "$@"; do
   case $a in
@@ -29,12 +33,12 @@ for t in curl jq xxd sha256sum cargo; do command -v "$t" >/dev/null || fail "mis
 step "preflight: tunnels"
 curl -sf -m 5 "$GATEWAY/info" >/dev/null || fail "gateway $GATEWAY unreachable (ssh tunnel up?)"
 curl -sf -m 5 "$MERCHANT/info" >/dev/null || fail "merchant $MERCHANT unreachable"
-[ -f .run/cln-demo/consumer.env ] || fail ".run/cln-demo/consumer.env missing"
+[ -f "$CONFIGS/consumer.env" ] || fail "$CONFIGS/consumer.env missing"
 
 # Scratch state; `set -a` exports consumer.env (signing key, tag, server url).
 S=$(mktemp -d)
 export KONDUIT_CONFIG=$S/config.cbor KONDUIT_CACHE=$S/cache.cbor KONDUIT_CHEQUE_BOOK=$S/book.cbor
-set -a; . .run/cln-demo/consumer.env; set +a
+set -a; . "$CONFIGS/consumer.env"; set +a
 B=$ROOT/target/debug/konduit-client-cli
 echo "state dir: $S"
 
@@ -56,17 +60,18 @@ fi
 
 squash() { # $1 = url ; prints current body
   local kt; kt=$("$B" info | jq -r .keytag)
-  curl -sf -m 10 -H "KONDUIT: $kt" "$1/pay/konduit/squash"
+  # no -f: a 400 "No channel" body must reach the caller
+  curl -s -m 10 -H "KONDUIT: $kt" "$1/pay/konduit/squash"
 }
 
 step "channel present?"
 R=$(squash "$GATEWAY") || fail "squash GET failed"
-case $R in *"No channel"*) fail "gateway says No channel: remote smoke run (smoke-dual-rail.sh) needed" ;; esac
+case $R in *"No channel"*) fail "gateway says No channel: run flake/heavy/scripts/setup-remote-channels.sh" ;; esac
 before=$(echo "$R" | jq -r '(.. | objects | select(has("current")) | .current.body.amount) // empty' | head -1)
 echo "consumer->gateway squashed before: ${before:-?}"
 
 step "null squash"
-CLN_DEMO_CONFIG_DIR=$ROOT/.run/cln-demo KONDUIT_SERVER_GATEWAY_PORT=${GATEWAY##*:} \
+CLN_DEMO_CONFIG_DIR=$CONFIGS KONDUIT_SERVER_GATEWAY_PORT=${GATEWAY##*:} \
   KONDUIT_SERVER_MERCHANT_PORT=${MERCHANT##*:} CARGO_TARGET_DIR=$ROOT/target \
   flake/heavy/scripts/submit-null-squash.sh >"$S/null-squash.log" 2>&1 \
   || { cat "$S/null-squash.log" >&2; fail "submit-null-squash.sh"; }

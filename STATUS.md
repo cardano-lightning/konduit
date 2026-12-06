@@ -31,7 +31,15 @@ contains a broad, uncommitted client, CLI, L1, and protocol refactor.
 - `cargo clippy -p konduit-wasm --target wasm32-unknown-unknown`: clean.
 - `cargo fmt --all --check`: clean.
 
-These checks do not cover the live integration paths. The wasm `Lockeds` JSON/bytes
+2026-12-06, after merging `del/rails-mod-pc` (pc's rail-API rationalisation, `l2-dto::pay` ->
+`commit`), against the live remote devnet:
+
+- `cargo test --workspace`, wasm check and clippy: clean.
+- `setup-remote-channels.sh`: both channels opened from the client machine (`l1 open`).
+- `test-l2-remote.sh`: PASS for cln and bln.
+- `l1 add`: succeeded, so the validator runs on the devnet after the cost-model update.
+
+The unit checks above do not cover the live integration paths. The wasm `Lockeds` JSON/bytes
 format changed (now a `ChequeBook`), so books saved by older builds won't load.
 
 ## Remaining work
@@ -42,11 +50,7 @@ format changed (now a `ChequeBook`), so books saved by older builds won't load.
   `docs/adrs/xx-wire.md`. `l2::sync` still documents a limitation where
   expired-but-secret-known unlockeds can make the consumer's reported balance
   disagree with the adaptor's squash.
-- Re-run the remote L2 smoke test against the current code. The passing result
-  recorded in the testing notes predates these changes.
-- Unblock and verify L1 transactions. The testing notes say the attempted
-  `l1 add` was not submitted because the devnet's Plutus V3 cost model appears
-  incompatible with the validator.
+- Verify `l1 close` and `l1 step` against the remote devnet (`open` and `add` work).
 
 ## Concerns
 
@@ -55,8 +59,7 @@ format changed (now a `ChequeBook`), so books saved by older builds won't load.
 - **Untracked local configuration:** several untracked TOML files and backups
   appear environment-specific. Review them for credentials and machine-specific
   values before staging or sharing.
-- **Integration coverage:** unit tests pass, but the changed payment flow has
-  not been revalidated against a live server, and the new L1 path has not been
-  verified against a compatible ledger setup.
+- **Integration coverage:** live payments (cln and bln), `l1 open` and `l1 add` are
+  verified. `l1 close` and `l1 step` are not.
 - **Breaking endpoint change:** `/pay` → `/commit` requires client/server
   version alignment; stale servers or clients may fail at runtime.

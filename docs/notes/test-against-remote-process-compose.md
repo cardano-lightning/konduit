@@ -3,6 +3,19 @@
 Run `process-compose-dev-env` on one machine (the dev host) and `konduit-client-cli` on another,
 over SSH tunnels. Nothing from the dev env needs to run on the client machine.
 
+**TL;DR (as of 2026-12-06):** tunnels up (5663, 5664, 1443, node socket forwarded to
+`.run/testnet/state-cluster9/bft1.socket`), demo configs copied to `.run/configs/`, then:
+
+```sh
+flake/heavy/scripts/setup-remote-channels.sh   # opens both channels if missing (L1), null squashes
+flake/heavy/scripts/test-l2-remote.sh          # one cln + one bln payment, checked
+```
+
+The dev host only has to be running with its wallets funded (it does that on start). No smoke run
+is needed. After the dev host restarts or recreates the chain, run setup again. If
+5663/5664 reset the connection while kupo answers, the servers on the dev host are down (for
+example while it waits for new protocol params), not the tunnel.
+
 ## Tunnel
 
 On the client machine:
@@ -120,7 +133,9 @@ a file the session can read.
    curl -s -m 5 http://127.0.0.1:1443/health | head -3     # kupo (L1 only)
    ls -l /tmp/konduit-node.socket                          # node socket (L1 only)
    ```
-2. **The remote has done a smoke test run first.** This is what funds the wallets and opens the
+2. **Channels are open.** _Since 2026-12-06 `setup-remote-channels.sh` does this from the
+   client machine, over the node socket forward. Only funding still needs the dev host. The
+   rest of this item is the older route._ The remote has done a smoke test run first. This is what funds the wallets and opens the
    channels, and nothing on the client machine can: the faucet key, `cardano-cli` and the node
    socket are on the dev host. The run must have (a) funded the consumer, gateway and merchant
    wallets, and (b) opened both channels, consumer→gateway (`consumer-gateway`) and
@@ -281,7 +296,17 @@ http://127.0.0.1:5664 --amount 1000` first got a `404` on `POST /pay/cln/pay`: t
   PASS (cln + bln, both locks matched). consumer→gateway went 3,146,000 → 4,177,000, so about 4.18 ADA of the ~10 ADA is used and about 5.8 ADA
   remains, which is about five more runs. L1 still untested: no node socket.
 
-### L1 `add` from the client machine: blocked on the devnet's cost model (2026-11-24)
+- **2026-12-06: L1 driven from the client machine, then full PASS.** The dev host had enacted
+  a new PlutusV3 cost model (`enact-plutusv3-cost-model.sh`) on a fresh chain, so there were no
+  channels. The demo wallets were already funded (50 ADA each). From here: `l1 open` 10 ADA on
+  both channels, null squash on both, `test-l2-remote.sh` PASS (cln and bln), then
+  **`l1 add 1000000` succeeded** (consumer→gateway 10 → 11 ADA). That is the first validator
+  run on this devnet, so the cost-model blocker below is resolved. Those steps are now
+  `setup-remote-channels.sh`. Configs now come from `.run/configs/` (keys unchanged from
+  `.run/cln-demo/`, which the scripts fall back to). Still untested from here: `l1 close` and
+  `l1 step`.
+
+### L1 `add` from the client machine: blocked on the devnet's cost model (2026-11-24). RESOLVED 2026-12-06, see above
 
 Goal was `l1 add` on consumer→gateway and gateway→merchant, built the tx2 way (`StagedTx` +
 `Want::Add`, no interactive prompt). **Not achieved; nothing was submitted, no funds moved.**
