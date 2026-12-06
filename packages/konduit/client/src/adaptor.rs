@@ -107,7 +107,7 @@ impl<T: Transport> Adaptor<T> {
         };
         self.http_client
             .post_with_headers::<pay::Request, pay::Response>(
-                &format!("/pay/{rail}/pay"),
+                &format!("/pay/{rail}/commit"),
                 &request,
                 self.with_keytag_header(),
             )

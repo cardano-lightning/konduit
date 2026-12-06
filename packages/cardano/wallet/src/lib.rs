@@ -4,7 +4,7 @@ pub use embedded::{Config, Embedded, Error as EmbeddedError};
 pub mod txs;
 
 mod wallet;
-pub use wallet::Wallet;
+pub use wallet::{MAX_COLLATERAL_INPUTS, Wallet, select_collateral};
 
 #[cfg(feature = "cli")]
 pub mod cmd;

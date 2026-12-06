@@ -27,19 +27,20 @@ wasm-opt = ['-Oz']
 anyhow.workspace = true
 cardano-connector-client.workspace = true
 cardano-sdk.workspace = true
+cardano-wallet.workspace = true
 console_error_panic_hook.workspace = true
 console_log.workspace = true
 hex.workspace = true
 http-client = { workspace = true, features = ["gloo", "json", "cbor"] }
 js-sys.workspace = true
-konduit-client.workspace = true
+konduit-client = { workspace = true, features = ["serde"] }
 konduit-rail.workspace = true
 konduit-core.workspace = true
 konduit-l2-dto = { workspace = true, features = ["serde", "cbor"] }
 cln-dto = { workspace = true, features = ["serde", "cbor"] }
 konduit-tx.workspace = true
 log.workspace = true
-serde.workspace = true
+minicbor.workspace = true
 serde_json.workspace = true
 wasm-bindgen-futures.workspace = true
 wasm-bindgen.workspace = true

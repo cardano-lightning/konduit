@@ -19,8 +19,9 @@ pub fn commit_instruction(invoice: String) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Submits the BLN-specific payment instruction through the generic L2 client.
-pub async fn pay<T: http_client::Transport>(
-    l2: &crate::l2::Client<'_, T>,
+pub async fn pay<T: http_client::Transport, S: crate::signer::Signer>(
+    l2: &crate::l2::Client<'_, T, S>,
+    book: &mut crate::book_keeper::BookKeeper,
     lock: konduit_core::Lock,
     quote: &payment_quote::Response,
     instruction: Vec<u8>,
@@ -28,5 +29,5 @@ pub async fn pay<T: http_client::Transport>(
 where
     T::Error: Into<anyhow::Error>,
 {
-    l2.pay(RAIL, lock, quote, instruction).await
+    l2.pay(book, RAIL, lock, quote, instruction).await
 }

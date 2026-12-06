@@ -9,6 +9,8 @@ use crate::{Lovelace, NetworkParameters, Open, SteppedUtxos, Utxo, Utxos, fuel};
 
 pub const FEE_BUFFER: Lovelace = 3_000_000;
 
+/// `collateral`, if there is any, is what stands as collateral; if there is none, the fuel
+/// inputs do.
 pub fn tx(
     network_parameters: &NetworkParameters,
     reference_utxo: Option<&Utxo>,
@@ -16,6 +18,7 @@ pub fn tx(
     steppeds: SteppedUtxos,
     opens: Vec<Open>,
     fuel: &Utxos,
+    collateral: &Utxos,
 ) -> anyhow::Result<Transaction<ReadyForSigning>> {
     let network_id = network_parameters.network_id;
     let reference_inputs: Vec<_> = reference_utxo.iter().map(|x| x.0.clone()).collect();
@@ -38,7 +41,11 @@ pub fn tx(
         .into_iter()
         .chain(opens.iter().map(|o| o.output(network_id)))
         .collect();
-    let collaterals = fuel_inputs.clone();
+    let collaterals: Vec<_> = if collateral.is_empty() {
+        fuel_inputs.clone()
+    } else {
+        collateral.keys().cloned().collect()
+    };
     let specified_signatories = steppeds.specified_signatories();
     let bounds = steppeds.bounds();
 
@@ -58,6 +65,7 @@ pub fn tx(
         .utxos()
         .iter()
         .chain(fuel.iter())
+        .chain(collateral.iter())
         .map(|t| (t.0.clone(), t.1.clone()))
         .chain(reference_utxo.iter().map(|i| (i.0.clone(), i.1.clone())))
         .collect::<BTreeMap<_, _>>();

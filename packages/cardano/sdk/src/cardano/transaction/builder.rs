@@ -437,10 +437,19 @@ fn evaluate_plutus_scripts(
         //      require a MintedTx specifically.
         let minted_tx = cbor::decode(serialized_tx).unwrap();
 
-        return Ok(uplc::tx::eval_phase_two(
+        // Cost with the node's own PlutusV3 cost model, not the evaluator's built-in default:
+        // the default underestimates against a node on a newer protocol version, and the node
+        // then rejects the script for overspending its declared budget.
+        let cost_models = pallas_primitives::conway::CostModels {
+            plutus_v1: None,
+            plutus_v2: None,
+            plutus_v3: Some(params.plutus_v3_cost_model().clone()),
+        };
+
+        return uplc::tx::eval_phase_two(
             &minted_tx,
             resolved_inputs.as_slice(),
-            None,
+            Some(&cost_models),
             None,
             &SlotConfig::from(params),
             false,
@@ -448,19 +457,27 @@ fn evaluate_plutus_scripts(
         )
         .map_err(|e| anyhow!("required scripts = {required_scripts:?}").context(format!("{e:?}")))?
         .into_iter()
-        // FIXME: The second element in the resulting pair contains the evaluation result.
-        // We shall make sure that it is passing, and if it isn't, we should fail with a
-        // proper error including the evaluation traces.
-        .map(|(redeemer, _eval_result)| {
-            (
+        // The second element is the evaluation result. A script that fails locally would be
+        // rejected by the node, and its execution units only cover what ran before it failed,
+        // so fail here with the error and the traces.
+        .map(|(redeemer, eval_result)| {
+            if let Err(err) = &eval_result.result {
+                return Err(anyhow!(
+                    "script failed for {:?} {}: {err:?}; traces: {:?}",
+                    redeemer.tag,
+                    redeemer.index,
+                    eval_result.traces
+                ));
+            }
+            Ok((
                 RedeemerPointer::from(pallas::RedeemersKey {
                     tag: redeemer.tag,
                     index: redeemer.index,
                 }),
                 ExecutionUnits::from(redeemer.ex_units),
-            )
+            ))
         })
-        .collect());
+        .collect::<anyhow::Result<_>>();
     };
 
     Ok(BTreeMap::new())

@@ -89,7 +89,7 @@ pub async fn quote(
     Ok(Mediate(mediation.accept, quote))
 }
 
-/// `POST /pay/{rail}/pay`
+/// `POST /pay/{rail}/commit`
 pub async fn pay(
     mediation: Mediation,
     keytag: AuthKeytag,

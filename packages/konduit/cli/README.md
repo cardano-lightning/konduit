@@ -185,8 +185,8 @@ uses the invoice's payee, lock and timeout when quoting and submitting its chequ
 ```sh
 invoice=$(curl -fsS -H 'content-type: application/json' \
   -d '{"amount": 1000000}' http://merchant:5663/ch/x/cln/invoice)
-konduit-client --server-url http://adaptor:5663 l2 quote --invoice "$invoice"
-konduit-client --server-url http://adaptor:5663 l2 pay --invoice "$invoice"
+konduit-client-cli --server-url http://adaptor:5663 l2 quote --invoice "$invoice"
+konduit-client-cli --server-url http://adaptor:5663 l2 pay --invoice "$invoice"
 ```
 
 Adaptor verify consumer squash:

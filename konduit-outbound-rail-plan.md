@@ -44,7 +44,7 @@ Platform-wide authentication/domain values live in core: `Keytag` and its header
 request, and `quote::Request` / `commit::Request` are the two distinct rail instructions. The generic L2
 platform carries each rail instruction as opaque encoded bytes.
 
-- `invoices.rs` — the terminal payee's secret store, served from `/pay/konduit/pay`. Already driven entirely
+- `invoices.rs` — the terminal payee's secret store, served from `/pay/konduit/commit`. Already driven entirely
   from `konduit-server` (`data.invoice`, `data.cln_commit`'s `invoices_reveal`). Move it to `konduit-server`.
 - `ctx::Params` — deleted outright, not moved. Both its fields are fee and margin, and neither is the
   rail's. See below.
@@ -140,7 +140,7 @@ for `konduit-client`, which is already a client of this API.
 - `QuoteInstruction = cln_dto::quote::Request` names the CLN payee; the generic quote envelope supplies the
   requested amount separately. `CommitInstruction = cln_dto::commit::Request` carries the payee and the
   amount committed downstream. Neither instruction is an `Option` — terminal payment is
-  `/pay/konduit/pay`, which calls no rail.
+  `/pay/konduit/commit`, which calls no rail.
 - **The instruction names the amount; konduit names the ceiling.** `Constraints.amount` is the inbound
   cheque net of konduit's fee, and `commit::Request.amount` is what the consumer asked to be paid. The rail checks
   the second against the first and commits the second, so the difference is the consumer's own headroom and
@@ -242,11 +242,11 @@ middleware — on the core `konduit_core::Keytag` type — is the only one left.
 | --------------------------- | ---------------------------------------------------------------- |
 | `GET /info`                 | `info`, extended with asset class, rail names, fee, time margin  |
 | `POST /pay/konduit/invoice` | `invoice`                                                        |
-| `POST /pay/konduit/pay`     | terminal pay, on the `invoices` table moved in from `cln/server` |
+| `POST /pay/konduit/commit`  | terminal pay, on the `invoices` table moved in from `cln/server` |
 | `GET /pay/konduit/receipt`  | `receipt`                                                        |
 | `POST /pay/konduit/squash`  | `squash` → `SquashStatus`                                        |
 | `POST /pay/{rail}/quote`    | registry → `rail.quote`                                          |
-| `POST /pay/{rail}/pay`      | registry → `rail.commit`                                         |
+| `POST /pay/{rail}/commit`   | registry → `rail.commit`                                         |
 
 Deleted outright: the `/ch/x/cln` scope (`quote`, `commit`, `sync`), the `/ch` scope
 (`receipt`, `squash`, `quote`, `pay`), `handlers::{cln_quote, cln_commit, cln_sync, quote, pay}`,
@@ -268,7 +268,7 @@ rail registers under `"cln"`, and `konduit` is already rejected there rather tha
 `cln.rs::build` becomes rail construction plus registration. `Data`'s `cln: Arc<cln_rail::Ctx>` field and
 its `cln()` accessor go — the platform holds rails, not one named rail.
 
-### `POST /pay/{rail}/pay`
+### `POST /pay/{rail}/commit`
 
 One ordered function, replacing `data.cln_commit` and the `todo!()` `data.pay`, failing before any rail call:
 
@@ -312,7 +312,7 @@ what this replaces.
 
 ## Phase D — demo and tests
 
-- `cln-client` keeps paying: `invoice` from the merchant, `/pay/cln/pay` through the gateway, squash. Both
+- `cln-client` keeps paying: `invoice` from the merchant, `/pay/cln/commit` through the gateway, squash. Both
   ends are `konduit-server`, so its changes are the new paths, the `Payee` instruction, and `konduit-client`
   underneath.
 - Update `dev-env.nix:135` (`-p cln-rail --example … --features "server client"` → `-p cln-rail … client`)
@@ -340,7 +340,7 @@ what this replaces.
 5. **Fx** — placeholder only: the `fx-unavailable` variant exists, unproduced, and `fx-client` stays
    unwired until a rail denominates in something other than the instance asset.
 6. **Terminality** — decided, and nothing to build: being the ultimate payee gets no special treatment,
-   so fee and margin are padded on exactly as they are for a routed payment. `/pay/konduit/pay` is the
+   so fee and margin are padded on exactly as they are for a routed payment. `/pay/konduit/commit` is the
    home for a direct pay, and `invoices_reveal` is handed `constraints.amount` like any rail would be, so
    konduit's fee is genuinely charged on a payment to itself.
 7. **Lock alignment is the rail's.** Konduit compares the lock to nothing; `data::align_commitments`,

@@ -103,9 +103,21 @@ impl Cmd {
             .chain(self.close.iter().map(|c| (c.clone(), Intent::Close)))
             .collect::<BTreeMap<_, _>>();
 
-        let client = l1::Client::new(&connector, &config.wallet);
+        // One connector, shared: the client reads the chain through it, and the wallet
+        // submits through it. The consumer and the wallet are the one key here.
+        let connector = std::sync::Arc::new(connector);
+        let wallet =
+            cardano_wallet::Embedded::with_key(connector.clone(), config.wallet.clone(), None);
+        let client = l1::Client::new(&connector);
         let id = client
-            .execute(&config.wallet, None, opens, intents, &config.host_address)
+            .execute(
+                &config.wallet,
+                &wallet,
+                None,
+                opens,
+                intents,
+                &config.host_address,
+            )
             .await?;
 
         if self.output_json {

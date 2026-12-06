@@ -8,13 +8,16 @@
 //! the `node` feature, since their transports don't build for wasm.
 
 use anyhow::anyhow;
-use cardano_sdk::Network;
-use std::fmt;
+use cardano_connector::CardanoConnector;
+use cardano_connector_direct::Blockfrost;
+use cardano_sdk::{
+    Credential, Input, Network, Output, ProtocolParameters, Transaction,
+    transaction::state::ReadyForSigning,
+};
+use std::{collections::BTreeMap, fmt};
 
 #[cfg(feature = "node")]
 use anyhow::Context;
-#[cfg(feature = "node")]
-use cardano_connector::CardanoConnector;
 #[cfg(feature = "node")]
 use cardano_connector_node::{Config as NodeConfig, Node};
 #[cfg(feature = "node")]
@@ -118,5 +121,85 @@ impl ConnectorArgs {
         cardano_connector_kupo_node::KupoNode::connect(&self.kupo_uri, config)
             .await
             .with_context(|| format!("failed to connect Kupo + node backend at {}", self.kupo_uri))
+    }
+}
+
+/// The backend the flags chose, as one type. The cli's own: it is the
+/// executable that names backends, so the enum lives here, not in the library.
+pub enum Connector {
+    Blockfrost(Blockfrost),
+    #[cfg(feature = "node")]
+    Node(Box<Node>),
+    #[cfg(feature = "node")]
+    KupoNode(Box<cardano_connector_kupo_node::KupoNode>),
+}
+
+impl ConnectorArgs {
+    pub async fn connect(&self) -> anyhow::Result<Connector> {
+        match self.backend {
+            Backend::Blockfrost => Ok(Connector::Blockfrost(Blockfrost::new(
+                self.blockfrost_project_id()?.to_string(),
+            ))),
+            #[cfg(feature = "node")]
+            Backend::Node => Ok(Connector::Node(Box::new(self.node().await?))),
+            #[cfg(feature = "node")]
+            Backend::KupoNode => Ok(Connector::KupoNode(Box::new(self.kupo_node().await?))),
+        }
+    }
+}
+
+impl CardanoConnector for Connector {
+    fn network(&self) -> Network {
+        match self {
+            Self::Blockfrost(c) => c.network(),
+            #[cfg(feature = "node")]
+            Self::Node(c) => c.network(),
+            #[cfg(feature = "node")]
+            Self::KupoNode(c) => c.network(),
+        }
+    }
+
+    async fn health(&self) -> anyhow::Result<String> {
+        match self {
+            Self::Blockfrost(c) => c.health().await,
+            #[cfg(feature = "node")]
+            Self::Node(c) => c.health().await,
+            #[cfg(feature = "node")]
+            Self::KupoNode(c) => c.health().await,
+        }
+    }
+
+    async fn protocol_parameters(&self) -> anyhow::Result<ProtocolParameters> {
+        match self {
+            Self::Blockfrost(c) => c.protocol_parameters().await,
+            #[cfg(feature = "node")]
+            Self::Node(c) => c.protocol_parameters().await,
+            #[cfg(feature = "node")]
+            Self::KupoNode(c) => c.protocol_parameters().await,
+        }
+    }
+
+    async fn utxos_at(
+        &self,
+        payment: &Credential,
+        delegation: Option<&Credential>,
+    ) -> anyhow::Result<BTreeMap<Input, Output>> {
+        match self {
+            Self::Blockfrost(c) => c.utxos_at(payment, delegation).await,
+            #[cfg(feature = "node")]
+            Self::Node(c) => c.utxos_at(payment, delegation).await,
+            #[cfg(feature = "node")]
+            Self::KupoNode(c) => c.utxos_at(payment, delegation).await,
+        }
+    }
+
+    async fn submit(&self, transaction: &Transaction<ReadyForSigning>) -> anyhow::Result<()> {
+        match self {
+            Self::Blockfrost(c) => c.submit(transaction).await,
+            #[cfg(feature = "node")]
+            Self::Node(c) => c.submit(transaction).await,
+            #[cfg(feature = "node")]
+            Self::KupoNode(c) => c.submit(transaction).await,
+        }
     }
 }

@@ -82,7 +82,7 @@ Channel operations are the same shape under a reserved `konduit` name, since the
 | -------------------------- | -------------------------- | ------------------------------------------------------------ |
 | `GET /info`                | -                          | asset class, configured rails, konduit's fee and time margin |
 | `POST /pay/{rail}/quote`   | amount, instruction        | fee and timeout: the rail's, plus konduit's                  |
-| `POST /pay/{rail}/pay`     | locked cheque, instruction | the secret, pending, or problem details                      |
+| `POST /pay/{rail}/commit`  | locked cheque, instruction | the secret, pending, or problem details                      |
 | `GET /pay/konduit/receipt` | -                          | latest receipt                                               |
 | `POST /pay/konduit/squash` | signed squash              | `SquashStatus`                                               |
 
@@ -239,7 +239,7 @@ Commit alone raises it, since quote is what proposes the margin.
 - **Being the ultimate payee gets no special treatment.** Fee and time margin are added just the same,
   since they pay for the inbound verification konduit does either way, and that work does not shrink
   because the route ends here. So there is no terminal discount to implement, and no edge case to
-  accommodate: a direct pay is the ordinary path with no onward rail, and `/pay/konduit/pay` is its home.
+  accommodate: a direct pay is the ordinary path with no onward rail, and `/pay/konduit/commit` is its home.
   What remains true is that the path can only carry the decision while Consumer knows it is paying
   konduit — where the instruction is encrypted, or otherwise unparsable until a rail has it, terminality
   is not visible at request time.

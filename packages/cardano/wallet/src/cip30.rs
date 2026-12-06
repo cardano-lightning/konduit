@@ -121,6 +121,32 @@ impl Wallet for Cip30 {
         Ok((!utxos.is_empty()).then_some(utxos))
     }
 
+    /// The extension keeps collateral of its own: ask it.
+    async fn collateral(
+        &self,
+        amount: u64,
+    ) -> Result<Option<BTreeMap<Input, Output>>, Self::Error> {
+        // CIP-30: `getCollateral({ amount: cbor<coin> })`. `null` if it has none to give.
+        let params = js_sys::Object::new();
+        js_sys::Reflect::set(
+            &params,
+            &JsValue::from_str("amount"),
+            &JsValue::from_str(&cbor::to_cbor_hex(&amount)?),
+        )?;
+        let result = self.call("getCollateral", &[params.into()]).await?;
+        if result.is_null() || result.is_undefined() {
+            return Ok(None);
+        }
+
+        let hex_list: Vec<String> = serde_wasm_bindgen::from_value(result).map_err(decode_err)?;
+        let utxos = hex_list
+            .iter()
+            .map(|hex| cbor::from_cbor_hex::<(Input, Output)>(hex).map_err(Error::from))
+            .collect::<Result<BTreeMap<_, _>, Error>>()?;
+
+        Ok((!utxos.is_empty()).then_some(utxos))
+    }
+
     async fn sign_tx(
         &self,
         tx: &Transaction<state::ReadyForSigning>,

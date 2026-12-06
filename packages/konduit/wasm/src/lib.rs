@@ -28,7 +28,8 @@ mod prelude {
     pub mod l2 {
         use http_client::transport;
         #[cfg(feature = "black-box-api")]
-        pub type Client<'a> = konduit_client::l2::Client<'a, transport::Gloo>;
+        pub type Client<'a> =
+            konduit_client::l2::Client<'a, transport::Gloo, super::core::SigningKey>;
     }
 
     pub mod core {

@@ -1,5 +1,10 @@
+mod cli;
+mod connector;
+mod output;
+mod store;
+
 use clap::Parser;
-use konduit_client::cli::Cli;
+use cli::Cli;
 
 /// Load env if exists
 fn load_env(path: &str) -> anyhow::Result<()> {
@@ -15,5 +20,7 @@ async fn main() -> anyhow::Result<()> {
     load_env(".env.consumer")?;
     load_env(".env")?;
     env_logger::init();
-    Cli::parse().run().await
+    let cli = Cli::parse();
+    let out = cli.run().await?;
+    output::render(cli.fmt, &out)
 }

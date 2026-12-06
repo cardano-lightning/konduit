@@ -17,6 +17,7 @@ cardano-connector-direct.workspace = true
 cardano-connector-node.workspace = true
 cardano-connector-kupo-node.workspace = true
 cardano-connector-utxorpc.workspace = true
+cardano-wallet.workspace = true
 cardano-sdk = { workspace = true, features = ["clap", "serde"] }
 clap.workspace = true
 dotenvy.workspace = true

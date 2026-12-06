@@ -14,14 +14,16 @@ rust-version.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [[bin]]
-name = "konduit-client"
-path = "src/main.rs"
+name = "konduit-client-cli"
 doc = false
 required-features = ["cli"]
 
 [features]
+# Serialisable cheque book, for callers that persist it.
+serde = ["dep:serde", "konduit-core/serde"]
 default = ["cli"]
 cli = [
+  "serde",
   "dep:clap",
   "dep:dotenvy",
   "dep:tokio",
@@ -61,11 +63,14 @@ cardano-connector-direct = { workspace = true, optional = true }
 cardano-connector-node = { workspace = true, optional = true }
 cardano-connector-kupo-node = { workspace = true, optional = true }
 cardano-connector.workspace = true
+cardano-wallet.workspace = true
 cardano-sdk.workspace = true
 http-client = { workspace = true, features = ["json", "cbor"] }
 konduit-core.workspace = true
+minicbor.workspace = true
 konduit-l2-dto = { workspace = true, features = ["serde", "cbor"] }
 konduit-tx.workspace = true
+konduit-tx2.workspace = true
 log.workspace = true
 web-time.workspace = true
 # -F cli
@@ -73,6 +78,7 @@ clap = { workspace = true, features = ["env"], optional = true }
 dotenvy = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"], optional = true }
 konduit-rail.workspace = true
 # -F cln
 cln-rail = { workspace = true, optional = true, default-features = false }

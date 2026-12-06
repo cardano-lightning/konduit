@@ -48,7 +48,15 @@ pub struct Embedded<Connector: CardanoConnector> {
 
 impl<Connector: CardanoConnector> Embedded<Connector> {
     pub fn new(connector: Arc<Connector>, config: Config, delegation: Option<Credential>) -> Self {
-        let signing_key = SigningKey::from(config.key);
+        Self::with_key(connector, SigningKey::from(config.key), delegation)
+    }
+
+    /// A wallet for a key already in hand.
+    pub fn with_key(
+        connector: Arc<Connector>,
+        signing_key: SigningKey,
+        delegation: Option<Credential>,
+    ) -> Self {
         let verification_key = signing_key.to_verification_key();
         let credential = Credential::from_key(Hash::<28>::new(verification_key));
         Self {
@@ -246,5 +254,29 @@ mod tests {
     async fn utxos_none_when_wallet_is_empty() {
         let wallet = test_embedded(Map::new());
         assert_eq!(wallet.utxos(None).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn collateral_is_the_smallest_ada_only_utxo_that_covers_it() {
+        let key_address = test_embedded(Map::new()).change_address().await.unwrap();
+        let input = |n: u8| Input::new(Hash::from([n; 32]), 0);
+        let at = |lovelace: u64| Output::new(key_address.clone(), Value::new(lovelace));
+        let wallet = test_embedded(Map::from([
+            (input(1), at(80_000_000)),
+            (input(2), at(6_000_000)),
+            (input(3), at(1_000_000)),
+        ]));
+
+        let picked = wallet.collateral(5_000_000).await.unwrap().unwrap();
+        assert_eq!(picked.keys().cloned().collect::<Vec<_>>(), vec![input(2)]);
+
+        // More than any three of them hold: no collateral to offer.
+        assert_eq!(wallet.collateral(500_000_000).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn no_collateral_from_an_empty_wallet() {
+        let wallet = test_embedded(Map::new());
+        assert_eq!(wallet.collateral(1).await.unwrap(), None);
     }
 }

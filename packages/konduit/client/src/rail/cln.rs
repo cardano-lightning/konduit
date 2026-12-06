@@ -28,7 +28,7 @@ pub fn quote_instruction(payee: VerifyingKey) -> anyhow::Result<Vec<u8>> {
     serde_json::to_vec(&quote::Request { payee }).map_err(|err| anyhow!(err))
 }
 
-/// Encodes the CLN-specific commit instruction for `/pay/cln/pay`.
+/// Encodes the CLN-specific commit instruction for `/pay/cln/commit`.
 pub fn commit_instruction(payee: VerifyingKey, amount: u64) -> anyhow::Result<Vec<u8>> {
     serde_json::to_vec(&commit::Request { payee, amount }).map_err(|err| anyhow!(err))
 }
@@ -52,9 +52,22 @@ where
         .map_err(|err| anyhow!(err))
 }
 
+/// Fails if the invoice has run out of time.
+pub fn ensure_unexpired(invoice: &invoice::Response) -> anyhow::Result<()> {
+    let now = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_err(|err| anyhow!(err))?
+        .as_millis();
+    if invoice.timeout.as_millis() <= now {
+        return Err(anyhow!("CLN invoice has expired"));
+    }
+    Ok(())
+}
+
 /// Builds and submits the Konduit cheque for a CLN-specific invoice.
-pub async fn pay<T: Transport>(
-    l2: &crate::l2::Client<'_, T>,
+pub async fn pay<T: Transport, S: crate::signer::Signer>(
+    l2: &crate::l2::Client<'_, T, S>,
+    book: &mut crate::book_keeper::BookKeeper,
     rail: &str,
     invoice: &invoice::Response,
     quote: &payment_quote::Response,
@@ -63,13 +76,7 @@ pub async fn pay<T: Transport>(
 where
     T::Error: Into<anyhow::Error>,
 {
-    let now = web_time::SystemTime::now()
-        .duration_since(web_time::UNIX_EPOCH)
-        .map_err(|err| anyhow!(err))?
-        .as_millis();
-    if invoice.timeout.as_millis() <= now {
-        return Err(anyhow!("CLN invoice has expired"));
-    }
+    ensure_unexpired(invoice)?;
 
-    l2.pay(rail, invoice.lock, quote, instruction).await
+    l2.pay(book, rail, invoice.lock, quote, instruction).await
 }

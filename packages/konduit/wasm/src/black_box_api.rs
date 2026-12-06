@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::anyhow;
 use konduit_rail::RESERVED_NAME;
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 use wasm_bindgen::prelude::*;
 use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -40,9 +40,17 @@ pub struct Konduit {
 
 impl Konduit {
     fn l1_client(&self) -> wasm::Result<l1::Client<'_>> {
-        Ok(l1::Client::new(
-            self.connector.as_ref()?,
-            self.wallet.signing_key(),
+        Ok(l1::Client::new(self.connector.as_ref()?))
+    }
+
+    /// The wallet paying for L1 transactions: for now, the consumer's own key.
+    // `Embedded` wants an `Arc`; wasm is single-threaded, so wrapping the `Rc` is harmless.
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn fee_wallet(&self) -> wasm::Result<cardano_wallet::Embedded<Rc<Connector>>> {
+        Ok(cardano_wallet::Embedded::with_key(
+            Arc::new(self.connector.clone()?),
+            self.wallet.signing_key().clone(),
+            self.wallet.stake_credential(),
         ))
     }
 
@@ -63,7 +71,7 @@ impl Konduit {
         let mut sync_status = SyncStatus {
             owed: 0,
             squashed: client
-                .sync(squash_status, true, lockeds.as_filter())
+                .sync(squash_status, true, lockeds.book())
                 .await?
                 .into_iter()
                 .map(From::from)
@@ -75,9 +83,6 @@ impl Konduit {
             // Prune expired *locked* cheques, including a grace period.
             let now = get_current_time() - LOCKED_CHEQUE_GRACE_PERIOD;
             receipt.apply_timeout(core::Duration::from_secs(now.as_secs()));
-
-            // Update our internal state with the remaining locked cheques.
-            lockeds.reset(receipt.lockeds().map(|locked| *locked.lock()).collect());
 
             // We have *just squashed* everything with the adaptor, hence we do not expect any
             // unlocked cheques to be present in the receipt. If it's the case, then the
@@ -212,9 +217,10 @@ impl Konduit {
     #[wasm_bindgen(js_name = "channels")]
     pub async fn channels(&self) -> wasm::Result<Vec<ChannelOutput>> {
         let stake_credential: Option<core::Credential> = self.wallet.stake_credential();
+        let own = core::to_verifying_key(self.wallet.verification_key());
         Ok(self
             .l1_client()?
-            .channels(stake_credential.as_ref())
+            .channels(|vk| *vk == own, stake_credential.as_ref())
             .await?
             .map(ChannelOutput::from)
             .collect())
@@ -242,6 +248,7 @@ impl Konduit {
             .l1_client()?
             .execute(
                 self.wallet.signing_key(),
+                &self.fee_wallet()?,
                 self.wallet.stake_credential().as_ref(),
                 opens,
                 Default::default(),
@@ -270,6 +277,7 @@ impl Konduit {
             .l1_client()?
             .execute(
                 self.wallet.signing_key(),
+                &self.fee_wallet()?,
                 self.wallet.stake_credential().as_ref(),
                 vec![],
                 From::from([(tag, core::consumer::Intent::Add(amount))]),
@@ -312,9 +320,14 @@ impl Konduit {
             if invoice.timeout.as_millis() <= now.as_millis() {
                 return Err(anyhow!("CLN invoice has expired").into());
             }
-            lockeds.add(invoice.lock);
             let outcome = client
-                .pay(RESERVED_NAME, invoice.lock, quote, Vec::new())
+                .pay(
+                    lockeds.keeper(),
+                    RESERVED_NAME,
+                    invoice.lock,
+                    quote,
+                    Vec::new(),
+                )
                 .await?;
             log::debug!("pay: outcome={:?}", outcome);
             // Resolved or pending, the inbound leg is settled by squash.
@@ -342,6 +355,7 @@ impl Konduit {
             .l1_client()?
             .execute(
                 self.wallet.signing_key(),
+                &self.fee_wallet()?,
                 self.wallet.stake_credential().as_ref(),
                 vec![],
                 From::from([(tag, core::consumer::Intent::Close)]),

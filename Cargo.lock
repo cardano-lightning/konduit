@@ -630,9 +630,9 @@ checksum = "c4512299f36f043ab09a583e57bceb5a5aab7a73db1805848e8fef3c9e8c78b3"
 
 [[package]]
 name = "bitvec"
-version = "1.0.1"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bc2832c24239b0141d5674bb9174f9d68a8b5b3f2753311927c172ca46f7e9c"
+checksum = "ddcec3d12c579d40898fe0a9a358a803c23e9c52ca3c425707f81c9436211837"
 dependencies = [
  "funty",
  "radium",
@@ -696,7 +696,6 @@ dependencies = [
  "konduit-rail",
  "lightning-invoice",
  "minicbor",
- "serde",
  "serde_json",
  "tokio",
 ]
@@ -762,9 +761,9 @@ dependencies = [
 
 [[package]]
 name = "blst"
-version = "0.3.16"
+version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dcdb4c7013139a150f9fc55d123186dbfaba0d912817466282c73ac49e71fb45"
+checksum = "c20659f9bbee16cbbd2f7393e40ab6309f5a98f76a2eb57a995ec508b72387fe"
 dependencies = [
  "cc",
  "glob",
@@ -1392,6 +1391,12 @@ name = "cryptoxide"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "facfae029ec4373769eb4bd936bcf537de1052abaee9f246e667c9443be6aa95"
+
+[[package]]
+name = "cryptoxide"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "753c1fae97f283853783b10b3f01ee1fe30a519551f8fa9272a9d49e49027a89"
 
 [[package]]
 name = "darling"
@@ -2670,6 +2675,7 @@ dependencies = [
  "cardano-connector-node",
  "cardano-connector-utxorpc",
  "cardano-sdk",
+ "cardano-wallet",
  "clap",
  "dotenvy",
  "hex",
@@ -2696,6 +2702,7 @@ dependencies = [
  "cardano-connector-kupo-node",
  "cardano-connector-node",
  "cardano-sdk",
+ "cardano-wallet",
  "clap",
  "cln-dto",
  "cln-rail",
@@ -2706,9 +2713,12 @@ dependencies = [
  "konduit-l2-dto",
  "konduit-rail",
  "konduit-tx",
+ "konduit-tx2",
  "log",
+ "minicbor",
  "proptest",
  "proptest-derive",
+ "serde",
  "serde_json",
  "tokio",
  "web-time",
@@ -2917,6 +2927,7 @@ dependencies = [
  "anyhow",
  "cardano-connector-client",
  "cardano-sdk",
+ "cardano-wallet",
  "cln-dto",
  "console_error_panic_hook",
  "console_log",
@@ -2929,7 +2940,7 @@ dependencies = [
  "konduit-rail",
  "konduit-tx",
  "log",
- "serde",
+ "minicbor",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -3095,21 +3106,20 @@ checksum = "6b947ae49db0d222b1dbc6b113ce7248a3fc3a6ca21b696717bfc000ba4484d8"
 
 [[package]]
 name = "miette"
-version = "5.10.0"
+version = "7.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59bb584eaeeab6bd0226ccf3509a69d7936d148cf3d036ad350abe35e8c6856e"
+checksum = "5f98efec8807c63c752b5bd61f862c165c115b0a35685bdcfd9238c7aeb592b7"
 dependencies = [
+ "cfg-if",
  "miette-derive",
- "once_cell",
- "thiserror 1.0.69",
  "unicode-width 0.1.14",
 ]
 
 [[package]]
 name = "miette-derive"
-version = "5.10.0"
+version = "7.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49e7bc1560b95a3c4a25d03de42fe76ca718ab92d1a22a55b9b4cf67b3ae635c"
+checksum = "db5b29714e950dbb20d5e6f74f9dcec4edbcc1067bb7f8ed198c097b8c1a818b"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3632,14 +3642,13 @@ dependencies = [
 
 [[package]]
 name = "pretty"
-version = "0.11.3"
+version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83f3aa1e3ca87d3b124db7461265ac176b40c277f37e503eaa29c9c75c037846"
+checksum = "0d22152487193190344590e4f30e219cf3fe140d9e7a3fdb683d82aa2c5f4156"
 dependencies = [
  "arrayvec 0.5.2",
- "log",
  "typed-arena",
- "unicode-segmentation",
+ "unicode-width 0.2.2",
 ]
 
 [[package]]
@@ -5422,13 +5431,13 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "uplc"
-version = "1.1.22"
+version = "1.1.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a551c4786ef2045b2d05297eec4bffc84ada7e6058f414c5d3550a62a4ffcbb"
+checksum = "3c44c0e0c131c76e52bd11b2b3c411589210b7c73ada19cb02ff33aa2969654a"
 dependencies = [
  "bitvec",
  "blst",
- "cryptoxide 0.4.4",
+ "cryptoxide 0.6.8",
  "hamming",
  "hex",
  "indexmap 1.9.3",

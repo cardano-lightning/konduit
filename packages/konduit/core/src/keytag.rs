@@ -90,3 +90,21 @@ mod tests {
         assert_eq!(serde_json::from_str::<Keytag>(&json).unwrap(), keytag);
     }
 }
+
+impl<C> minicbor::Encode<C> for Keytag {
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut minicbor::Encoder<W>,
+        _: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        e.bytes(&self.0)?;
+        Ok(())
+    }
+}
+
+impl<'b, C> minicbor::Decode<'b, C> for Keytag {
+    fn decode(d: &mut minicbor::Decoder<'b>, _: &mut C) -> Result<Self, minicbor::decode::Error> {
+        Self::try_from(d.bytes()?.to_vec())
+            .map_err(|e| minicbor::decode::Error::message(e.to_string()))
+    }
+}

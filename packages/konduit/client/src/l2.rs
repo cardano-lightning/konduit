@@ -1,11 +1,12 @@
 use crate::{
     Adaptor,
-    core::{ChequeBody, Duration, Lock, Locked, SigningKey, Squash, SquashBody},
+    book_keeper::{BookKeeper, ChequeBook, Stub},
+    core::{ChequeBody, Duration, Keytag, Lock, Locked, Squash, SquashBody},
+    signer::Signer,
 };
 use anyhow::anyhow;
 use http_client::Transport;
 use konduit_l2_dto::{info, pay, quote, receipt, squash};
-use konduit_tx::{to_signing_key, to_verifying_key};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 /// How much longer than the quoted minimum a cheque is written for, to
@@ -14,21 +15,19 @@ use web_time::{SystemTime, UNIX_EPOCH};
 /// good on arrival.
 const TRANSIT_ALLOWANCE_MS: u64 = 30_000;
 
-pub struct Client<'a, T: Transport> {
+pub struct Client<'a, T: Transport, S: Signer> {
     adaptor: &'a Adaptor<T>,
-    signing_key: &'a SigningKey,
+    signer: &'a S,
 }
 
-impl<'a, T> Client<'a, T>
+impl<'a, T, S> Client<'a, T, S>
 where
     T: Transport,
     T::Error: Into<anyhow::Error>,
+    S: Signer,
 {
-    pub fn new(adaptor: &'a Adaptor<T>, signing_key: &'a SigningKey) -> Self {
-        Self {
-            adaptor,
-            signing_key,
-        }
+    pub fn new(adaptor: &'a Adaptor<T>, signer: &'a S) -> Self {
+        Self { adaptor, signer }
     }
 
     pub fn info(&self) -> &info::Response<info::TxHelp> {
@@ -60,55 +59,101 @@ where
 
     /// Hands over a cheque for `quote`, with the same `rail` and
     /// `instruction` that quote was taken against.
+    ///
+    /// `book` is consulted first, and written to before anything is sent: a
+    /// lock already committed elsewhere (another channel, or another index)
+    /// is refused. Only the very same cheque may be signed again.
+    ///
+    /// Callers that keep their own state use [`Self::prepare`] and
+    /// [`Self::send`] directly, saving in between.
     pub async fn pay(
         &self,
+        book: &mut BookKeeper,
         rail: &str,
         lock: Lock,
         quote: &quote::Response,
         instruction: Vec<u8>,
     ) -> anyhow::Result<pay::Response> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("failed calculate duration since UNIX epoch ?!")
-            .as_millis() as u64;
+        let now = now();
+        book.gc(now)?;
+        let (locked, stub) = self.prepare(book, lock, quote, now).await?;
+        book.record(lock, stub)?;
+        self.send(rail, locked, instruction).await
+    }
 
+    /// Checks `book` allows it, then signs the cheque for `quote`. Nothing is
+    /// recorded and nothing is sent: record the returned stub *before*
+    /// [`Self::send`], or a crash can lose a payment that went out.
+    pub async fn prepare(
+        &self,
+        book: &ChequeBook,
+        lock: Lock,
+        quote: &quote::Response,
+        now: Duration,
+    ) -> anyhow::Result<(Locked, Stub)> {
         // The quoted timeout is a minimum the cheque must still satisfy
         // when it arrives, not when it is signed, so the payer adds its
         // own allowance for the trip. Without one the window is exactly
         // consumed by the first konduit's margin and nothing is left for
         // the hop after it.
-        let timeout = Duration::from_millis(now + quote.relative_timeout + TRANSIT_ALLOWANCE_MS);
+        let timeout =
+            Duration::from_millis(u64::from(now) + quote.relative_timeout + TRANSIT_ALLOWANCE_MS);
 
         let body = ChequeBody::new(quote.index, quote.amount, timeout, lock);
 
         let tag = self.adaptor.tag().ok_or(anyhow!("no tag set on adaptor"))?;
+        let keytag = Keytag::new(&self.signer.verifying_key(), tag);
 
-        let locked = Locked::make(&to_signing_key(self.signing_key.clone()), tag, body);
+        book.admit(&lock, &keytag, quote.index, now)?;
 
-        self.adaptor
-            .pay(rail, locked.into_unverified(), instruction)
+        let signature = self
+            .signer
+            .sign(&tag.data(&body))
             .await
+            .map_err(anyhow::Error::from)?;
+        let stub = Stub {
+            keytag,
+            index: quote.index,
+            timeout,
+        };
+        Ok((Locked::new(body, signature), stub))
+    }
+
+    /// Hands a prepared cheque to the adaptor.
+    pub async fn send(
+        &self,
+        rail: &str,
+        locked: Locked,
+        instruction: Vec<u8>,
+    ) -> anyhow::Result<pay::Response> {
+        self.adaptor.pay(rail, locked, instruction).await
     }
 
     pub async fn squash(&self, squash_body: SquashBody) -> anyhow::Result<squash::Response> {
         let tag = self.adaptor.tag().ok_or(anyhow!("no tag set on adaptor"))?;
-        let squash = Squash::make(&to_signing_key(self.signing_key.clone()), tag, squash_body);
-        self.adaptor.squash(squash.into_unverified()).await
+        let signature = self
+            .signer
+            .sign(&tag.data(&squash_body))
+            .await
+            .map_err(anyhow::Error::from)?;
+        self.adaptor
+            .squash(Squash::new(squash_body, signature))
+            .await
     }
 
-    /// Synchronize with an adaptor. 'expected_unlockeds' can be used by the client to ensure
-    /// that the adaptor isn't trying to squash a very old cheque that should be considered
-    /// expired.
+    /// Synchronize with an adaptor. Only unlocked cheques `book` shows we signed, on this
+    /// channel at that index and not yet expired, are squashed; anything else the adaptor
+    /// offers is left out, and the amount check below then rejects the proposal.
     ///
     /// Returns unlocked cheques that have been squashed, if any.
     ///
-    /// FIXME :: this function needs review!! Server now defaults to saying incomplete regardless.
-    /// Clients job to decide whether its incomplete.
+    /// Whether there is anything to squash is the client's call ([`needs_squash`]), not the
+    /// server's: the server says `Incomplete` whenever it has a proposal.
     pub async fn sync(
         &self,
         squash: squash::Response,
         and_confirm: bool,
-        known_lock: impl Fn(Lock) -> bool,
+        book: &ChequeBook,
     ) -> anyhow::Result<Vec<Lock>> {
         let tag = self.adaptor.tag().ok_or(anyhow!("no tag set on adaptor"))?;
         match squash {
@@ -116,14 +161,18 @@ where
                 log::info!("nothing to squash");
                 Ok(vec![])
             }
+            squash::Response::Incomplete(_) if !needs_squash(&squash) => {
+                log::info!("nothing to squash");
+                Ok(vec![])
+            }
             squash::Response::Incomplete(st) if and_confirm => {
-                if *st.current.body() == st.proposal {
-                    log::info!("ACTUALLY COMPLETE");
-                    return Ok(vec![]);
-                }
                 log::info!("squash incomplete; verifying...");
 
-                let verifying_key = to_verifying_key(self.signing_key.to_verification_key());
+                let verifying_key = self.signer.verifying_key();
+                let keytag = Keytag::new(&verifying_key, tag);
+                let now = Duration::from_millis(
+                    SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
+                );
 
                 // 1. Verify the current squash
                 let Ok(current) = st.current.try_verify(&verifying_key, tag) else {
@@ -164,7 +213,10 @@ where
                 // currently available balance: a consumer needs to be able to rely on the cheque
                 // to timeout eventually so that it can update its own reported state.
                 //
-                // FIXME :: This is just wrong but WILL NOT be fixed on this branch. see konduit-wire.
+                // FIXME :: expired-but-secret-known unlockeds are refused here (`book.expects`), so
+                // the consumer's reported balance can disagree with what the adaptor squashes. Not
+                // fixed on this branch: it waits on the wire change in docs/adrs/xx-wire.md, which
+                // is still a stub with no decision.
                 let mut squashed_unlockeds = vec![];
                 let unlocked_value = st.unlockeds.into_iter().try_fold(0, |value, unlocked| {
                     if unlocked.index() <= current_squash_index {
@@ -175,11 +227,11 @@ where
                         );
                         Ok::<u64, anyhow::Error>(value)
 
-                    } else if known_lock(unlocked.lock()) {
+                    } else if !book.expects(&unlocked.lock(), &keytag, unlocked.index(), now) {
                         // NOTE: No error raised here, because it'll be raised below as the squash
                         // amount wouldn't match.
                         log::warn!(
-                            "adaptor reported an unexpected, likely expired, unlocked: {unlocked:?}"
+                            "adaptor reported an unexpected, unknown or expired, unlocked: {unlocked:?}"
                         );
                         Ok(value)
                     } else {
@@ -204,7 +256,7 @@ where
 
                 // Synchronize again with the adaptor, in case there are now  more squashes to do.
                 // In most cases, this should simply hit the Complete case.
-                let extra_squashes = Box::pin(self.sync(res, and_confirm, known_lock)).await?;
+                let extra_squashes = Box::pin(self.sync(res, and_confirm, book)).await?;
 
                 Ok(squashed_unlockeds
                     .into_iter()
@@ -216,5 +268,67 @@ where
                 Ok(vec![])
             }
         }
+    }
+}
+
+/// Is there anything to squash? The server defaults to `Incomplete` whenever it holds a proposal,
+/// so completeness is decided here: a proposal equal to the squash we already hold changes
+/// nothing. `Stale` is the server saying there is nothing to squash, and is left alone.
+pub fn needs_squash(status: &squash::Response) -> bool {
+    match status {
+        squash::Response::Incomplete(st) => *st.current.body() != st.proposal,
+        squash::Response::Complete | squash::Response::Stale(_) => false,
+    }
+}
+
+/// Now, as the duration since the unix epoch.
+pub(crate) fn now() -> Duration {
+    Duration::from_millis(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("failed calculate duration since UNIX epoch ?!")
+            .as_millis() as u64,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use konduit_core::{Indexes, Signature, Squash, SquashBody, SquashProposal};
+
+    fn proposal(current: SquashBody, proposal: SquashBody) -> SquashProposal {
+        SquashProposal {
+            proposal,
+            current: Squash::new(current, Signature::from([0u8; 64])),
+            unlockeds: vec![],
+            lockeds: vec![],
+        }
+    }
+
+    fn body(amount: u64, index: u64) -> SquashBody {
+        SquashBody::new(amount, index, Indexes::default()).expect("a valid body")
+    }
+
+    #[test]
+    fn complete_needs_nothing() {
+        assert!(!needs_squash(&squash::Response::Complete));
+    }
+
+    #[test]
+    fn incomplete_with_an_unchanged_proposal_needs_nothing() {
+        let p = proposal(body(5, 2), body(5, 2));
+        assert!(!needs_squash(&squash::Response::Incomplete(p)));
+    }
+
+    #[test]
+    fn incomplete_with_a_new_proposal_needs_a_squash() {
+        let p = proposal(body(5, 2), body(9, 3));
+        assert!(needs_squash(&squash::Response::Incomplete(p)));
+    }
+
+    #[test]
+    fn stale_is_left_alone() {
+        let p = proposal(body(5, 2), body(9, 3));
+        assert!(!needs_squash(&squash::Response::Stale(p)));
     }
 }
