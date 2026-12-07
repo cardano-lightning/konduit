@@ -18,6 +18,8 @@ required-features = ["cli"]
 [features]
 cli = ["dep:clap", "dep:dotenvy", "dep:humantime", "dep:tokio"]
 namespaced = []
+# Read the fixed rates from text too (what layered env config gives).
+config = ["dep:konduit-config"]
 
 [dependencies]
 anyhow.workspace = true
@@ -27,7 +29,7 @@ reqwest = { workspace = true, features = ["json", "query"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
-konduit-config.workspace = true
+konduit-config = { workspace = true, optional = true }
 # -F cli
 clap = { workspace = true, features = ["derive", "env"], optional = true }
 tokio = { workspace = true, features = ["full"], optional = true }

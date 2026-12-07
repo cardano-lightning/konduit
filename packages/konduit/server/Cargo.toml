@@ -26,7 +26,7 @@ cardano-connector-utxorpc.workspace = true
 cardano-connector.workspace = true
 cardano-sdk = { workspace = true, features = ["clap", "serde"] }
 clap = { workspace = true, features = ["derive"] }
-fx-client.workspace = true
+fx-client = { workspace = true, features = ["config"] }
 hex.workspace = true
 konduit-core = { workspace = true, features = ["serde", "cardano_sdk"] }
 konduit-l1-dto = { workspace = true, features = ["serde", "cbor"] }
