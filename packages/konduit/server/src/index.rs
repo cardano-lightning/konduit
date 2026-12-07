@@ -49,7 +49,9 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Index<Connector> {
             let u = ChannelUtxo::try_from(u).ok()?;
             let channel = u.data();
             let c = channel.constants();
+            // A consumer key no cheque can be claimed under is no backing.
             let opened = c.sub_vkey == own_vkey
+                && c.add_vkey.is_sound()
                 && c.close_period >= close_period
                 && c.tag.len() <= tag_length
                 && channel.stage().is_opened();
