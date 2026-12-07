@@ -127,7 +127,7 @@ nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-fl
 ## Reproduce the CLN-backed channel lifecycle
 
 The `fund-demo-wallets` process funds the three demo wallets on start (any
-wallet below 15 ada gets 50); top them up again with
+wallet below 15 ada gets 1000); top them up again with
 `process-compose process start fund-demo-wallets`. Generate the channel
 parameters (this also funds, if needed):
 

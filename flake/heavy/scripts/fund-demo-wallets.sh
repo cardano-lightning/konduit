@@ -20,7 +20,7 @@
 #
 # Env knobs:
 #   WALLET_MIN_LOVELACE (default 15000000)  fund a wallet holding less
-#   WALLET_FUNDS        (default 50000000)  lovelace sent when funding
+#   WALLET_FUNDS        (default 1000000000) lovelace sent when funding
 set -euo pipefail
 
 : "${CARDANO_NODE_SOCKET_PATH:?}"
@@ -30,7 +30,7 @@ set -euo pipefail
 : "${CLN_DEMO_CONFIG_DIR:?}"
 
 WALLET_MIN_LOVELACE="${WALLET_MIN_LOVELACE:-15000000}"
-WALLET_FUNDS="${WALLET_FUNDS:-50000000}"
+WALLET_FUNDS="${WALLET_FUNDS:-1000000000}"
 
 say() { echo "$@" >&2; }
 
