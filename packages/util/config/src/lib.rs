@@ -1,12 +1,12 @@
 //! A binary's config: TOML files layered in order, then env vars under the binary's own
 //! prefix. Each layer wins over the ones before it, so env wins over every file.
 //!
-//! **Env.** `<PREFIX><KEY>`, with `__` between nested keys: under `KONDUIT_SERVER_`,
-//! `KONDUIT_SERVER_ADMIN__EVERY=2s` sets `admin.every`. Values stay text (`0097` is not 97);
-//! a field that wants a number or bool parses it. Inside a `backend = ...` enum serde can't,
+//! **Env.** `<PREFIX><KEY>`, with `__` between nested keys: under `APP_`,
+//! `APP_DB__TIMEOUT=2s` sets `db.timeout`. Values stay text (`0097` is not 97);
+//! a field that wants a number or bool parses it. Inside an internally tagged enum serde can't,
 //! so numbers there use [`num`]. Arrays and tables (`[a, b]`, `{k = v}`) are parsed.
 //!
-//! **Bytes** ([`bytes`]) are hex, or text after an `@`: `tag = "@consumer-gateway"`.
+//! **Bytes** ([`bytes`]) are hex, or text after an `@`: `id = "@abc"` is `id = "616263"`.
 //!
 //! **File references.** In any layer, at any depth, a key `<name>_file` holds a path; the
 //! file's contents, trimmed, become `<name>`. A relative path is taken from the directory of
@@ -14,7 +14,7 @@
 //! configs this way:
 //!
 //! ```toml
-//! signing_key_file = "secrets/adaptor.key"   # beside this TOML, 0600
+//! api_key_file = "secrets/api.key"   # beside this TOML, 0600
 //! ```
 //!
 //! One layer may set `<name>` or `<name>_file`, not both. Between layers the later wins,
@@ -46,7 +46,7 @@ impl From<figment::Error> for Error {
 pub struct Sources {
     /// Merged in order, each over the ones before. A missing file is an empty layer.
     pub files: Vec<PathBuf>,
-    /// The binary's own, e.g. `KONDUIT_SERVER_`. Merged last.
+    /// The binary's own, e.g. `APP_`. Merged last.
     pub env_prefix: String,
 }
 
@@ -228,7 +228,7 @@ pub fn template<T: Serialize>(
 }
 
 /// A number, or text that parses as one: what env gives. For numbers inside a
-/// `backend = ...` (internally tagged) enum, where figment's own leniency can't reach.
+/// internally tagged enum (`#[serde(tag = "...")]`), where figment's own leniency can't reach.
 pub mod num {
     use serde::{Deserialize, Deserializer, de::Error};
     use std::{fmt::Display, str::FromStr};
@@ -255,7 +255,7 @@ pub mod num {
     }
 }
 
-/// Bytes: hex, or, after a leading `@`, the rest as UTF-8 text (`@consumer-gateway`).
+/// Bytes: hex, or, after a leading `@`, the rest as UTF-8 text (`@abc`).
 pub mod bytes {
     use serde::{Deserialize, Deserializer, de::Error};
 
@@ -380,8 +380,7 @@ pub mod key {
 
         #[test]
         fn ensure_writes_once_then_keeps() {
-            let dir =
-                std::env::temp_dir().join(format!("konduit-config-key-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("config-key-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let path = dir.join("secrets/a.key");
             let (key, outcome) = ensure(&path).unwrap();
@@ -432,7 +431,7 @@ mod tests {
     use super::*;
 
     /// Set by nothing, so the env layer is empty.
-    const NO_ENV: &str = "KONDUIT_CONFIG_TEST_UNSET_";
+    const NO_ENV: &str = "CONFIG_TEST_UNSET_";
 
     #[derive(Debug, Serialize, Deserialize, PartialEq)]
     struct Cfg {
@@ -444,7 +443,7 @@ mod tests {
     }
 
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("konduit-config-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("config-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("secrets")).unwrap();
         d
@@ -522,7 +521,7 @@ mod tests {
     #[test]
     fn env_wins_and_nests_on_double_underscore() {
         // A prefix only this test sets.
-        const PREFIX: &str = "KONDUIT_CONFIG_TEST_ENV_";
+        const PREFIX: &str = "CONFIG_TEST_ENV_";
         let d = dir("env");
         put(d.join("b.key"), "from-env-ref");
         let base = put(d.join("base.toml"), "key = \"file\"\nevery = \"1m\"\n");
@@ -565,40 +564,40 @@ mod tests {
     #[test]
     fn env_values_stay_text_and_parse_where_wanted() {
         // A prefix only this test sets.
-        const PREFIX: &str = "KONDUIT_CONFIG_TEST_TEXT_";
+        const PREFIX: &str = "CONFIG_TEST_TEXT_";
         #[derive(Debug, Deserialize)]
-        #[serde(tag = "backend", rename_all = "kebab-case")]
-        enum Backend {
-            Node {
+        #[serde(tag = "kind", rename_all = "kebab-case")]
+        enum Kind {
+            Fixed {
                 #[serde(deserialize_with = "num::deserialize")]
-                magic: u64,
+                count: u64,
             },
         }
         #[derive(Debug, Deserialize)]
         struct Cfg {
             #[serde(deserialize_with = "bytes::deserialize")]
-            tag: Vec<u8>,
+            id: Vec<u8>,
             #[serde(deserialize_with = "bytes::deserialize")]
             name: Vec<u8>,
             port: u16,
             on: bool,
-            backend: Backend,
+            kind: Kind,
         }
         // SAFETY: no other test reads or writes this prefix.
         unsafe {
-            std::env::set_var(format!("{PREFIX}TAG"), "0097");
+            std::env::set_var(format!("{PREFIX}ID"), "0097");
             std::env::set_var(format!("{PREFIX}NAME"), "@ab");
-            std::env::set_var(format!("{PREFIX}PORT"), "5663");
+            std::env::set_var(format!("{PREFIX}PORT"), "8080");
             std::env::set_var(format!("{PREFIX}ON"), "true");
-            std::env::set_var(format!("{PREFIX}BACKEND__BACKEND"), "node");
-            std::env::set_var(format!("{PREFIX}BACKEND__MAGIC"), "42");
+            std::env::set_var(format!("{PREFIX}KIND__KIND"), "fixed");
+            std::env::set_var(format!("{PREFIX}KIND__COUNT"), "42");
         }
         let cfg: Cfg = Sources::new(Vec::<PathBuf>::new(), PREFIX).load().unwrap();
-        assert_eq!(cfg.tag, vec![0x00, 0x97]);
+        assert_eq!(cfg.id, vec![0x00, 0x97]);
         assert_eq!(cfg.name, b"ab".to_vec());
-        assert_eq!((cfg.port, cfg.on), (5663, true));
-        let Backend::Node { magic } = cfg.backend;
-        assert_eq!(magic, 42);
+        assert_eq!((cfg.port, cfg.on), (8080, true));
+        let Kind::Fixed { count } = cfg.kind;
+        assert_eq!(count, 42);
     }
 
     #[test]
@@ -606,6 +605,6 @@ mod tests {
         assert_eq!(bytes::parse("6161").unwrap(), b"aa".to_vec());
         assert_eq!(bytes::parse("@6161").unwrap(), b"6161".to_vec());
         assert_eq!(bytes::parse("@").unwrap(), Vec::<u8>::new());
-        assert!(bytes::parse("consumer").is_err());
+        assert!(bytes::parse("xyz").is_err());
     }
 }
