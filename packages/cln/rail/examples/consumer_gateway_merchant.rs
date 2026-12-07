@@ -7,14 +7,11 @@
 //!
 //!   cargo run -p cln-rail --example consumer_gateway_merchant
 //!
-//! The consumer has no config of its own: it is `konduit-client`, which
-//! takes its key, tag and server from the environment, and names the
-//! rail on the command line:
+//! The consumer is `konduit-client-cli`: `konduit-client.toml` is its config
+//! (key, tag, server), and it names the rail on the command line:
 //!
-//!   KONDUIT_SIGNING_KEY=<consumer key> \
-//!     KONDUIT_TAG=<consumer-gateway tag, hex> \
-//!     KONDUIT_SERVER_URL=http://127.0.0.1:5663 \
-//!     konduit-client -y l2 cln --payee http://127.0.0.1:5664 --amount 1000
+//!   konduit-client-cli --config konduit-client.toml -y l2 cln \
+//!     --payee http://127.0.0.1:5664 --amount 1000
 
 use cln_rail::{channel, commits, config::Config};
 use konduit_core::{SigningKey, Tag};
@@ -33,8 +30,8 @@ fn main() -> anyhow::Result<()> {
         std::env::var("CLN_GATEWAY_URL").unwrap_or_else(|_| "127.0.0.1:7652".to_string());
     let merchant_url =
         std::env::var("CLN_MERCHANT_URL").unwrap_or_else(|_| "127.0.0.1:7653".to_string());
-    // No fee here: konduit's own fee is konduit's (KONDUIT_FEE, read by
-    // konduit-server), and the rail charges nothing of its own.
+    // No fee here: konduit's own fee is konduit-server's (`terms.fee`),
+    // and the rail charges nothing of its own.
     let gateway_signer = SigningKey::from(GATEWAY_KEY);
     let merchant_signer = SigningKey::from(MERCHANT_KEY);
 
@@ -82,26 +79,25 @@ fn main() -> anyhow::Result<()> {
     };
 
     write_example_configs(&merchant, &gateway)?;
-    // The consumer has no TOML; what it needs is an environment, and it
-    // is generated here for the same reason the TOMLs are: so the key,
-    // the tag and the url it pays through cannot drift from the
-    // channels configured above.
-    write_consumer_env(&gateway_known.base_url, &cg_tag)?;
+    // The consumer's client config, generated here for the same reason the
+    // rail configs are: so the key, the tag and the url it pays through
+    // cannot drift from the channels configured above.
+    write_consumer_config(&gateway_known.base_url, &cg_tag)?;
     write_wallet_envs()?;
     Ok(())
 }
 
-/// The consumer's environment, regenerated every run — unlike
-/// `.env.<role>`, which is kept once written.
-fn write_consumer_env(server_url: &str, tag: &Tag) -> anyhow::Result<()> {
+/// The consumer's `konduit-client-cli` config (no chain backend: that is the
+/// run's), regenerated every run, unlike `.env.<role>` and the key files,
+/// which are kept once written.
+fn write_consumer_config(server_url: &str, tag: &Tag) -> anyhow::Result<()> {
     let dir = config_dir();
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join("consumer.env");
+    let path = dir.join("konduit-client.toml");
     std::fs::write(
         &path,
         format!(
-            "KONDUIT_SIGNING_KEY={}\nKONDUIT_TAG={}\nKONDUIT_SERVER_URL={}\n",
-            hex::encode(CONSUMER_KEY),
+            "signing_key_file = \"secrets/consumer.key\"\ntag = \"{}\"\nserver_url = \"{}\"\n",
             hex::encode(tag.as_ref()),
             server_url,
         ),
@@ -151,9 +147,9 @@ fn write_example_configs(merchant: &Config, gateway: &Config) -> anyhow::Result<
 
 /// Writes one `.env.<name>` file per party (konduit-cli's own dotenv
 /// convention — see `DefaultPath`), carrying the same signing key as its CLN
-/// TOML config above. `konduit-cli` reads `KONDUIT_WALLET`, and the
-/// konduit-server processes read `KONDUIT_SIGNING_KEY` — both set to the
-/// identical hex key here so that whoever opens an on-chain Konduit channel
+/// TOML config above. `konduit-cli` reads `KONDUIT_WALLET` (and
+/// `KONDUIT_SIGNING_KEY`, for older readers) — both set to the identical hex
+/// key here so that whoever opens an on-chain Konduit channel
 /// to a party (consumer -> gateway, gateway -> merchant) signs with exactly
 /// the key that party's CLN context uses to recognize and sign commits for
 /// that channel's keytag.

@@ -2,7 +2,9 @@
 //! prefix. Each layer wins over the ones before it, so env wins over every file.
 //!
 //! **Env.** `<PREFIX><KEY>`, with `__` between nested keys: under `KONDUIT_SERVER_`,
-//! `KONDUIT_SERVER_ADMIN__EVERY=2s` sets `admin.every`.
+//! `KONDUIT_SERVER_ADMIN__EVERY=2s` sets `admin.every`. Values are read as TOML-ish: one that
+//! reads as a number or bool is one, so a string that looks like a number (a short hex tag,
+//! `0097`) needs quotes: `PREFIX_TAG='"0097"'`. File references never are.
 //!
 //! **File references.** In any layer, at any depth, a key `<name>_file` holds a path; the
 //! file's contents, trimmed, become `<name>`. A relative path is taken from the directory of

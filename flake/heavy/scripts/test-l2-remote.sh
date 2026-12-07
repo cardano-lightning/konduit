@@ -33,13 +33,26 @@ for t in curl jq xxd sha256sum cargo; do command -v "$t" >/dev/null || fail "mis
 step "preflight: tunnels"
 curl -sf -m 5 "$GATEWAY/info" >/dev/null || fail "gateway $GATEWAY unreachable (ssh tunnel up?)"
 curl -sf -m 5 "$MERCHANT/info" >/dev/null || fail "merchant $MERCHANT unreachable"
-[ -f "$CONFIGS/consumer.env" ] || fail "$CONFIGS/consumer.env missing"
+# The consumer's client config (signing key, tag, server url): konduit-client.toml
+# from the dev host, or, from an older dev host, consumer.env, as env.
+CLIENT_CONFIG=()
+if [ -f "$CONFIGS/konduit-client.toml" ]; then
+  CLIENT_CONFIG=(--config "$CONFIGS/konduit-client.toml")
+elif [ -f "$CONFIGS/consumer.env" ]; then
+  # shellcheck disable=SC1091
+  . "$CONFIGS/consumer.env"
+  export KONDUIT_CLIENT_SIGNING_KEY=$KONDUIT_SIGNING_KEY KONDUIT_CLIENT_TAG=$KONDUIT_TAG
+  export KONDUIT_CLIENT_SERVER_URL=$KONDUIT_SERVER_URL
+else
+  fail "$CONFIGS has neither konduit-client.toml nor consumer.env"
+fi
 
-# Scratch state; `set -a` exports consumer.env (signing key, tag, server url).
+# Scratch state.
 S=$(mktemp -d)
-export KONDUIT_CONFIG=$S/config.cbor KONDUIT_CACHE=$S/cache.cbor KONDUIT_CHEQUE_BOOK=$S/book.cbor
-set -a; . "$CONFIGS/consumer.env"; set +a
+export KONDUIT_CLIENT_STORE__CONFIG=$S/config.cbor KONDUIT_CLIENT_STORE__CACHE=$S/cache.cbor
+export KONDUIT_CLIENT_STORE__CHEQUE_BOOK=$S/book.cbor
 B=$ROOT/target/debug/konduit-client-cli
+client() { "$B" "${CLIENT_CONFIG[@]}" "$@"; }
 echo "state dir: $S"
 
 # Make the BLN invoice BEFORE the final client build: `cargo run -p bln-client`
@@ -59,7 +72,7 @@ fi
 
 
 squash() { # $1 = url ; prints current body
-  local kt; kt=$("$B" info | jq -r .keytag)
+  local kt; kt=$(client info | jq -r .keytag)
   # no -f: a 400 "No channel" body must reach the caller
   curl -s -m 10 -H "KONDUIT: $kt" "$1/pay/konduit/squash"
 }
@@ -80,13 +93,13 @@ CLN_DEMO_CONFIG_DIR=$CONFIGS KONDUIT_SERVER_GATEWAY_PORT=${GATEWAY##*:} \
 # without bln and clobber the binary.
 step "build client with bln"
 cargo build -q -p konduit-client --features bln || fail "build"
-"$B" l2 --help | grep -q bln || fail "built binary has no bln subcommand"
+client l2 --help | grep -q bln || fail "built binary has no bln subcommand"
 SECRETS=()
 pay() { # $1 = label, rest = args to l2
   local label=$1; shift
   step "$label"
   local out
-  out=$(RUST_LOG=info "$B" -y l2 "$@" 2>"$S/$label.err") || { tail -20 "$S/$label.err" >&2; fail "$label command exited non-zero"; }
+  out=$(RUST_LOG=info client -y l2 "$@" 2>"$S/$label.err") || { tail -20 "$S/$label.err" >&2; fail "$label command exited non-zero"; }
   jq -c . <<<"$out" >&2
   local sec; sec=$(jq -r ".outcome.Success // empty" <<<"$out")
   [ -n "$sec" ] || { tail -20 "$S/$label.err" >&2; fail "$label did not return Success"; }
@@ -96,7 +109,7 @@ pay() { # $1 = label, rest = args to l2
 [ $DO_BLN = 1 ] && pay bln bln --invoice "$INV" --amount 1000000
 
 step "verify sha256(secret) == lock"
-LOCKS=$("$B" cache log l2 | jq -r '.[] | select(.event.Commit) | .event.Commit.lock')
+LOCKS=$(client cache log l2 | jq -r '.[] | select(.event.Commit) | .event.Commit.lock')
 for s in "${SECRETS[@]}"; do
   h=$(printf %s "$s" | xxd -r -p | sha256sum | cut -c1-64)
   grep -qx "$h" <<<"$LOCKS" || fail "secret $s hashes to $h, not a committed lock"

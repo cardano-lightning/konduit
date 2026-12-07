@@ -25,7 +25,9 @@ default = ["cli"]
 cli = [
   "serde",
   "dep:clap",
-  "dep:dotenvy",
+  "dep:konduit-config",
+  "dep:konduit-build-info",
+  "konduit-tx2/serde",
   "dep:tokio",
   "http-client/reqwest",
   "serde_json",
@@ -77,8 +79,9 @@ log.workspace = true
 thiserror.workspace = true
 web-time.workspace = true
 # -F cli
-clap = { workspace = true, features = ["env"], optional = true }
-dotenvy = { workspace = true, optional = true }
+clap = { workspace = true, features = ["derive"], optional = true }
+konduit-config = { workspace = true, features = ["clap"], optional = true }
+konduit-build-info = { workspace = true, optional = true }
 inquire = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
@@ -100,3 +103,6 @@ env_logger.workspace = true
 # doesn't compile.
 proptest = { workspace = true, features = ["std", "bit-set"] }
 proptest-derive.workspace = true
+
+[build-dependencies]
+konduit-build-info.workspace = true

@@ -9,14 +9,18 @@ const KEY: &str = "0101010101010101010101010101010101010101010101010101010101010
 fn run(args: &[&str]) -> std::process::Output {
     let dir = std::env::temp_dir().join(format!("konduit-cli-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    // The default config file, in the working dir; the store paths by env, over it.
+    std::fs::write(
+        dir.join("konduit-client.toml"),
+        format!("signing_key = \"{KEY}\"\ntag = \"74657374\"\n"),
+    )
+    .unwrap();
     Command::new(env!("CARGO_BIN_EXE_konduit-client-cli"))
         .current_dir(&dir)
         .env_clear()
-        .env("KONDUIT_SIGNING_KEY", KEY)
-        .env("KONDUIT_TAG", "74657374")
-        .env("KONDUIT_CONFIG", dir.join("config"))
-        .env("KONDUIT_CACHE", dir.join("cache"))
-        .env("KONDUIT_CHEQUE_BOOK", dir.join("book"))
+        .env("KONDUIT_CLIENT_STORE__CONFIG", dir.join("config"))
+        .env("KONDUIT_CLIENT_STORE__CACHE", dir.join("cache"))
+        .env("KONDUIT_CLIENT_STORE__CHEQUE_BOOK", dir.join("book"))
         .args(args)
         .output()
         .unwrap()

@@ -168,7 +168,7 @@
         CLN_EXAMPLE_STATE_DIR="$KONDUIT_SERVER_DIR" \
         cargo run -p cln-rail --example consumer_gateway_merchant
       # Wallet keys: owner-only.
-      chmod 600 "$CLN_DEMO_CONFIG_DIR"/.env.* "$CLN_DEMO_CONFIG_DIR/consumer.env"
+      chmod 600 "$CLN_DEMO_CONFIG_DIR"/.env.*
     '';
   };
 

@@ -16,7 +16,7 @@ use cardano_wallet::Wallet;
 use konduit_core::{Constants, Duration, Stage, VerifyingKey};
 use konduit_tx2::{
     Interval, Queue,
-    queue::{Settings, Utxos},
+    queue::{BuildConfig, Settings, Utxos},
     step::Want,
 };
 use std::collections::BTreeMap;
@@ -36,8 +36,28 @@ pub enum Intent {
     Close,
 }
 
+/// How L1 txs are made. Defaults suit the devnet and public networks alike.
+#[derive(Debug, Clone)]
+pub struct Tuning {
+    /// How far either side of now a tx is valid. Short, because a node can only convert slots to
+    /// time within its ledger horizon: on the devnet that is about a minute ahead of the tip, and a
+    /// tx whose upper bound is past it is rejected with `PastHorizon`.
+    pub window: Duration,
+    pub build: BuildConfig,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            window: Duration::from_secs(30),
+            build: BuildConfig::default(),
+        }
+    }
+}
+
 pub struct Client<'a, Connector: CardanoConnector> {
     connector: &'a Connector,
+    tuning: Tuning,
 }
 
 impl<'a, Connector> Client<'a, Connector>
@@ -45,7 +65,11 @@ where
     Connector: CardanoConnector,
 {
     pub fn new(connector: &'a Connector) -> Self {
-        Client { connector }
+        Self::with_tuning(connector, Tuning::default())
+    }
+
+    pub fn with_tuning(connector: &'a Connector, tuning: Tuning) -> Self {
+        Client { connector, tuning }
     }
 
     /// Check the chain for opened channels whose consumer key is one of ours (`own`), regardless
@@ -181,6 +205,7 @@ where
         .collect();
 
         let mut settings = Settings::new(network_parameters);
+        settings.build_config = self.tuning.build.clone();
         settings.reference_utxo = reference_utxo;
         settings.change_address = Some(wallet.change_address().await?);
         let mut queue = Queue::new(settings);
@@ -199,12 +224,14 @@ where
         if !queue.has_staged() {
             return Err(anyhow!("nothing to do"));
         }
-        queue.pick(window()).map_err(|e| match e {
-            konduit_tx2::queue::BuildError::Empty => {
-                anyhow!("nothing to do: no staged step is possible yet")
-            }
-            e => e.into(),
-        })?;
+        queue
+            .pick(window(self.tuning.window))
+            .map_err(|e| match e {
+                konduit_tx2::queue::BuildError::Empty => {
+                    anyhow!("nothing to do: no staged step is possible yet")
+                }
+                e => e.into(),
+            })?;
         let signers = queue.picked_signers();
         let (mut tx, wallet_vk) = self.build(&mut queue, wallet).await?;
         let consumer_vk: cardano_sdk::VerificationKey = consumer.verifying_key().into();
@@ -275,17 +302,11 @@ async fn all_utxos_at<Connector: CardanoConnector>(
         }))
 }
 
-/// How far either side of now the transaction is valid. Short, because a node can only convert
-/// slots to time within its ledger horizon: on the devnet that is about a minute ahead of the tip,
-/// and a tx whose upper bound is past it is rejected with `PastHorizon`.
-const WINDOW_SECS: u64 = 30;
-
-/// Valid from `WINDOW_SECS` ago until `WINDOW_SECS` from now. `web_time`, not `std::time`:
-/// the latter panics in the browser.
-pub fn window() -> Interval {
+/// Valid from `half` ago until `half` from now (see [`Tuning::window`]). `web_time`, not
+/// `std::time`: the latter panics in the browser.
+pub fn window(half: Duration) -> Interval {
     let now = web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
         .unwrap_or_default();
-    let window = Duration::from_secs(WINDOW_SECS);
-    Interval::around(Duration(now), window, window)
+    Interval::around(Duration(now), half, half)
 }

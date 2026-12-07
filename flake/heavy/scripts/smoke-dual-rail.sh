@@ -180,7 +180,7 @@ ensure_channel() {
     return 0
   fi
   say "$name: opening with $CHANNEL_LOVELACE lovelace"
-  KONDUIT_SIGNING_KEY="$wallet" KONDUIT_TAG="$tag" KONDUIT_SERVER_URL="$server_url" \
+  KONDUIT_CLIENT_SIGNING_KEY="$wallet" KONDUIT_CLIENT_TAG="$tag" KONDUIT_CLIENT_SERVER_URL="$server_url" \
     cargo run -q -p konduit-client --features bln -- -y l1 open "$CHANNEL_LOVELACE" >&2 \
     || fail "$name: open failed"
   for _ in $(seq 60); do
@@ -206,10 +206,7 @@ if [ "$opened_any" = 1 ]; then
 fi
 
 # The consumer: its key, the consumer-gateway tag, the gateway's url.
-set -a
-# shellcheck disable=SC1091
-source "$CLN_DEMO_CONFIG_DIR/consumer.env"
-set +a
+consumer_config="$CLN_DEMO_CONFIG_DIR/konduit-client.toml"
 
 # Pulls the secret out of a pay command's output: the commit outcome is
 # printed as JSON, `{"Success": "<hex>"}` or `"Pending"`.
@@ -221,7 +218,7 @@ secret_of() {
 
 begin "cln: consumer -> gateway -> merchant"
 
-cln_out="$(cargo run -q -p konduit-client --features bln -- -y l2 cln --payee "$MERCHANT_URL" --amount "$CLN_AMOUNT" 2>&1)" \
+cln_out="$(cargo run -q -p konduit-client --features bln -- --config "$consumer_config" -y l2 cln --payee "$MERCHANT_URL" --amount "$CLN_AMOUNT" 2>&1)" \
   || { say "$cln_out"; fail "konduit-client l2 cln failed"; }
 say "$cln_out"
 cln_secret="$(secret_of "$cln_out")"
@@ -252,7 +249,7 @@ status="$(bln_cli "$PAYEE_BLN_ENV" invoice-status --invoice "$invoice")" \
   || fail "looking up the fresh payee invoice failed"
 [ "$(jq -r '.state' <<< "$status")" = open ] || fail "fresh invoice is not open: $status"
 
-bln_out="$(cargo run -q -p konduit-client --features bln -- -y l2 bln \
+bln_out="$(cargo run -q -p konduit-client --features bln -- --config "$consumer_config" -y l2 bln \
   --invoice "$invoice" --amount "$BLN_INBOUND_LOVELACE" 2>&1)" \
   || { say "$bln_out"; fail "konduit-client l2 bln failed"; }
 say "$bln_out"

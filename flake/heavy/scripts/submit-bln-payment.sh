@@ -45,9 +45,6 @@ invoice_json="$(
 )"
 invoice="$(jq -er '.bolt11' <<< "$invoice_json")"
 echo "Invoice created on the BLN payee node. Starting consented payment."
-set -a
-# shellcheck disable=SC1091
-source "$CLN_DEMO_CONFIG_DIR/consumer.env"
-set +a
-cargo run -q -p konduit-client --features bln -- l2 bln \
+cargo run -q -p konduit-client --features bln -- \
+  --config "$CLN_DEMO_CONFIG_DIR/konduit-client.toml" l2 bln \
   --invoice "$invoice" --amount "${KONDUIT_BLN_INBOUND_AMOUNT_LOVELACE:-2000000}"

@@ -89,6 +89,7 @@ pub struct Session<C: CardanoConnector, T: Transport, W: Wallet> {
     stake_credential: Option<Credential>,
     /// Live clients, by url, for adaptors we've talked to this run.
     adaptors: Vec<(String, Adaptor<T>)>,
+    l1_tuning: l1::Tuning,
 }
 
 impl<C, T, W> Session<C, T, W>
@@ -118,7 +119,17 @@ where
             host_address: None,
             stake_credential: None,
             adaptors: Vec::new(),
+            l1_tuning: l1::Tuning::default(),
         }
+    }
+
+    /// How L1 txs are made. Default: [`l1::Tuning::default`].
+    pub fn set_l1_tuning(&mut self, tuning: l1::Tuning) {
+        self.l1_tuning = tuning;
+    }
+
+    pub fn l1_tuning(&self) -> &l1::Tuning {
+        &self.l1_tuning
     }
 
     /// Where the konduit validator is deployed. If never said, an adaptor's `/info` is asked.
@@ -240,7 +251,7 @@ where
     // ---- l1 -------------------------------------------------------------
 
     fn l1(&self) -> l1::Client<'_, C> {
-        l1::Client::new(&self.connector)
+        l1::Client::with_tuning(&self.connector, self.l1_tuning.clone())
     }
 
     /// Scans the chain for our channels (those of any key on the keyring), and matches each to

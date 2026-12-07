@@ -41,15 +41,16 @@ by hand against a running devnet (it is a no-op once enacted).
 Everything a run is configured with is collected in `$KONDUIT_CONFIGS_DIR`
 (`.run/configs`). Files carrying secrets are owner-only (mode 600).
 
-| File                                      | Written by                    | Contents                                                             |
-| ----------------------------------------- | ----------------------------- | -------------------------------------------------------------------- |
-| `dev-shell.env`                           | `dev-env-configs`             | the dev shell's exported variables (ports, dirs, paths, node socket) |
-| `repo/`                                   | `dev-env-configs`             | snapshots of `.env`, `.env.admin`, `.env.bln`, `.env.bln.payee`      |
-| `faucet.{addr,skey,wallet}`               | `set-faucet-info`             | this testnet's faucet address and keys                               |
-| `.env.{consumer,gateway,merchant}`        | `cln-demo-configs`            | wallet keys; kept across runs once written                           |
-| `{gateway,merchant}.toml`, `consumer.env` | `cln-demo-configs`            | CLN rail configs and the consumer's client env                       |
-| `konduit-server-{gateway,merchant}.env`   | each server                   | the full environment the server starts with, BLN secrets included    |
-| `cln-channels.env`                        | `scripts/fund-cln-wallets.sh` | channel tags, URLs and wallet keys for the demo channels             |
+| File                                                         | Written by                    | Contents                                                                         |
+| ------------------------------------------------------------ | ----------------------------- | -------------------------------------------------------------------------------- |
+| `dev-shell.env`                                              | `dev-env-configs`             | the dev shell's exported variables (ports, dirs, paths, node socket)             |
+| `repo/`                                                      | `dev-env-configs`             | snapshots of `.env`, `.env.admin`, `.env.bln`, `.env.bln.payee`                  |
+| `faucet.{addr,skey,wallet}`                                  | `set-faucet-info`             | this testnet's faucet address and keys                                           |
+| `.env.{consumer,gateway,merchant}`                           | `cln-demo-configs`            | wallet keys; kept across runs once written                                       |
+| `{gateway,merchant}.toml`, `konduit-client.toml`, `secrets/` | `cln-demo-configs`            | Server rail config layers (`[cln]`), the consumer's client config, the demo keys |
+| `konduit-host.toml`                                          | `publish-reference-script`    | server config layer: the host address the reference script is at                 |
+| `konduit-server-{gateway,merchant}.toml`                     | each server                   | the server's own config layer (BLN is env, from `.env.bln`)                      |
+| `cln-channels.env`                                           | `scripts/fund-cln-wallets.sh` | channel tags, URLs and wallet keys for the demo channels                         |
 
 Wallet keys from the old `.run/cln-demo` are carried over on first start.
 
@@ -71,6 +72,8 @@ For Core Lightning REST, use `KONDUIT_BLN_BACKEND=cln`, `KONDUIT_BLN_URL`, and
 helper amounts `KONDUIT_BLN_INVOICE_AMOUNT_MSAT` (default 1000000) and
 `KONDUIT_BLN_INBOUND_AMOUNT_LOVELACE` (default 2000000). Override the file
 location by exporting `KONDUIT_BLN_ENV_FILE` before entering the dev shell.
+The gateway process maps these onto its server config's `[bln]` table, as env
+(`KONDUIT_SERVER_BLN__*`).
 The `validate-bln-config` process checks shape before gateway startup; it does
 not probe node reachability. In a dev shell, verify credentials/reachability
 with `cargo run -p bln-client --features cli -- health`, mapping the selected
@@ -118,7 +121,7 @@ or, inside a running deployment, `process-compose process start smoke-dual-rail`
 To make a single CLN payment by hand instead:
 
 ```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'set -a; source "$CLN_DEMO_CONFIG_DIR/consumer.env"; set +a; cargo run -q -p konduit-client -- -y l2 cln --payee "http://127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT" --amount 1000'
+nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'cargo run -q -p konduit-client -- --config "$CLN_DEMO_CONFIG_DIR/konduit-client.toml" -y l2 cln --payee "http://127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT" --amount 1000'
 ```
 
 ## Reproduce the CLN-backed channel lifecycle
@@ -133,11 +136,11 @@ Open the consumer-to-gateway and gateway-to-merchant channels with
 `konduit-client`:
 
 ```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_SIGNING_KEY="$KONDUIT_CONSUMER_WALLET" KONDUIT_TAG="$KONDUIT_CONSUMER_GATEWAY_TAG" KONDUIT_SERVER_URL="$KONDUIT_GATEWAY_URL" cargo run -q -p konduit-client -- -y l1 open 10000000'
+nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_CLIENT_SIGNING_KEY="$KONDUIT_CONSUMER_WALLET" KONDUIT_CLIENT_TAG="$KONDUIT_CONSUMER_GATEWAY_TAG" KONDUIT_CLIENT_SERVER_URL="$KONDUIT_GATEWAY_URL" cargo run -q -p konduit-client -- -y l1 open 10000000'
 ```
 
 ```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_SIGNING_KEY="$KONDUIT_GATEWAY_WALLET" KONDUIT_TAG="$KONDUIT_GATEWAY_MERCHANT_TAG" KONDUIT_SERVER_URL="$KONDUIT_MERCHANT_URL" cargo run -q -p konduit-client -- -y l1 open 10000000'
+nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_CLIENT_SIGNING_KEY="$KONDUIT_GATEWAY_WALLET" KONDUIT_CLIENT_TAG="$KONDUIT_GATEWAY_MERCHANT_TAG" KONDUIT_CLIENT_SERVER_URL="$KONDUIT_MERCHANT_URL" cargo run -q -p konduit-client -- -y l1 open 10000000'
 ```
 
 Wait 15 seconds for the indexer to catch up, then submit the initial null
@@ -150,7 +153,7 @@ nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-fl
 ```
 
 ```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'set -a; source "$CLN_DEMO_CONFIG_DIR/consumer.env"; set +a; cargo run -q -p konduit-client -- -y l2 cln --payee "http://127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT" --amount 1000'
+nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'cargo run -q -p konduit-client -- --config "$CLN_DEMO_CONFIG_DIR/konduit-client.toml" -y l2 cln --payee "http://127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT" --amount 1000'
 ```
 
 Inspect the channels and balances:
@@ -170,15 +173,15 @@ nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-fl
 ```
 
 ```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_SIGNING_KEY="$KONDUIT_GATEWAY_WALLET" KONDUIT_TAG="$KONDUIT_GATEWAY_MERCHANT_TAG" KONDUIT_SERVER_URL="$KONDUIT_MERCHANT_URL" cargo run -q -p konduit-client -- -y l1 step'
+nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_CLIENT_SIGNING_KEY="$KONDUIT_GATEWAY_WALLET" KONDUIT_CLIENT_TAG="$KONDUIT_GATEWAY_MERCHANT_TAG" KONDUIT_CLIENT_SERVER_URL="$KONDUIT_MERCHANT_URL" cargo run -q -p konduit-client -- -y l1 step'
 ```
 
 ```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_SIGNING_KEY="$KONDUIT_CONSUMER_WALLET" KONDUIT_TAG="$KONDUIT_CONSUMER_GATEWAY_TAG" KONDUIT_SERVER_URL="$KONDUIT_GATEWAY_URL" cargo run -q -p konduit-client -- -y l1 close'
+nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_CLIENT_SIGNING_KEY="$KONDUIT_CONSUMER_WALLET" KONDUIT_CLIENT_TAG="$KONDUIT_CONSUMER_GATEWAY_TAG" KONDUIT_CLIENT_SERVER_URL="$KONDUIT_GATEWAY_URL" cargo run -q -p konduit-client -- -y l1 close'
 ```
 
 ```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_SIGNING_KEY="$KONDUIT_CONSUMER_WALLET" KONDUIT_TAG="$KONDUIT_CONSUMER_GATEWAY_TAG" KONDUIT_SERVER_URL="$KONDUIT_GATEWAY_URL" cargo run -q -p konduit-client -- -y l1 step'
+nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_CLIENT_SIGNING_KEY="$KONDUIT_CONSUMER_WALLET" KONDUIT_CLIENT_TAG="$KONDUIT_CONSUMER_GATEWAY_TAG" KONDUIT_CLIENT_SERVER_URL="$KONDUIT_GATEWAY_URL" cargo run -q -p konduit-client -- -y l1 step'
 ```
 
 Confirm both channel lists are empty:

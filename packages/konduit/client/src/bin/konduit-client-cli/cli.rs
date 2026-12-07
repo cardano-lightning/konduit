@@ -29,7 +29,7 @@ use std::{
 };
 
 use crate::{
-    connector::ConnectorArgs,
+    config::{self, Config},
     output::{Format, Report},
     store,
 };
@@ -37,55 +37,72 @@ use crate::{
 type Reqwest = transport::Reqwest;
 
 #[derive(Debug, Parser)]
-#[command(author, version, about = "Konduit Consumer CLI")]
+#[command(
+    name = "konduit-client-cli",
+    about = "Konduit Consumer CLI",
+    version = konduit_build_info::version!(),
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub cmd: Cmd,
 
-    /// Hex encoded signing key
-    #[arg(long, env = "KONDUIT_SIGNING_KEY")]
-    pub signing_key: SigningKey,
-
-    /// Hex encoded key that pays for L1 transactions (fuel, collateral, change). It need not be
-    /// the signing key, which owns the channels. Defaults to the signing key.
-    #[arg(long, env = "KONDUIT_WALLET_KEY")]
-    pub wallet_key: Option<SigningKey>,
-
-    /// Hex encoded Tag. Required.
-    #[arg(long, env = "KONDUIT_TAG")]
-    pub tag: Tag,
+    #[command(flatten)]
+    pub config: konduit_config::Args,
 
     /// Skip confirmation prompts
-    #[arg(short, long)]
+    #[arg(short, long, global = true)]
     pub yes: bool,
 
     /// How the result is written to stdout.
-    #[arg(long, env = "KONDUIT_FMT", value_enum, default_value_t = Format::Json, global = true)]
+    #[arg(long, value_enum, default_value_t = Format::Json, global = true)]
     pub fmt: Format,
+}
 
-    /// URL of a Konduit server. Added to the config if new, and used for this command: required
-    /// by `l1 open`; other commands go by the channel's chosen adaptor if it isn't given.
-    #[arg(long, env = "KONDUIT_SERVER_URL")]
-    pub server_url: Option<String>,
+impl Cli {
+    /// The command, with the config it runs under.
+    pub fn load(self) -> anyhow::Result<Ctx> {
+        let sources = self.config.sources(
+            std::path::Path::new(config::DEFAULT_FILE),
+            config::ENV_PREFIX,
+        );
+        let config: Config = anyhow::Context::with_context(sources.load(), || {
+            format!(
+                "config from {:?}, then env {}*",
+                sources.files, sources.env_prefix
+            )
+        })?;
+        Ok(Ctx {
+            l1_tuning: config.l1_tuning(),
+            cmd: self.cmd,
+            yes: self.yes,
+            signing_key: config.signing_key,
+            wallet_key: config.wallet_key,
+            tag: config.tag,
+            server_url: config.server_url,
+            ref_script_host: config.ref_script_host,
+            cardano: config.cardano,
+            config: config.store.config,
+            cache: config.store.cache,
+            cheque_book: config.store.cheque_book,
+        })
+    }
+}
 
-    /// Where the adaptors we know (their urls) are kept. Losing it only means adding them
-    /// again.
-    #[arg(long, env = "KONDUIT_CONFIG", default_value = ".konduit-config.cbor")]
-    pub config: PathBuf,
-
-    /// Where what we've learned is kept: adaptor info, which channels the chain shows and which
-    /// adaptor serves each, and activity logs. Losing it only costs a refetch.
-    #[arg(long, env = "KONDUIT_CACHE", default_value = ".konduit-cache.cbor")]
-    pub cache: PathBuf,
-
-    /// Where the record of signed cheques is kept. It stops the same invoice being paid
-    /// twice, so it must persist across runs.
-    #[arg(
-        long,
-        env = "KONDUIT_CHEQUE_BOOK",
-        default_value = ".konduit-cheque-book.cbor"
-    )]
-    pub cheque_book: PathBuf,
+/// A command and its config: what [`Ctx::run`] runs.
+pub struct Ctx {
+    cmd: Cmd,
+    yes: bool,
+    signing_key: SigningKey,
+    wallet_key: Option<SigningKey>,
+    tag: Tag,
+    server_url: Option<String>,
+    ref_script_host: Option<Address<Shelley>>,
+    cardano: Option<crate::connector::Config>,
+    l1_tuning: konduit_client::l1::Tuning,
+    /// Where the adaptors we know are kept.
+    config: PathBuf,
+    cache: PathBuf,
+    cheque_book: PathBuf,
 }
 
 pub fn confirm(prompt: &str) -> anyhow::Result<bool> {
@@ -161,7 +178,7 @@ pub enum Cmd {
     Config(ConfigArgs),
     /// Ask an adaptor (or, without a url, every known adaptor) who it is, and cache the answer.
     Sync { url: Option<String> },
-    /// Choose which known adaptor serves this channel (`--tag`).
+    /// Choose which known adaptor serves this channel (`tag`).
     Select { url: String },
     /// What's been learned, and the activity logs.
     Cache(CacheArgs),
@@ -221,13 +238,6 @@ pub enum CacheCmd {
 pub struct L1Args {
     #[command(subcommand)]
     pub cmd: L1Cmd,
-
-    #[command(flatten)]
-    pub connector: ConnectorArgs,
-
-    /// Reference script host address. If omitted, an adaptor's info says.
-    #[arg(long, env = "KONDUIT_HOST_ADDRESS")]
-    ref_script_host: Option<Address<Shelley>>,
 }
 
 #[derive(Debug, clap::Subcommand)]
@@ -235,7 +245,7 @@ pub enum L1Cmd {
     /// Scan the chain for our channels and match each to the known adaptor serving it. Where
     /// that isn't exactly one, asks which (or, with `--yes`, says so).
     Channels,
-    /// Open a channel with the adaptor at `--server-url`, on the terms it advertises.
+    /// Open a channel with the adaptor at `server_url`, on the terms it advertises.
     Open { amount: u64 },
     /// Add funds to the channel, on top of whatever it already locks.
     Add { amount: u64 },
@@ -444,8 +454,8 @@ fn now_ms() -> u64 {
 }
 
 /// The cache only saves asking, so one that won't load is dropped, not mourned.
-impl Cli {
-    /// The channel the flags name: our key, and `--tag`.
+impl Ctx {
+    /// The channel the config names: our key, and `tag`.
     fn keytag(&self) -> Keytag {
         let vk = self.signing_key.to_verification_key();
         Keytag::new(&konduit_core::VerifyingKey::from(vk), &self.tag)
@@ -500,9 +510,10 @@ impl Cli {
             None,
         );
 
-        let session = Session::new(config, cache, keeper, keyring, wallet, connector, |url| {
+        let mut session = Session::new(config, cache, keeper, keyring, wallet, connector, |url| {
             client_json(url.to_string())
         });
+        session.set_l1_tuning(self.l1_tuning.clone());
         Ok(Kept {
             session,
             config: config_file,
@@ -510,7 +521,7 @@ impl Cli {
         })
     }
 
-    /// `--server-url`, if given: known (added if new), asked who it is, and returned.
+    /// `server_url`, if set: known (added if new), asked who it is, and returned.
     async fn use_server_url<C: CardanoConnector>(
         &self,
         session: &mut Sess<C>,
@@ -605,8 +616,12 @@ impl Cli {
     }
 
     async fn run_l1(&self, args: &L1Args) -> anyhow::Result<Report> {
-        let mut session = self.session(args.connector.connect().await?)?;
-        if let Some(host) = &args.ref_script_host {
+        let cardano = self
+            .cardano
+            .as_ref()
+            .ok_or_else(|| anyhow!("L1 commands need a `cardano` table in the config"))?;
+        let mut session = self.session(cardano.connect().await?)?;
+        if let Some(host) = &self.ref_script_host {
             session.set_host_address(host.clone());
         }
 
@@ -623,7 +638,7 @@ impl Cli {
                 let url = self
                     .use_server_url(&mut session)
                     .await?
-                    .ok_or_else(|| anyhow!("--server-url is required to open a channel"))?;
+                    .ok_or_else(|| anyhow!("`server_url` is required to open a channel"))?;
                 session.open(&url, &self.keytag(), *amount).await?
             }
             L1Cmd::Add { amount } => {
@@ -677,7 +692,7 @@ impl Cli {
         if !queue.has_staged() {
             return Err(declined());
         }
-        queue.pick(konduit_client::l1::window())?;
+        queue.pick(konduit_client::l1::window(session.l1_tuning().window))?;
         prompt::preview(&queue, &names);
         if !self.yes && !prompt::confirm_submit()? {
             return Err(declined());
@@ -688,7 +703,7 @@ impl Cli {
         })
     }
 
-    /// If `--server-url` is given, it is the adaptor that serves this channel.
+    /// If `server_url` is set, it is the adaptor that serves this channel.
     async fn serve_with_server_url<C: CardanoConnector>(
         &self,
         session: &mut Sess<C>,
@@ -754,11 +769,11 @@ impl Cli {
         let url = self.use_server_url(&mut session).await?;
 
         if let L2Cmd::Info = &args.cmd {
-            let url = url.ok_or_else(|| anyhow!("--server-url is required for `l2 info`"))?;
+            let url = url.ok_or_else(|| anyhow!("`server_url` is required for `l2 info`"))?;
             let info = session.sync_info(&url).await?;
             return Ok(Report::Doc(serde_json::to_value(&info)?));
         }
-        // The flags name an adaptor and a tag: so that adaptor serves this channel.
+        // The config names an adaptor and a tag: so that adaptor serves this channel.
         if let Some(url) = &url {
             session.select(&self.keytag(), url)?;
         }

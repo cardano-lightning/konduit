@@ -48,9 +48,9 @@ tag_hex() {
 submit_null_squash() {
   local wallet_role="$1" tag_ascii="$2" adaptor_url="$3"
   echo "submitting null squash for $tag_ascii"
-  KONDUIT_SIGNING_KEY="$(wallet_of "$wallet_role")" \
-    KONDUIT_TAG="$(tag_hex "$tag_ascii")" \
-    KONDUIT_SERVER_URL="$adaptor_url" \
+  KONDUIT_CLIENT_SIGNING_KEY="$(wallet_of "$wallet_role")" \
+    KONDUIT_CLIENT_TAG="$(tag_hex "$tag_ascii")" \
+    KONDUIT_CLIENT_SERVER_URL="$adaptor_url" \
     cargo run -q -p konduit-client -- -y l2 squash
 }
 
