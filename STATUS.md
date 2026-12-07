@@ -21,6 +21,10 @@ contains a broad, uncommitted client, CLI, L1, and protocol refactor.
   server.
 - Added basic tests for L2 squash decisions and transaction payer/collateral
   behavior.
+- 2026-12-07: cheque/squash signature verification now rejects what the chain
+  (libsodium) rejects: small-order `R` or key, non-canonical key. The server skips
+  channels whose consumer key no signature could verify under. Details and the
+  remaining conformance gap: `docs/notes/subbit-port-scope.md`, "Progress".
 
 ## Verification performed
 
@@ -51,6 +55,8 @@ format changed (now a `ChequeBook`), so books saved by older builds won't load.
   expired-but-secret-known unlockeds can make the consumer's reported balance
   disagree with the adaptor's squash.
 - Verify `l1 close` and `l1 step` against the remote devnet (`open` and `add` work).
+- Re-run the remote devnet scripts after the 2026-12-07 signature tightening (not yet run).
+- Conformance can't check ed25519 edge cases until amaru-uplc ≥ 0.6 builds on stable.
 
 ## Concerns
 
