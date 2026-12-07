@@ -1,6 +1,6 @@
 # Scope: porting subbit's shape into konduit
 
-Status: scoping, plus idea A done (`ae3f7d0`, 2026-12-07). See "Progress" at the end.
+Status: ideas A and H (mostly) done, 2026-12-07. See "Progress" at the end.
 
 **Decisions (2026-12-06):** konduit takes no dependency on any subbit crate. Floe integration
 is postponed: ideas F and G, finding 6, Q1, and the conversion part of Q5 are parked. Which subbit aspects to port is still to be chosen; sections 2–3 are a menu, not a
@@ -72,22 +72,28 @@ Paths prefixed `subbit:` are in that repo. Unprefixed paths are in konduit, bran
 
 ## 2. Ideas worth porting
 
-| #   | idea                                                                                                                                                                      | size | depends on                     |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ------------------------------ |
-| A   | ~~Strict ed25519 verify in `konduit-core` (finding 5)~~ done; conformance test blocked, see "Progress"                                                                    | S    | none                           |
-| B   | Shared config layering (`_file` secrets, env prefix) for server and client CLI                                                                                            | S    | none                           |
-| C   | Shared telemetry crate: one `init_tracing`, health/metrics on the server                                                                                                  | S    | none                           |
-| D   | Prune: drop crates nothing live uses (candidates in Q3)                                                                                                                   | S    | Q3                             |
-| E   | A konduit chain seam shaped like Floe's operations: live search, search since a point, `sight`, submit → `Rejection`, parameters from config. First impl over kupo + node | M    | Q1, Q2                         |
-| F   | Floe impl of E (`floe-client` + a small `konduit-floe` for DTO conversion and channel parsing); dependency pins (finding 6)                                               | M    | E, Q1                          |
-| G   | Retire `cardano-connector*`, `connector-server`, and `kupo-client` if E's devnet impl doesn't need it                                                                     | S    | E, F, Q1                       |
-| H   | One tx crate: finish moving `konduit-tx` users to `tx2`, then grow `tx2`'s `StagedTx` into a `Queue`                                                                      | L    | none (easier after D)          |
-| I   | Sans-io `Lifecycle` + `drive` loop; `Classify` on wallet errors; drop `cardano-session`'s `Waiter`                                                                        | L    | E (for `sight`/`Rejection`), H |
-| J   | Channel lineage + incremental follower: replace `server/index.rs` scan and the client's rescan; backing at `finality_depth`; decide `konduit-indexer`'s fate              | L    | E (search since)               |
-| K   | Claim out of process: `admin/service.rs` becomes a binary that drives `Lifecycle`                                                                                         | M    | I, J                           |
-| L   | One client engine: `konduit-client` `Session` as the only logic; CLI and wasm as skins; retire the duplicate CLIs                                                         | L    | H, I, J, Q4                    |
-| M   | Server write buffer with explicit durability on redb                                                                                                                      | M    | none (measure first)           |
-| N   | Canary-style lifecycle harness: add close/settle/end to the remote scripts (STATUS.md lists `l1 close`/`l1 step` as unverified)                                           | M    | I helps, not required          |
+| #   | idea                                                                                                                                                                                             | size | depends on                     |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- | ------------------------------ |
+| A   | ~~Strict ed25519 verify in `konduit-core` (finding 5)~~ done; conformance test blocked, see "Progress"                                                                                           | S    | none                           |
+| B   | Shared config layering (`_file` secrets, env prefix) for server and client CLI                                                                                                                   | S    | none                           |
+| C   | Shared telemetry crate: one `init_tracing`, health/metrics on the server                                                                                                                         | S    | none                           |
+| D   | Prune: drop crates nothing live uses (candidates in Q3)                                                                                                                                          | S    | Q3                             |
+| E   | A konduit chain seam shaped like Floe's operations: live search, search since a point, `sight`, submit → `Rejection`, parameters from config. First impl over kupo + node                        | M    | Q1, Q2                         |
+| F   | Floe impl of E (`floe-client` + a small `konduit-floe` for DTO conversion and channel parsing); dependency pins (finding 6)                                                                      | M    | E, Q1                          |
+| G   | Retire `cardano-connector*`, `connector-server`, and `kupo-client` if E's devnet impl doesn't need it                                                                                            | S    | E, F, Q1                       |
+| H   | ~~One tx crate~~ mostly done: `tx2` has a sans-io `Queue`; every live user moved off `konduit-tx` (only the abandoned `konduit-cli` keeps it). See "Progress"                                    | L    | none                           |
+| I   | Sans-io `Lifecycle` in `tx2`; `drive` loop in `konduit-client` (the io side), with `Waiter` (kept over subbit's `Mule`); `Classify` on wallet errors                                             | L    | E (for `sight`/`Rejection`), H |
+| J   | Channel lineage + incremental follower: replace `server/index.rs` scan and the client's rescan; backing at `finality_depth`; decide `konduit-indexer`'s fate                                     | L    | E (search since)               |
+| K   | Claim out of process: `admin/service.rs` becomes a binary that drives `Lifecycle`                                                                                                                | M    | I, J                           |
+| L   | One client engine: `konduit-client` `Session` as the only logic; CLI and wasm as skins. Consumer and adaptor alike: what's offered follows from the keys held. Retire `konduit-cli` once covered | L    | H, I, J, Q4                    |
+| M   | Server write buffer with explicit durability on redb                                                                                                                                             | M    | none (measure first)           |
+| N   | Canary-style lifecycle harness: add close/settle/end to the remote scripts (STATUS.md lists `l1 close`/`l1 step` as unverified)                                                                  | M    | I helps, not required          |
+
+**Constraints (2026-12-07).** `tx2` is sans-io: no clock, no chain, no network; callers pass
+`now` (as an `Interval`) and what they saw. The io loop (`drive`) is not in the wallet (subbit's
+mistake) and not in the tx builder either: it lives with the io owners, `konduit-client` (and the
+server's claims, later its own process). The `*-session` crates were a failed experiment, now
+deleted.
 
 Not porting: `cost`, `gate-dto`/`gate-client`, x402, `stamp`'s dialects (protocol-specific);
 actix → axum (no gain on its own; revisit only if C's routers or B make it cheap).
@@ -127,10 +133,11 @@ backend (memory `subbit-port`), but makes it Floe's shape rather than today's co
    Step 5 depends on this.
 2. **Protocol parameters.** Hardcoded per network like subbit, plus a file override for the
    devnet? Or ask the Floe team for a pparams endpoint?
-3. **What can be deleted?** Candidates: `konduit-cli` (vs `konduit-client-cli`), `konduit-prompt`,
-   `konduit-session`, `cardano-session`, `konduit-indexer`, `cardano-connector-utxorpc`,
+3. **What can be deleted?** Done: `konduit-prompt`, `konduit-session`, `cardano-session`
+   (2026-12-07). Abandoned, kept until `konduit-client` covers them: `konduit-cli`, `konduit-tx`.
+   Candidates: `konduit-indexer`, `cardano-connector-utxorpc`,
    `-direct` (Blockfrost), `-client` + `connector-server` once wasm reaches Floe over http-json,
-   `konduit-tx` once H is done. Which of these does anyone outside this repo use?
+   Which of these does anyone outside this repo use?
 4. **One engine, which skins?** Is the CLI plus `konduit-wasm` the full set, or is a web app
    (like subbit's `packages/app`) in scope? `packages/integration` depends on
    `@konduit/konduit-consumer`: who owns that?
@@ -200,8 +207,48 @@ stable toolchain. `pragma-org/uplc` main is 0.4.0, still on cryptoxide. There is
 - `nix build .#checks.x86_64-linux.treefmt` fails on 3 `.ts` files and 1 `.md` file prettier would
   reformat. This predates the change.
 
+### H: one tx crate, sans-io queue (2026-12-07, `2a0cfbe`..`81b5981`)
+
+- **`tx2` is clock-free** (`2a0cfbe`). `Interval::n_mins` read the wall clock; now
+  `Interval::around(now, before, after)`, and the caller reads the clock. `web-time` is gone from
+  `tx2`. Its `serde` feature now enables serde in `konduit-core` and `cardano-sdk`: it didn't build
+  on its own before.
+- **`tx2::Queue`** (`70f396a`), ideas from subbit's queue, not its code: a replaceable chain view;
+  wants staged by utxo or by keytag (`Ref`), checked at once except for time bounds; `pick` under an
+  `Interval` in priority order (respond and unlock first: their deadlines are the adaptor's money)
+  until the size budget is full; `build` checks the real signed size and backs off; built batches
+  in flight until `finalize` or `rollback`. Left out for now: fuel top-ups, ExUnits shrinking, the
+  `Lifecycle` (idea I). `tx2::claim` is the adaptor's claim policy (min single, min total, a
+  respond always goes); `tx2::plain` deploys the reference script and sends value. Tests build an
+  `Add` and a claimed `Sub` against the real validator.
+- **Moved onto the queue** (`0d9afa8`): the client's L1 (open, add, close, step), wasm, the
+  server's claims and channel index, the connector-node live test. The client reads the clock with
+  `web-time`, so the browser build doesn't panic. `konduit-core` gained `Signature`/`SigningKey`
+  conversions to and from `cardano-sdk`, replacing `konduit-tx`'s helpers.
+- **`konduit-prompt` is now `konduit-client-cli l1 tx`** (`81b5981`): stage interactively on any
+  channel a keyring key is party to, as consumer or adaptor; only steps whose signer we hold are
+  offered; keys by label; receipts from a file. On the library side: `Session::stage` (a queue over
+  our channels) and `Session::submit` (build, sign with wallet and keyring, submit). `Waiter` moved
+  to `konduit-client::waiter`. Deleted: `konduit-prompt`, `konduit-session`, `cardano-session`,
+  `StagedTx`.
+- **Abandoned, kept:** `konduit-cli` (still runs the devnet bootstrap: `admin show config`,
+  `admin tx deploy`, `admin show tip`) and `konduit-tx`, its only user. Delete both once
+  `konduit-client` covers those.
+- Validity windows: client and server claims both use ±30 s (the devnet's ledger horizon). The old
+  `execute` used ±300 slots. See the backlog on hard-coded constants.
+
 ## 6. Backlog
 
 - **amaru-uplc ≥ 0.6 for conformance** (2026-12-07). Stay on 0.3.0. Bump once amaru-uplc builds on
   stable, e.g. if amaru puts bumpalo's `allocator_api` behind a feature. Until then conformance can't
   check the ed25519 edge cases (see "Progress", A).
+- **Hard-coded constants are incomplete config** (2026-12-07). Belongs with B. Each should be
+  config with a default, or read from the chain:
+  - validity windows: `WINDOW_SECS = 30` (`packages/konduit/client/src/l1.rs`) and
+    `CLAIM_WINDOW_SECS = 30` (`packages/konduit/server/src/admin/service.rs`). Sized to the
+    devnet's ledger horizon; preprod/mainnet could take longer.
+  - `tx2` fee buffer (`FEE_BUFFER`, 4 ADA) and `MIN_ADA_BUFFER` (2 ADA, really the min-utxo rule).
+  - `tx2::queue::MAX_TX_SIZE` (16 384): a protocol parameter, but `cardano-sdk`'s
+    `ProtocolParameters` doesn't expose it. Add it there, then read it.
+  - `queue::BuildConfig` and `Settings` already carry these to the build, so only the wiring from
+    config is missing. The size-estimate constants in `queue.rs` are estimates, not config.

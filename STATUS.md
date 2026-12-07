@@ -46,6 +46,15 @@ contains a broad, uncommitted client, CLI, L1, and protocol refactor.
 The unit checks above do not cover the live integration paths. The wasm `Lockeds` JSON/bytes
 format changed (now a `ChequeBook`), so books saved by older builds won't load.
 
+2026-12-07, after strict ed25519 verify, and again after moving every live tx path onto the
+`tx2` queue (client L1, wasm, server claims; `konduit-prompt` became `konduit-client-cli l1 tx`):
+
+- `cargo test --workspace --exclude konduit-wasm`: 543 passed. Clippy (workspace and wasm): clean.
+- `setup-remote-channels.sh` and `test-l2-remote.sh`: PASS (cln and bln), both times.
+- Live `l1 add` of 1 ADA built by the queue: landed (10 → 11 ADA).
+- Not exercised live: the server's queue-built claims (pc runs its own server build), `l1 tx`
+  (interactive), `l1 close`/`step`.
+
 ## Remaining work
 
 - Add fake-adaptor tests for `l2::sync`, session orchestration and rail behavior.
@@ -55,7 +64,7 @@ format changed (now a `ChequeBook`), so books saved by older builds won't load.
   expired-but-secret-known unlockeds can make the consumer's reported balance
   disagree with the adaptor's squash.
 - Verify `l1 close` and `l1 step` against the remote devnet (`open` and `add` work).
-- Re-run the remote devnet scripts after the 2026-12-07 signature tightening (not yet run).
+- Exercise the server's claims (now built by the `tx2` queue) on the devnet once pc runs this branch.
 - Backlog: conformance can't check ed25519 edge cases until amaru-uplc ≥ 0.6 builds on stable.
 
 ## Concerns
