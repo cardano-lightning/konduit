@@ -13,11 +13,16 @@
 //! - `NO_COLOR`, `FORCE_COLOR`: text is coloured on a terminal or with `FORCE_COLOR`, never with
 //!   `NO_COLOR`. JSON is never coloured.
 
-use std::io::IsTerminal;
+use std::{io::IsTerminal, sync::Arc};
 
-use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{
+    EnvFilter,
+    layer::{Layer as _, SubscriberExt},
+    util::SubscriberInitExt,
+};
 
 pub mod line;
+pub mod metrics;
 
 pub use line::{Format, Layer};
 
@@ -82,6 +87,39 @@ pub fn init(default: &str) {
 
 /// [`init`], returning what went wrong instead.
 pub fn try_init(default: &str) -> Result<(), Error> {
+    tracing_subscriber::registry()
+        .with(log_layer(default)?)
+        .try_init()?;
+    Ok(())
+}
+
+/// [`init`], and count events into `metrics` (see [`metrics`]). `counted` is the metrics
+/// layer's own filter, in `RUST_LOG` syntax, independent of `RUST_LOG`, e.g.
+/// `"konduit_server=debug,warn"`.
+pub fn init_with_metrics(default: &str, counted: &str, metrics: Arc<metrics::Metrics>) {
+    let run = || -> Result<(), Error> {
+        let counted = EnvFilter::builder()
+            .parse(counted)
+            .map_err(|source| Error::Default {
+                value: counted.to_owned(),
+                source,
+            })?;
+        tracing_subscriber::registry()
+            .with(log_layer(default)?)
+            .with(metrics::Layer(metrics).with_filter(counted))
+            .try_init()?;
+        Ok(())
+    };
+    if let Err(e) = run() {
+        panic!("telemetry: {e}");
+    }
+}
+
+/// The line layer under its filter: `RUST_LOG`, else `default`.
+fn log_layer<S>(default: &str) -> Result<impl tracing_subscriber::Layer<S>, Error>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
     let filter = match std::env::var("RUST_LOG") {
         Ok(value) if !value.is_empty() => EnvFilter::builder()
             .parse(&value)
@@ -94,11 +132,7 @@ pub fn try_init(default: &str) -> Result<(), Error> {
             })?,
     };
     let style = Style::from_env()?;
-    tracing_subscriber::registry()
-        .with(filter)
-        .with(Layer::new(style.format, style.ansi, std::io::stderr))
-        .try_init()?;
-    Ok(())
+    Ok(Layer::new(style.format, style.ansi, std::io::stderr).with_filter(filter))
 }
 
 #[cfg(test)]

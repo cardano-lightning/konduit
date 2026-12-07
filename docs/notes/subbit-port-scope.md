@@ -342,7 +342,13 @@ Conventions and field vocabulary: `docs/design/38_telemetry.md`.
 - cardano-sdk's tx dump goes to `TX_DUMP_DIR` (default the working directory).
 - Devnet servers log text, coloured under the process-compose TUI.
 - No lint script: a convention checker was written, then dropped as overkill.
-- Not done: health/ready and metrics (step 3 of the design doc). Devnet change not run on pc.
+- **Metrics** (step 3): `konduit_telemetry::metrics` counts events by name under its own
+  filter; the server serves `GET /metrics` on `telemetry.listen` (unset: off). No
+  `/health/ready` (dropped). Not done: devnet/NixOS wiring, the indexer, `process_*` beyond
+  start time. Devnet change not run on pc.
+- **Index tracing**: `index.sync` span and `index.synced` (`utxos`, `channels`, `backings`)
+  are the index's own; info `index.backing_gained`/`_lost`, debug `_changed`, `mimics_seen`,
+  and why one of our channels is no backing (`unsound_key`, `short_close_period`, `long_tag`).
 
 ## 6. Backlog
 
@@ -351,3 +357,10 @@ Conventions and field vocabulary: `docs/design/38_telemetry.md`.
   check the ed25519 edge cases (see "Progress", A).
 - **`max_tx_size` from the chain** (2026-12-07). Config with a default since B; `cardano-sdk`'s
   `ProtocolParameters` doesn't expose it, and reading it means touching every connector.
+- **Rationalize admin** (2026-12-07). Inconsistencies found while adding metrics:
+  `/admin/show` is on the public listener (under a "trusted sources only" comment) while
+  `/metrics` has its own (`telemetry.listen`), so the two probably belong on one private
+  `admin` listener; top-level `listen` vs `telemetry.listen`; `admin.every` drives both the
+  index sync and the admin tick; the `admin.*` events use an area the design doc doesn't
+  list, and the admin loop has no span; `claim.tick`/`unlock.tick` spans are info, other tick
+  spans debug; `cln.sync_failed` and `claim.refused` log errors without `{:#}`.

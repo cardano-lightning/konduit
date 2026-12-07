@@ -6,6 +6,8 @@ pub use data::Data;
 
 pub mod handlers;
 
+pub mod metrics;
+
 mod auth;
 mod trace;
 

@@ -1,7 +1,7 @@
 # Telemetry: logs, health, metrics
 
-Status (2026-12-07): conventions agreed; plan steps 1 and 2 done, step 3 (health, metrics)
-next. Idea C of `docs/notes/subbit-port-scope.md`.
+Status (2026-12-07): conventions agreed; plan steps 1 to 3 done (metrics on the server; the
+indexer not yet). Idea C of `docs/notes/subbit-port-scope.md`.
 
 ## Why not just port subbit's
 
@@ -129,16 +129,18 @@ secret. A secret type has no Display, and its Debug prints `<redacted>`.
 - cardano-sdk's tx dump (at info): native debug builds write files to `TX_DUMP_DIR` (default
   the working directory); wasm and release emit `cardano.tx_dump` (`path`, `content`).
 
-## Health and metrics (second step)
+## Health and metrics
 
 - `GET /health` stays as it is (`{"version"}`, live). The devnet's readiness probe uses it.
-- `GET /health/ready`: 200, or 503 with a reason, if the last index sync or admin tick is
-  older than two periods. One atomic each; no db access.
+- No `/health/ready` for now (dropped 2026-12-07): `/health` and the counters are enough.
 - `GET /metrics` on its own optional listener (`telemetry.listen`; when unset, no listener).
-  Prometheus text with lock-free counters (subbit's idea). Every name has the prefix
-  `konduit_server_`, and a counter shares its name with the event it counts
-  (`claim.tx_landed` → `konduit_server_claim_tx_landed_total`). Plus `build_info{version}`
-  and the `process_*` series. No per-channel series.
+  Prometheus text. Counters are not written by hand: `konduit_telemetry::metrics` counts
+  every event whose message is an event name (rule 1), so a counter can't drift from its
+  event: `claim.tx_landed` → `konduit_server_claim_tx_landed_total`. A counter appears once
+  its event has fired. The counting layer has its own filter (the server: its crates down to
+  debug), so `RUST_LOG` doesn't change what is counted. Bridged `log` records are not counted.
+  Plus `konduit_server_build_info{version} 1` and `process_start_time_seconds`. No
+  per-channel series. Not yet: the other `process_*` series (cpu, memory, fds).
 
 ## Plan
 
@@ -148,4 +150,4 @@ secret. A secret type has no Display, and its Debug prints `<redacted>`.
 2. ~~Move every call site to these conventions~~ done: server, cln-rail, client, client-cli,
    wasm, cardano-sdk. No `log` left in our crates except wasm's `console_log` bridge. Leaks
    fixed: the revealed preimage, and `SigningKey`'s Debug (now `<redacted>`).
-3. Health/ready and metrics on the server, then the indexer.
+3. ~~Metrics on the server~~ done (`/metrics`, counters from events). The indexer: not yet.

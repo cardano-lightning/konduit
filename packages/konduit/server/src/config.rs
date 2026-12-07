@@ -56,6 +56,8 @@ pub struct Config {
     /// The BLN rail. Absent: no BLN rail, and none advertised.
     #[serde(default)]
     pub bln: Option<crate::bln::Config>,
+    #[serde(default)]
+    pub telemetry: Telemetry,
 }
 
 impl Config {
@@ -179,6 +181,14 @@ impl Default for Admin {
     }
 }
 
+/// Metrics. Served apart from `listen`, so they need not be public.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Telemetry {
+    /// `host:port` to serve `GET /metrics` on. Unset: not served.
+    pub listen: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Fx {
     /// How often rates are refreshed. 0: fetched once, at start.
@@ -241,6 +251,7 @@ rune = "abc"
         )
         .unwrap();
         assert_eq!(config.listen, "127.0.0.1:5663");
+        assert_eq!(config.telemetry.listen, None);
         assert_eq!(config.admin.window, Duration::from_secs(30));
         assert_eq!(config.tx, BuildConfig::default());
         assert!(matches!(

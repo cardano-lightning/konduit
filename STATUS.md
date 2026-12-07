@@ -27,11 +27,13 @@ claims, `l1 close`/`step` and the config/telemetry devnet changes are not yet li
 - Version: `konduit-build-info` gives `--version`/`-v` with the git hash, server `GET /health`,
   wasm `version()`. Devnet funding is a oneshot process.
 - Telemetry, logs: `konduit-telemetry` (JSON off a tty, text on one), every call site on the
-  conventions in `docs/design/38_telemetry.md`, two secret leaks fixed (C, part).
+  conventions in `docs/design/38_telemetry.md`, two secret leaks fixed. Server `/metrics` on
+  `telemetry.listen`, counters derived from event names (C, part).
 
 ## Verification
 
-2026-12-07, after telemetry (logs), local:
+2026-12-07, after server metrics and index tracing, local (the wasm check is from the earlier
+run; neither change touches wasm):
 
 - `cargo test --workspace`: pass (ignored stay ignored).
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`: clean.
@@ -47,19 +49,22 @@ Last live run, pc's devnet at `2dcdb7f` (before config-as-text and telemetry):
 
 ## Remaining work
 
-- pc runs this branch (needs everything after `2dcdb7f`); then open channels and pay
+- Next session: live-test against pc (prompt in `HANDOFF.md`). pc runs this branch (needs
+  everything after `2dcdb7f`); then open channels and pay
   (`setup-remote-channels.sh`, `test-l2-remote.sh`). Ask before opening channels.
 - Live-test the server's claims: a sub, a respond after close, a tx that dies. Also `l1 close`,
   `l1 step`, `l1 tx`.
 - Check the devnet log output on pc: text, coloured in the TUI.
-- Telemetry step 3: `/health/ready` and `/metrics` (design doc).
+- Metrics: wire `telemetry.listen` into the devnet and NixOS module; the indexer; `process_*`.
 - Fake-adaptor tests for `l2::sync`, session orchestration and rail behaviour.
 - Resolve or defer the wire/expiry behaviour in `docs/adrs/xx-wire.md` (expired but
   secret-known unlockeds can make the consumer's balance disagree with the adaptor's squash).
 - Backlog: conformance can't check ed25519 edge cases until amaru-uplc ≥ 0.6 builds on stable.
+- Backlog: rationalize admin (listeners, `admin.every`, `admin.*` events; scope doc "Backlog").
 
 ## Concerns
 
-- **Reviewability:** the telemetry work is uncommitted and touches many crates.
+- **Uncommitted:** server metrics, index tracing and these doc updates. pc needs them committed
+  and pushed before it can run them.
 - **Saved state:** the wasm `Lockeds` format changed (now a `ChequeBook`); books saved by older
   builds won't load.
