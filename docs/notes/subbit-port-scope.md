@@ -320,6 +320,11 @@ and so are `dotenvy` and the clap `env =` args (whose cascade never worked).
   check the ed25519 edge cases (see "Progress", A).
 - **`max_tx_size` from the chain** (2026-12-07). Config with a default since B; `cardano-sdk`'s
   `ProtocolParameters` doesn't expose it, and reading it means touching every connector.
+- **Devnet wallet funding as a oneshot process** (2026-12-07, user). Fund the demo wallets
+  (consumer, gateway, merchant) from the faucet in a process-compose oneshot, rather than by
+  hand or inside `smoke-dual-rail.sh` (`scripts/fund-cln-wallets.sh` today; the admin wallet is
+  funded inside `publish-reference-script`). Re-fireable (`process-compose process start`). Open:
+  should a re-fire just fund again, without checking whether the wallets already hold funds?
 - **`konduit-telemetry`** (idea C; 2026-12-07, user). Like `subbit-telemetry` (tracing init, metrics), but
   disciplined in how log and metric content is constructed: subbit's is a mess. Decide the
   conventions (event names, fields, spans, levels) before porting.
