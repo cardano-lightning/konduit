@@ -40,6 +40,7 @@ use cardano_wallet::Wallet;
 use http_client::{Transport, codec};
 use konduit_core::VerifyingKey;
 use konduit_l2_dto::{commit, info, quote, squash};
+use konduit_tx2::Queue;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How to reach an adaptor, given its url.
@@ -417,6 +418,47 @@ where
     pub async fn step(&mut self, key: &VerifyingKey) -> Result<Hash<32>> {
         self.execute("step", None, key, vec![], BTreeMap::new())
             .await
+    }
+
+    /// A queue over every channel one of our keys is party to, as consumer or adaptor, paid
+    /// for by the wallet. What can be staged on each follows from which of its keys we hold
+    /// (see [`konduit_tx2::Channel::can`]). Stage on it, pick, then [`Session::submit`].
+    ///
+    /// The validator is looked for at the host address, or at `url`'s if none is set.
+    pub async fn stage(&self, url: Option<&str>) -> Result<Queue> {
+        let host_address = self.host_address_for(url)?;
+        let mut queue = self
+            .l1()
+            .queue(&self.wallet, self.stake_credential.as_ref(), &host_address)
+            .await?;
+        let keyring = &self.keyring;
+        queue.keep_if(|channel| {
+            let constants = channel.constants();
+            keyring.has(&constants.add_vkey) || keyring.has(&constants.sub_vkey)
+        });
+        Ok(queue)
+    }
+
+    /// Builds what `queue` has picked, signs with the wallet and every keyring key it needs,
+    /// and submits through the wallet. Fails, submitting nothing, if a key that must sign is
+    /// not on the keyring.
+    pub async fn submit(&mut self, mut queue: Queue) -> Result<Hash<32>> {
+        let signers = queue.picked_signers();
+        let (mut tx, wallet_vk) = self.l1().build(&mut queue, &self.wallet).await?;
+        for signer in signers.into_iter().filter(|s| s != &wallet_vk) {
+            let key = VerifyingKey::from(signer);
+            let signature = self.keyring.sign(&key, tx.id().as_ref()).await?;
+            tx.add_witness(signer, cardano_sdk::Signature::from(signature));
+        }
+        let id = self.wallet.submit(&tx).await?;
+        log_l1(
+            &mut self.cache,
+            L1Event::Submitted {
+                kind: "tx".to_string(),
+                tx: id.to_string(),
+            },
+        );
+        Ok(id)
     }
 
     /// Submits a transaction whose channels are `key`'s, paid for by the wallet.

@@ -38,6 +38,13 @@ pub enum Can {
     Expire,
 }
 
+impl Can {
+    /// Whether the adaptor signs this step (`Sub`, `Respond`, `Unlock`); else the consumer.
+    pub fn is_adaptor(&self) -> bool {
+        matches!(self, Can::Sub { .. } | Can::Respond { .. } | Can::Unlock)
+    }
+}
+
 // Want: flat and unconstrained — validation happens in `Channel::resolve`,
 // not here.
 

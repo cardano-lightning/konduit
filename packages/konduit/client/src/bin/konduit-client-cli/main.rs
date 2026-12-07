@@ -1,6 +1,7 @@
 mod cli;
 mod connector;
 mod output;
+mod prompt;
 mod store;
 
 use clap::Parser;

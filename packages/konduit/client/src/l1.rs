@@ -148,8 +148,8 @@ where
         .await
     }
 
-    /// A queue viewing the konduit channels, set up to be paid for by `wallet`.
-    async fn queue(
+    /// A queue viewing every konduit channel, whoever's, set up to be paid for by `wallet`.
+    pub async fn queue(
         &self,
         wallet: &impl Wallet,
         stake_credential: Option<&Credential>,
@@ -206,7 +206,26 @@ where
             e => e.into(),
         })?;
         let signers = queue.picked_signers();
+        let (mut tx, wallet_vk) = self.build(&mut queue, wallet).await?;
+        let consumer_vk: cardano_sdk::VerificationKey = consumer.verifying_key().into();
+        if signers.contains(&consumer_vk) && consumer_vk != wallet_vk {
+            let signature = consumer.sign(tx.id().as_ref()).await?;
+            tx.add_witness(consumer_vk, cardano_sdk::Signature::from(signature));
+        }
+        Ok(wallet.submit(&tx).await?)
+    }
 
+    /// Builds what `queue` has picked, paid for by `wallet`, which adds its witness; returns the
+    /// tx and the wallet's key. Every other key in [`Queue::picked_signers`] (read it before
+    /// this) is the caller's to add.
+    pub async fn build(
+        &self,
+        queue: &mut Queue,
+        wallet: &impl Wallet,
+    ) -> anyhow::Result<(
+        cardano_sdk::Transaction<cardano_sdk::transaction::state::ReadyForSigning>,
+        cardano_sdk::VerificationKey,
+    )> {
         let fuel = wallet
             .utxos(None)
             .await?
@@ -229,16 +248,10 @@ where
         };
         let mut tx = queue.build(&fuel, &collateral)?;
 
-        // A witness doesn't change the transaction's id, so both sign the same bytes.
+        // A witness doesn't change the transaction's id, so every signer signs the same bytes.
         let (wallet_vk, wallet_signature) = wallet.sign_tx(&tx).await?;
         tx.add_witness(wallet_vk, wallet_signature);
-        let consumer_vk: cardano_sdk::VerificationKey = consumer.verifying_key().into();
-        if wallet_vk != consumer_vk && signers.contains(&consumer_vk) {
-            let signature = consumer.sign(tx.id().as_ref()).await?;
-            tx.add_witness(consumer_vk, cardano_sdk::Signature::from(signature));
-        }
-
-        Ok(wallet.submit(&tx).await?)
+        Ok((tx, wallet_vk))
     }
 }
 
@@ -269,7 +282,7 @@ const WINDOW_SECS: u64 = 30;
 
 /// Valid from `WINDOW_SECS` ago until `WINDOW_SECS` from now. `web_time`, not `std::time`:
 /// the latter panics in the browser.
-fn window() -> Interval {
+pub fn window() -> Interval {
     let now = web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
         .unwrap_or_default();

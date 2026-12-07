@@ -11,7 +11,6 @@ members = [
   "packages/cardano/connector-kupo-node",
   "packages/cardano/connector-utxorpc",
   "packages/cardano/sdk",
-  "packages/cardano/session",
   "packages/cardano/wallet",
   "packages/cardano/keys",
   "packages/util/cobbl3",
@@ -30,12 +29,10 @@ members = [
   "packages/konduit/server",
   "packages/konduit/tx",                  # ABANDONED: only konduit-cli uses it
   "packages/konduit/wasm",
-  "packages/konduit/session",
   # "packages/konduit/l1-tests",
   "packages/konduit/tx2",
   "packages/konduit/l1-dto",
   "packages/konduit/l2-dto",
-  "packages/konduit/prompt",
   #"packages/konduit/receipt",
   "packages/cln/rail",
   "packages/cln/dto",
@@ -143,7 +140,6 @@ bln-sdk = { path = "packages/bln/sdk", default-features = false }
 cln-rail = { path = "packages/cln/rail", default-features = false }
 cln-dto = { path = "packages/cln/dto", default-features = false }
 cardano-wallet = { path = "packages/cardano/wallet", default-features = false }
-cardano-session = { path = "packages/cardano/session", default-features = false }
 cardano-keys = { path = "packages/cardano/keys", default-features = false }
 cardano-connector = { path = "packages/cardano/connector" }
 cardano-connector-client = { path = "packages/cardano/connector-client" }
@@ -166,7 +162,6 @@ konduit-server = { path = "packages/konduit/server" }
 konduit-tx = { path = "packages/konduit/tx", default-features = false }
 problem-details = { path = "packages/util/problem-details", default-features = false }
 problem-details-derive = { path = "packages/util/problem-details-derive" }
-konduit-session = { path = "packages/konduit/session", default-features = false }
 konduit-tx2 = { path = "packages/konduit/tx2", default-features = false }
 
 [profile.wasm]

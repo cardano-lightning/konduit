@@ -35,6 +35,9 @@ cli = [
   "cln",
   # ... and where a chain backend gets named.
   "node",
+  # Interactive staging (`l1 tx`): native only.
+  "dep:inquire",
+  "dep:hex",
 ]
 # The node-backed L1 backends (node, kupo-node). Not in the wasm builds:
 # their transports are native-only.
@@ -71,10 +74,13 @@ minicbor.workspace = true
 konduit-l2-dto = { workspace = true, features = ["serde", "cbor"] }
 konduit-tx2.workspace = true
 log.workspace = true
+thiserror.workspace = true
 web-time.workspace = true
 # -F cli
 clap = { workspace = true, features = ["env"], optional = true }
 dotenvy = { workspace = true, optional = true }
+inquire = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }

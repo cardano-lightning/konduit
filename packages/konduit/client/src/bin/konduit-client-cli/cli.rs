@@ -1,3 +1,4 @@
+use crate::prompt;
 use anyhow::anyhow;
 use cardano_connector::CardanoConnector;
 use cardano_sdk::{
@@ -242,6 +243,17 @@ pub enum L1Cmd {
     Close,
     /// Step the channel on, settling whatever the chain already allows.
     Step,
+    /// Interactively stage steps on any channel our keys are party to (as consumer or
+    /// adaptor), opens too; then build, sign and submit. What is offered follows from the
+    /// keys held.
+    Tx {
+        /// JSON file of `keytag (hex) -> receipt`: what an adaptor claims with.
+        #[arg(long)]
+        receipts: Option<std::path::PathBuf>,
+        /// JSON file of `label -> key (hex)`, to show keys by name.
+        #[arg(long)]
+        labels: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -598,8 +610,15 @@ impl Cli {
             session.set_host_address(host.clone());
         }
 
+        if let L1Cmd::Tx { receipts, labels } = &args.cmd {
+            return self
+                .run_tx(&mut session, receipts.as_deref(), labels.as_deref())
+                .await;
+        }
+
         let tx = match &args.cmd {
             L1Cmd::Channels => return self.run_channels(&mut session).await.map(Report::Doc),
+            L1Cmd::Tx { .. } => unreachable!("handled above"),
             L1Cmd::Open { amount } => {
                 let url = self
                     .use_server_url(&mut session)
@@ -621,6 +640,49 @@ impl Cli {
             }
         };
 
+        Ok(Report::Tx {
+            tx_id: tx.to_string(),
+        })
+    }
+
+    /// `l1 tx`: stage interactively, pick, show, confirm, submit.
+    async fn run_tx<C: CardanoConnector>(
+        &self,
+        session: &mut Sess<C>,
+        receipts: Option<&std::path::Path>,
+        labels: Option<&std::path::Path>,
+    ) -> anyhow::Result<Report> {
+        let url = self.use_server_url(session).await?;
+        let mut queue = session.stage(url.as_deref()).await?;
+
+        let mut names = prompt::Labels::default();
+        for (url, info) in session.cache().infos() {
+            names.insert(url.clone(), info.adaptor_key());
+        }
+        if let Some(wallet) = &self.wallet_key {
+            names.insert("wallet", wallet.to_verification_key().into());
+        }
+        names.insert("me", self.signing_key.to_verification_key().into());
+        if let Some(path) = labels {
+            names.load(path)?;
+        }
+        let receipts = match receipts {
+            Some(path) => prompt::load_receipts(path)?,
+            None => Default::default(),
+        };
+
+        prompt::stage(&mut queue, &names, &receipts, |key| {
+            session.keyring().has(key)
+        })?;
+        if !queue.has_staged() {
+            return Err(declined());
+        }
+        queue.pick(konduit_client::l1::window())?;
+        prompt::preview(&queue, &names);
+        if !self.yes && !prompt::confirm_submit()? {
+            return Err(declined());
+        }
+        let tx = session.submit(queue).await?;
         Ok(Report::Tx {
             tx_id: tx.to_string(),
         })

@@ -15,9 +15,6 @@ pub use network_parameters::NetworkParameters;
 pub mod channel;
 pub use channel::Channel;
 
-pub mod staged_tx;
-pub use staged_tx::StagedTx;
-
 pub mod queue;
 pub use queue::{Queue, Ref};
 

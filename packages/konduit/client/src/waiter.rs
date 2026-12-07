@@ -1,3 +1,6 @@
+//! Poll timing for the io loop: how often, and how many times. Native only (tokio).
+//! Kept from `cardano-session`, where it began.
+
 use std::time::Duration;
 
 use cardano_sdk::Hash;

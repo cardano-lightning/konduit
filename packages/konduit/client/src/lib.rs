@@ -5,6 +5,8 @@ pub mod config;
 pub mod keyring;
 pub mod session;
 pub mod signer;
+#[cfg(feature = "cli")]
+pub mod waiter;
 pub use adaptor::Adaptor;
 
 /// Rail-specific client integrations. Each rail is enabled by its own
