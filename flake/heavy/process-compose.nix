@@ -186,6 +186,11 @@
       text = ''
         set -euo pipefail
         export CARGO_TARGET_DIR="$RUN_DIR/cargo-target-server"
+        # Output goes to a pipe, which would mean JSON: people read these.
+        export LOG_FORMAT="''${LOG_FORMAT:-text}"
+        if [ -n "''${KONDUIT_PC_TUI:-}" ]; then
+          export FORCE_COLOR=1
+        fi
         db="$RUN_DIR/konduit-server-${role}/konduit-server.db"
         mkdir -p "$(dirname "$db")"
         config="$KONDUIT_CONFIGS_DIR/konduit-server-${role}.toml"

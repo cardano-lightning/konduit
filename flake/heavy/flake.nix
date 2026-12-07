@@ -52,6 +52,11 @@
         process-compose-dev-env = pkgs.writeShellApplication {
           name = "process-compose-dev-env";
           text = ''
+            # process-compose runs its TUI on a terminal unless PC_DISABLE_TUI.
+            # Children only see a pipe, so tell them: the TUI renders colour.
+            if [ -t 1 ] && [ -z "''${PC_DISABLE_TUI:-}" ]; then
+              export KONDUIT_PC_TUI=1
+            fi
             ${pkgs.process-compose}/bin/process-compose up -f ${process-compose-yaml} -L "$RUN_DIR/process-compose-dev-env"
           '';
         };
