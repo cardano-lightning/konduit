@@ -7,8 +7,8 @@ Updated: 2026-12-07, branch `subbitify` (porting subbit's ideas; plan and per-id
 
 The client/CLI/L1 refactor from `rails` is in, and live payments (cln and bln) passed on the
 remote devnet. On top: strict ed25519, one tx crate with a sans-io queue, claims as
-`konduit-claim`, layered config, version surfacing, and disciplined telemetry (logs). Server
-claims, `l1 close`/`step` and the config/telemetry devnet changes are not yet live-tested.
+`konduit-claim`, layered config, version surfacing, and disciplined telemetry (logs).
+All of it passed a live run on pc's devnet at `f1b0da0`, server claims and `l1 tx` included.
 
 ## Done
 
@@ -40,7 +40,16 @@ run; neither change touches wasm):
 - `cargo check` of `konduit-wasm` and `cardano-sdk` for `wasm32-unknown-unknown`: clean.
 - `cargo-machete`: clean.
 
-Last live run, pc's devnet at `2dcdb7f` (before config-as-text and telemetry):
+Live, pc's devnet at `f1b0da0`, client over the tunnels (detail: scope doc, "Progress"):
+
+- `/health` on both shows `f1b0da0`; devnet logs text, coloured in the TUI.
+- `setup-remote-channels.sh`, `test-l2-remote.sh` PASS (cln and bln).
+- Server claims: subs land (after a server restart: the claimer had cached the pre-enactment
+  cost model; devnet now orders the servers after it), respond after `l1 close`, `l1 step`
+  ends; both channels. `l1 add` lands. `l1 tx`: Open, Close, Elapse land.
+- Not reached: a claim tx that dies; `/metrics` (devnet sets no `telemetry.listen`).
+
+Earlier, at `2dcdb7f`:
 
 - `/health` on gateway and merchant; `fund-demo-wallets` funded consumer, gateway, merchant
   with 1000 ada each. No channels open.
@@ -49,22 +58,22 @@ Last live run, pc's devnet at `2dcdb7f` (before config-as-text and telemetry):
 
 ## Remaining work
 
-- Next session: live-test against pc (prompt in `HANDOFF.md`). pc runs this branch (needs
-  everything after `2dcdb7f`); then open channels and pay
-  (`setup-remote-channels.sh`, `test-l2-remote.sh`). Ask before opening channels.
-- Live-test the server's claims: a sub, a respond after close, a tx that dies. Also `l1 close`,
-  `l1 step`, `l1 tx`.
-- Check the devnet log output on pc: text, coloured in the TUI.
+- Next: devnet output in one line shape (scope doc "Backlog"; plan agreed).
+- Re-read protocol parameters mid-lifecycle (claimer; scope doc "Backlog"). Until then a
+  cost-model change on chain needs a server restart.
+- Live: a claim tx that dies (needs a second node socket to race through, or isn't worth
+  staging); `/metrics` once the devnet sets `telemetry.listen`.
 - Metrics: wire `telemetry.listen` into the devnet and NixOS module; the indexer; `process_*`.
 - Fake-adaptor tests for `l2::sync`, session orchestration and rail behaviour.
 - Resolve or defer the wire/expiry behaviour in `docs/adrs/xx-wire.md` (expired but
   secret-known unlockeds can make the consumer's balance disagree with the adaptor's squash).
 - Backlog: conformance can't check ed25519 edge cases until amaru-uplc ≥ 0.6 builds on stable.
-- Backlog: rationalize admin (listeners, `admin.every`, `admin.*` events; scope doc "Backlog").
+- Backlog: rationalize admin (listeners, `admin.every`, `admin.*` events, `/admin/show` is
+  `todo!()`; scope doc "Backlog"). Also the builder's `eprintln!`s.
 
 ## Concerns
 
-- **Uncommitted:** server metrics, index tracing and these doc updates. pc needs them committed
-  and pushed before it can run them.
+- **Devnet on pc:** both demo channels are ended (closed in the live test). Run
+  `setup-remote-channels.sh` before the next L2 run.
 - **Saved state:** the wasm `Lockeds` format changed (now a `ChequeBook`); books saved by older
   builds won't load.

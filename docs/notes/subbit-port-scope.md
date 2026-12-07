@@ -350,6 +350,32 @@ Conventions and field vocabulary: `docs/design/38_telemetry.md`.
   are the index's own; info `index.backing_gained`/`_lost`, debug `_changed`, `mimics_seen`,
   and why one of our channels is no backing (`unsound_key`, `short_close_period`, `long_tag`).
 
+### Live test on pc's devnet (2026-12-07, at `f1b0da0`)
+
+Client here over the tunnels; servers on pc. Every step passed except as noted.
+
+- `/health` on both: `0.0.0 (f1b0da0)`. Devnet logs: text, coloured in the TUI (checked on pc).
+- `setup-remote-channels.sh`: both channels opened, null squashed. `test-l2-remote.sh` PASS
+  (cln 1000 → 3,882 debited, bln 1,000,000 → 1,001,441; locks match). Fix: its expected
+  debit now reads each hop's fee from `/info` (it assumed 10,000; the devnet charges 1441).
+- **Server claims failed first**: every sub `OutOfExError` at ~1.8e11 mem. The servers start
+  before `enact-plutusv3-cost-model` finishes and `Claimer::new` reads the protocol
+  parameters once, so they evaluated with the 251-entry genesis model (uplc prices missing
+  builtins at 3e10). The chain's parameters were fine (350-entry model, mainnet ex-unit
+  limits). A server restart fixed it; the devnet now starts servers after the enactment, and
+  re-reading parameters is in "Backlog".
+- After the restart: gateway and merchant subs landed for the exact receipt amounts, and a
+  later payment was subbed within 15 s. `l1 close` (consumer) → gateway responded within
+  ~10 s → `l1 step` ended the channel. Same on gateway→merchant (gateway closes, merchant
+  responds, gateway steps). `l1 add` landed.
+- `l1 tx` (driven under a pty): Open, Close, Elapse on a scratch channel, all landed. Elapse
+  is buildable only ~close_period + 2×30 s after the close (close upper bound + window lower).
+- Not reached: a claim tx that dies (the node refuses conflicts at submit, as everything
+  submits through bft1); `/metrics` (`telemetry.listen` not set in the devnet).
+- Found: `GET /admin/show` is `todo!()` (panics a worker); a direct cln payment to the
+  merchant is `422 unroutable: not a peer` (a server's own invoice is reached via a peer);
+  the builder `eprintln!`s around telemetry. In "Backlog".
+
 ## 6. Backlog
 
 - **amaru-uplc ≥ 0.6 for conformance** (2026-12-07). Stay on 0.3.0. Bump once amaru-uplc builds on
@@ -363,4 +389,28 @@ Conventions and field vocabulary: `docs/design/38_telemetry.md`.
   `admin` listener; top-level `listen` vs `telemetry.listen`; `admin.every` drives both the
   index sync and the admin tick; the `admin.*` events use an area the design doc doesn't
   list, and the admin loop has no span; `claim.tick`/`unlock.tick` spans are info, other tick
-  spans debug; `cln.sync_failed` and `claim.refused` log errors without `{:#}`.
+  spans debug; `cln.sync_failed` and `claim.refused` log errors without `{:#}`. Also
+  `GET /admin/show` is a `todo!()`: a request panics a worker (seen live 2026-12-07).
+- **`cardano-sdk` builder writes to stderr** (2026-12-07, seen live). On a failed evaluation
+  `builder.rs` `eprintln!`s the error (which the caller then logs again, as
+  `admin.tick_failed`) and "Dump tx skipped. Set RUST_LOG=info to enable", outside telemetry.
+  Should be a `tracing` event, or nothing (the error is returned).
+- **(Re)source protocol parameters mid-lifecycle** (2026-12-07, accepted; confirmed live: a
+  server restart fixed it). Anything long-lived that holds them should refresh. `Claimer::new` reads them
+  once; a cost-model change on chain (governance, or the devnet's enactment ~7 min after
+  start) leaves the server evaluating with the old model: every sub went `OutOfExError` at
+  ~1.8e11 mem (uplc's placeholder price for builtins the model lacks). The devnet now starts
+  the servers after `enact-plutusv3-cost-model`; the real fix is a re-read per tick or epoch.
+- **Devnet output, one line shape** (2026-12-07, next up). The process-compose processes print
+  four shapes beside our `HH:MM:SS.mmm LEVEL event k=v`: cargo build output (every server
+  start, and every 10s from the scheduled `cargo run` indexer), `set -x` traces, kupo JSON
+  (`kupo-indexer` at Debug), and ad-hoc script prose. Plan: (1) one `build-konduit` oneshot
+  into one target dir (replaces `cargo-target-{server,indexer,cli,cln-demo}`), processes run
+  the binaries; (2) top-level `log_configuration` `no_metadata`, `no_color`,
+  `flush_each_line`, so `.run/*.log` match the TUI (check the field names against pc's
+  process-compose); (3) a shared shell `log` helper emitting our shape (colour under
+  `KONDUIT_PC_TUI`), `set -x` only with `DEVNET_TRACE=1`, `cardano-cli` output silenced in
+  favour of a logged txid; needs approval of a `devnet.*` area (e.g. `devnet.wallet_funded`,
+  `devnet.script_published`, `devnet.cost_model_enacted`, `devnet.tx_submitted`) and the
+  design doc's table; (4) `kupo-indexer` to Info, its JSON left alone; (5) later, code: the
+  indexer as a daemon (`index --every`) on `konduit-telemetry` with `index.*` events.

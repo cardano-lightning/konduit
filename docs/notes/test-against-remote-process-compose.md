@@ -3,7 +3,7 @@
 Run `process-compose-dev-env` on one machine (the dev host) and `konduit-client-cli` on another,
 over SSH tunnels. Nothing from the dev env needs to run on the client machine.
 
-**TL;DR (as of 2026-12-06):** tunnels up (5663, 5664, 1443, node socket forwarded to
+**TL;DR (as of 2026-12-07):** tunnels up (5663, 5664, 1443, node socket forwarded to
 `.run/testnet/state-cluster9/bft1.socket`), demo configs copied to `.run/configs/`, then:
 
 ```sh
@@ -169,7 +169,7 @@ flake/heavy/scripts/test-l2-remote.sh --no-cln
 It uses a fresh scratch state dir, reads the demo key from `.run/cln-demo/consumer.env` and the
 LND values from `.env` (never printed), and does everything below: preflight, null squash, an
 invoice, both payments, `sha256(secret) == lock`, and a check that the consumer→gateway total
-moved by at least the expected debit (21,000 cln + 1,010,000 bln). It prints `PASS` and exits 0,
+moved by at least the expected debit (amount plus each hop's `/info` flat fee: cln pays two hops, bln one). It prints `PASS` and exits 0,
 or prints `FAIL: <reason>` and exits non-zero (`No channel` means the remote needs a smoke run;
 an unreachable gateway/merchant means the tunnel is down). Each full run spends about 1.03 ADA
 of the ~10 ADA channel. It does not check the gateway→merchant total or LND settlement, and it
@@ -224,7 +224,7 @@ $B -y l2 bln --invoice "$INV" --amount 1000000       # drop -y to see the quote 
 - Each payment prints `Success` and the secret. `sha256(secret)` (hex-decoded) should equal the
   lock: `$B cache log l2 | jq` shows each `Commit` with its `lock`.
 - The channel totals move by the debit: a cln payment of 1000 debits 21,000 lovelace on
-  consumer→gateway and 11,000 on gateway→merchant (flat fee 10,000 at each hop); a bln payment
+  consumer→gateway and 11,000 on gateway→merchant (a flat fee of 10,000 at each hop then; the devnet now charges 1441, so 3,882 and 2,441); a bln payment
   of 1,000,000 debits 1,010,000 on consumer→gateway only. Read them with the GET in step 0
   (`"current":{"body":{"amount":…,"index":…}}`), using the gateway's key and tag
   `gateway-merchant` against :5664 for the second channel.
@@ -305,6 +305,14 @@ http://127.0.0.1:5664 --amount 1000` first got a `404` on `POST /pay/cln/pay`: t
   `setup-remote-channels.sh`. Configs now come from `.run/configs/` (keys unchanged from
   `.run/cln-demo/`, which the scripts fall back to). Still untested from here: `l1 close` and
   `l1 step`.
+
+- **2026-12-07: everything after `2dcdb7f` live, at `f1b0da0`.** setup + `test-l2-remote.sh`
+  PASS. Server subs failed until the servers were restarted: they had cached the genesis
+  cost model (251 entries) from before `enact-plutusv3-cost-model` finished; the devnet now
+  starts them after it. Then subs, respond after `l1 close`, `l1 step`, `l1 add` and `l1 tx`
+  (Open, Close, Elapse) all landed. `l1 tx` is driven under a pty (`script -qec`), with
+  keystrokes timed; both key prompts list the known keys first. Both demo channels were
+  ended afterwards: run setup again. Detail: `docs/notes/subbit-port-scope.md`, "Progress".
 
 ### L1 `add` from the client machine: blocked on the devnet's cost model (2026-11-24). RESOLVED 2026-12-06, see above
 
