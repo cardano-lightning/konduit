@@ -147,6 +147,8 @@ backend (memory `subbit-port`), but makes it Floe's shape rather than today's co
    consumer? (Not merging code across repos: deciding where konduit's own copy lives.)
 6. **Claim as its own process (K)?** Subbit splits it so settlement survives gate restarts and
    stays off the hot path. Konduit's admin also handles unlocks/secrets with rails: same split?
+   Decided 2026-12-07: claims are a lib (`konduit-claim`) the server runs for now, its own process
+   later. Unlocks are a separate process too, in a later pass.
 7. **Separate index service or in-process?** Subbit runs `subbit-index` as a service the gate
    and console pull from, or in-process in Floe mode. Konduit has one server plus an unused
    indexer. Pick one before J.
@@ -218,8 +220,8 @@ stable toolchain. `pragma-org/uplc` main is 0.4.0, still on cryptoxide. There is
   `Interval` in priority order (respond and unlock first: their deadlines are the adaptor's money)
   until the size budget is full; `build` checks the real signed size and backs off; built batches
   in flight until `finalize` or `rollback`. Left out for now: fuel top-ups, ExUnits shrinking, the
-  `Lifecycle` (idea I). `tx2::claim` is the adaptor's claim policy (min single, min total, a
-  respond always goes); `tx2::plain` deploys the reference script and sends value. Tests build an
+  `Lifecycle` (idea I). `tx2::claim` was the adaptor's claim policy (min single, min total, a
+  respond always goes; now `konduit-claim::decide`); `tx2::plain` deploys the reference script and sends value. Tests build an
   `Add` and a claimed `Sub` against the real validator.
 - **Moved onto the queue** (`0d9afa8`): the client's L1 (open, add, close, step), wasm, the
   server's claims and channel index, the connector-node live test. The client reads the clock with
@@ -237,6 +239,34 @@ stable toolchain. `pragma-org/uplc` main is 0.4.0, still on cryptoxide. There is
 - Validity windows: client and server claims both use ±30 s (the devnet's ledger horizon). The old
   `execute` used ±300 slots. See the backlog on hard-coded constants.
 
+### K, first part: `konduit-claim` (2026-12-07, `adef74d`)
+
+Ideas from `subbit-claim`, not its code. A lib the server runs; its own process later. Unlocks
+stay in the server's admin until their own pass (also a separate process).
+
+- **`decide`** (pure): `tx2::claim` moved here. A `Respond` is mandatory, but waits while the
+  channel is still `live` (it backs the server, so the receipt may still grow) until less than
+  `panic_respond` is left of the close period. That's subbit's `panic_settle`, keyed on konduit's
+  own signal: the server's db drops a channel's backing once the index sees it closed, and then
+  the respond goes at once. Economic claims (`Sub`, `Unlock`) need `min_single` each and
+  `min_total` together, but ride along whenever a respond goes anyway (unlike subbit: the fee is
+  paid). Returns a `Decision` (claims, `held` below the total, responds `waiting`), not an error.
+- **`state::State`** (sans-io): the queue kept across ticks. Each tick reconciles sent txs
+  (all inputs gone from view: landed, `finalize`; still in view past the window plus `grace`:
+  dead, `rollback`), then runs `decide` over channels no sent tx spends, replacing what was
+  staged (the decision is fresh every tick), then picks, skipping inputs and fuel of sent txs,
+  and builds. `rejected` rolls back a tx whose submit failed.
+- **`claimer::Claimer<C: CardanoConnector>`** (io): finds the reference script at the host
+  address, reads the validator's utxos, the wallet's and the clock, ticks, signs, submits.
+  Receipts and liveness come from the caller (the server's db).
+- **Server**: `admin::Service` holds the `Claimer` behind a mutex and logs the tick's report;
+  the `InsufficientTotalGain` downcast in `main.rs` is gone. New setting `KONDUIT_PANIC_RESPOND`
+  (`--panic-respond`, default 1 h; the default close period is 24 h, the admin tick 10 min).
+- `tx2` exposes its test fixtures behind a `fixtures` feature, for `konduit-claim`'s tests.
+- Not live-tested: pc runs its own server build. Left for later: metrics, in-flight across
+  restarts (lost on restart: the next view shows what landed, so at worst a tick decides again),
+  sighting by tx rather than by inputs (needs Floe), its own process.
+
 ## 6. Backlog
 
 - **amaru-uplc ≥ 0.6 for conformance** (2026-12-07). Stay on 0.3.0. Bump once amaru-uplc builds on
@@ -245,7 +275,7 @@ stable toolchain. `pragma-org/uplc` main is 0.4.0, still on cryptoxide. There is
 - **Hard-coded constants are incomplete config** (2026-12-07). Belongs with B. Each should be
   config with a default, or read from the chain:
   - validity windows: `WINDOW_SECS = 30` (`packages/konduit/client/src/l1.rs`) and
-    `CLAIM_WINDOW_SECS = 30` (`packages/konduit/server/src/admin/service.rs`). Sized to the
+    `konduit-claim`'s `state::Config::DEFAULT_WINDOW` (30 s; its `DEFAULT_GRACE`, 60 s, too). Sized to the
     devnet's ledger horizon; preprod/mainnet could take longer.
   - `tx2` fee buffer (`FEE_BUFFER`, 4 ADA) and `MIN_ADA_BUFFER` (2 ADA, really the min-utxo rule).
   - `tx2::queue::MAX_TX_SIZE` (16 384): a protocol parameter, but `cardano-sdk`'s

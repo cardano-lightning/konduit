@@ -25,6 +25,10 @@ contains a broad, uncommitted client, CLI, L1, and protocol refactor.
   (libsodium) rejects: small-order `R` or key, non-canonical key. The server skips
   channels whose consumer key no signature could verify under. Details and the
   remaining conformance gap: `docs/notes/subbit-port-scope.md`, "Progress".
+- 2026-12-07: claims moved into `konduit-claim` (a lib the server runs): pure decision, a queue
+  kept across ticks that tracks sent txs until they land or die, and a respond that waits while
+  the channel still backs the server, up to `KONDUIT_PANIC_RESPOND` (default 1 h) before the
+  close period is up.
 
 ## Verification performed
 
@@ -55,6 +59,9 @@ format changed (now a `ChequeBook`), so books saved by older builds won't load.
 - Not exercised live: the server's queue-built claims (pc runs its own server build), `l1 tx`
   (interactive), `l1 close`/`step`.
 
+2026-12-07, after `konduit-claim`: `cargo test --workspace --exclude konduit-wasm` 548 passed;
+clippy (workspace `-D warnings`, wasm) clean; machete clean. Not live-tested.
+
 ## Remaining work
 
 - Add fake-adaptor tests for `l2::sync`, session orchestration and rail behavior.
@@ -64,7 +71,8 @@ format changed (now a `ChequeBook`), so books saved by older builds won't load.
   expired-but-secret-known unlockeds can make the consumer's reported balance
   disagree with the adaptor's squash.
 - Verify `l1 close` and `l1 step` against the remote devnet (`open` and `add` work).
-- Exercise the server's claims (now built by the `tx2` queue) on the devnet once pc runs this branch.
+- Exercise the server's claims (now `konduit-claim`) on the devnet once pc runs this branch:
+  a sub, a respond after close (waits for the index to drop the backing), and a tx that dies.
 - Backlog: conformance can't check ed25519 edge cases until amaru-uplc ≥ 0.6 builds on stable.
 
 ## Concerns
