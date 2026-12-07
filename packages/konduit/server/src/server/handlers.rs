@@ -57,6 +57,11 @@ impl ResponseError for Error {
     }
 }
 
+/// Liveness and the running build: `{"version": "<version> (<git hash>)"}`, always JSON.
+pub async fn health() -> HttpResponse {
+    HttpResponse::Ok().json(serde_json::json!({ "version": konduit_build_info::version!() }))
+}
+
 pub async fn info(
     mediation: Mediation,
     data: Data,

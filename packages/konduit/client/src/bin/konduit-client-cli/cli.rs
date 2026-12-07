@@ -41,6 +41,8 @@ type Reqwest = transport::Reqwest;
     name = "konduit-client-cli",
     about = "Konduit Consumer CLI",
     version = konduit_build_info::version!(),
+    disable_version_flag = true,
+    arg = konduit_build_info::version_arg(),
 )]
 pub struct Cli {
     #[command(subcommand)]

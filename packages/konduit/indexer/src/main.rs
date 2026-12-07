@@ -11,6 +11,8 @@ pub enum OutputFormat {
 #[derive(Debug, clap::Parser)]
 #[clap(
     version = konduit_build_info::version!(),
+    disable_version_flag = true,
+    arg = konduit_build_info::version_arg(),
     about = "Konduit channel-state indexer: walks Kupo matches into the local SQLite DB.",
     long_about = None
 )]

@@ -22,6 +22,7 @@ mod signing_key;
 mod tag;
 mod transaction_summary;
 mod verification_key;
+mod version;
 mod wallet;
 mod wasm_proxy;
 
@@ -49,5 +50,6 @@ pub use signing_key::*;
 pub use tag::*;
 pub use transaction_summary::*;
 pub use verification_key::*;
+pub use version::*;
 pub use wallet::*;
 pub use wasm_proxy::*;

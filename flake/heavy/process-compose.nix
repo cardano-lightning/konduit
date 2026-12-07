@@ -269,7 +269,7 @@
       set -euo pipefail
       : "''${KONDUIT_SERVER_PORT:?}"
       curl --fail --silent --show-error \
-        "http://127.0.0.1:$KONDUIT_SERVER_PORT/info" > /dev/null
+        "http://127.0.0.1:$KONDUIT_SERVER_PORT/health" > /dev/null
     '';
   };
 

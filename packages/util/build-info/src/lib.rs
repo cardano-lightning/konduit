@@ -1,7 +1,9 @@
 //! What a binary says of its own build: `<crate version> (<git describe>)`.
 //!
 //! A binary's `build.rs` calls [`emit`], which sets `GIT_HASH` for the crate; its clap
-//! `version` is then [`version!`]. Without a git checkout (a nix build, a tarball), set
+//! `version` is then [`version!`], and its version flag [`version_arg`] (feature `clap`) for
+//! `-v` beside clap's `-V`. A server says the same at `/health`, wasm from `version()`.
+//! Without a git checkout (a nix build, a tarball), set
 //! `GIT_HASH` in the build's env; failing both, it reads `unknown`.
 
 use std::process::Command;
@@ -40,4 +42,16 @@ macro_rules! version {
     () => {
         concat!(env!("CARGO_PKG_VERSION"), " (", env!("GIT_HASH"), ")")
     };
+}
+
+/// The version flag: `--version`, `-v` and `-V` (clap's own gives `-V` only). Use in place of
+/// clap's: `#[command(version = version!(), disable_version_flag = true, arg = version_arg())]`.
+#[cfg(feature = "clap")]
+pub fn version_arg() -> clap::Arg {
+    clap::Arg::new("version")
+        .long("version")
+        .short('v')
+        .short_alias('V')
+        .action(clap::ArgAction::Version)
+        .help("Print version")
 }

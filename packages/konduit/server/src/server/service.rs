@@ -27,7 +27,7 @@ impl Service {
         tracing::info!("Starting server on http://{}...", self.bind_address);
         HttpServer::new(move || {
             App::new()
-                .wrap(Logger::default().exclude("/info"))
+                .wrap(Logger::default().exclude("/info").exclude("/health"))
                 .wrap(
                     Cors::default()
                         .allow_any_origin()
@@ -36,6 +36,8 @@ impl Service {
                 )
                 .app_data(data.clone())
                 .wrap(middleware::from_fn(mediation::content_negotiation))
+                // Liveness, and which build is running.
+                .route("/health", web::get().to(handlers::health))
                 .route("/info", web::get().to(handlers::info))
                 // An invoice is asked for by whoever wants to pay, who may
                 // hold no channel here yet, so it carries no keytag.

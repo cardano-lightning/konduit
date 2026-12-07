@@ -36,6 +36,8 @@ fn init_tracing() {
     name = "konduit-server",
     about = "Konduit adaptor: serves consumers, claims on chain",
     version = konduit_build_info::version!(),
+    disable_version_flag = true,
+    arg = konduit_build_info::version_arg(),
 )]
 struct Cli {
     #[command(flatten)]

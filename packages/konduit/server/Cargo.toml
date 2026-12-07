@@ -31,7 +31,7 @@ hex.workspace = true
 konduit-core = { workspace = true, features = ["serde", "cardano_sdk"] }
 konduit-l1-dto = { workspace = true, features = ["serde", "cbor"] }
 konduit-l2-dto = { workspace = true, features = ["serde", "cbor"] }
-konduit-build-info.workspace = true
+konduit-build-info = { workspace = true, features = ["clap"] }
 konduit-claim.workspace = true
 konduit-config = { workspace = true, features = ["clap"] }
 konduit-rail.workspace = true

@@ -11,3 +11,8 @@ documentation.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+clap = { workspace = true, optional = true }
+
+[features]
+# `version_arg`: `--version`, `-v` and `-V` for a clap CLI.
+clap = ["dep:clap"]

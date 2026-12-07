@@ -81,7 +81,7 @@ web-time.workspace = true
 # -F cli
 clap = { workspace = true, features = ["derive"], optional = true }
 konduit-config = { workspace = true, features = ["clap"], optional = true }
-konduit-build-info = { workspace = true, optional = true }
+konduit-build-info = { workspace = true, optional = true, features = ["clap"] }
 inquire = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }

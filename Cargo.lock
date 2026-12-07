@@ -2649,6 +2649,9 @@ dependencies = [
 [[package]]
 name = "konduit-build-info"
 version = "0.0.0"
+dependencies = [
+ "clap",
+]
 
 [[package]]
 name = "konduit-claim"
@@ -2911,6 +2914,7 @@ dependencies = [
  "hex",
  "http-client",
  "js-sys",
+ "konduit-build-info",
  "konduit-client",
  "konduit-core",
  "konduit-l2-dto",
