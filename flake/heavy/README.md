@@ -126,7 +126,10 @@ nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-fl
 
 ## Reproduce the CLN-backed channel lifecycle
 
-Fund the three demo wallets and generate the channel parameters:
+The `fund-demo-wallets` process funds the three demo wallets on start (any
+wallet below 15 ada gets 50); top them up again with
+`process-compose process start fund-demo-wallets`. Generate the channel
+parameters (this also funds, if needed):
 
 ```sh
 nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'eval "$(flake/heavy/scripts/fund-cln-wallets.sh)"'

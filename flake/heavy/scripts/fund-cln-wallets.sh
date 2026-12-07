@@ -35,8 +35,7 @@
 #                             consumer-gateway-2 / gateway-merchant-2
 #   CONSUMER_GATEWAY_TAG_ASCII / GATEWAY_MERCHANT_TAG_ASCII
 #                             override a tag name outright
-#   WALLET_MIN_LOVELACE (default 15000000)  fund a wallet holding less
-#   WALLET_FUNDS        (default 50000000)  lovelace sent when funding
+#   WALLET_MIN_LOVELACE, WALLET_FUNDS  passed on to fund-demo-wallets.sh
 #
 # Only the default tag names are wired into the CLN rail configs, so channels
 # on other tags are ordinary Konduit channels that the CLN demo won't route
@@ -72,9 +71,6 @@ CHANNEL_ADA="${CHANNEL_ADA:-10}"
 TAG_SUFFIX="${TAG_SUFFIX:-}"
 CONSUMER_GATEWAY_TAG_ASCII="${CONSUMER_GATEWAY_TAG_ASCII:-consumer-gateway$TAG_SUFFIX}"
 GATEWAY_MERCHANT_TAG_ASCII="${GATEWAY_MERCHANT_TAG_ASCII:-gateway-merchant$TAG_SUFFIX}"
-# Overridable so add-channel-funds.sh can top a wallet up for a larger add.
-WALLET_MIN_LOVELACE="${WALLET_MIN_LOVELACE:-15000000}" # channel amount + buffer/fees headroom
-WALLET_FUNDS="${WALLET_FUNDS:-50000000}"
 
 say() { echo "$@" >&2; }
 
@@ -101,70 +97,6 @@ address_of() {
   KONDUIT_WALLET="$1" konduit_cli consumer show address
 }
 
-balance_of() {
-  cardano-cli query utxo --address "$1" \
-    --testnet-magic "$CARDANO_NODE_NETWORK_ID" \
-    --socket-path "$CARDANO_NODE_SOCKET_PATH" \
-    --output-json | jq '[.[] | .value.lovelace] | add // 0'
-}
-
-fund_if_needed() {
-  local role="$1" address="$2"
-  if [ "$(balance_of "$address")" -ge "$WALLET_MIN_LOVELACE" ]; then
-    say "$role wallet already funded"
-    return 0
-  fi
-
-  local faucet_address faucet_utxo tx_body tx_signed
-  faucet_address="$(cat "$FAUCET_ADDR_FILE")"
-  faucet_utxo="$(cardano-cli query utxo --address "$faucet_address" \
-    --testnet-magic "$CARDANO_NODE_NETWORK_ID" \
-    --socket-path "$CARDANO_NODE_SOCKET_PATH" \
-    --output-json | jq -r 'keys[0] // empty')"
-  if [ -z "$faucet_utxo" ]; then
-    say "the faucet $faucet_address has no utxo to fund $address with"
-    exit 1
-  fi
-
-  local tx_hash
-  tx_body="$(mktemp)"
-  tx_signed="$(mktemp)"
-  cardano-cli conway transaction build \
-    --testnet-magic "$CARDANO_NODE_NETWORK_ID" \
-    --socket-path "$CARDANO_NODE_SOCKET_PATH" \
-    --tx-in "$faucet_utxo" \
-    --tx-out "$address+$WALLET_FUNDS" \
-    --change-address "$faucet_address" \
-    --out-file "$tx_body" \
-    > /dev/null
-  cardano-cli conway transaction sign \
-    --tx-body-file "$tx_body" \
-    --signing-key-file "$FAUCET_SKEY_FILE" \
-    --testnet-magic "$CARDANO_NODE_NETWORK_ID" \
-    --out-file "$tx_signed" \
-    > /dev/null
-  # `submit` splits its own confirmation text across stdout/stderr in a way
-  # that drops the hash half when stdout is redirected, so get it ourselves
-  # from the signed tx instead of relying on submit's own printout.
-  tx_hash="$(cardano-cli conway transaction txid --tx-file "$tx_signed")"
-  cardano-cli conway transaction submit \
-    --testnet-magic "$CARDANO_NODE_NETWORK_ID" \
-    --socket-path "$CARDANO_NODE_SOCKET_PATH" \
-    --tx-file "$tx_signed" \
-    > /dev/null
-  say "funding $role wallet from faucet: tx $tx_hash"
-
-  for _ in $(seq 60); do
-    if [ "$(balance_of "$address")" -ge "$WALLET_MIN_LOVELACE" ]; then
-      say "$role wallet funded"
-      return 0
-    fi
-    sleep 2
-  done
-  say "funding $role wallet ($address) did not confirm"
-  exit 1
-}
-
 # The counterparty's half of an open: whatever its own server says it is.
 # Best effort — funding must not depend on a server being up — so an
 # unreachable server leaves its two values empty and says so.
@@ -181,16 +113,11 @@ CONSUMER_ADDRESS="$(address_of "$CONSUMER_WALLET")"
 GATEWAY_ADDRESS="$(address_of "$GATEWAY_WALLET")"
 MERCHANT_ADDRESS="$(address_of "$MERCHANT_WALLET")"
 
-# consumer and gateway each fund an on-chain channel open; merchant never
-# opens one, but its konduit-server's own admin wallet (same key, see
-# wallet_of) still needs fee money to submit its on-chain claim/respond
-# txs, so it gets funded too.
+# Funding is fund-demo-wallets.sh's (also the `fund-demo-wallets` process).
 if [ "$PRINT_ONLY" = 1 ]; then
   say "--print-only: funding nothing"
 else
-  fund_if_needed consumer "$CONSUMER_ADDRESS"
-  fund_if_needed gateway "$GATEWAY_ADDRESS"
-  fund_if_needed merchant "$MERCHANT_ADDRESS"
+  "$(dirname "${BASH_SOURCE[0]}")/fund-demo-wallets.sh"
 fi
 
 GATEWAY_URL="http://127.0.0.1:$KONDUIT_SERVER_GATEWAY_PORT"

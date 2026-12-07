@@ -554,6 +554,20 @@ in
           namespace = "server";
         };
 
+        # Funds the demo wallets that hold too little. Re-fire with
+        # `process-compose process start fund-demo-wallets`. After
+        # publish-reference-script, which spends from the faucet too.
+        fund-demo-wallets = {
+          depends_on = {
+            "set-faucet-info".condition = "process_completed_successfully";
+            "cln-demo-configs".condition = "process_completed_successfully";
+            "publish-reference-script".condition = "process_completed_successfully";
+          };
+          command = "bash \"$ROOT_DIR/flake/heavy/scripts/fund-demo-wallets.sh\"";
+          log_location = "./.run/fund-demo-wallets.log";
+          namespace = "server";
+        };
+
         konduit-server-merchant = {
           depends_on = {
             "validate-dev-env".condition = "process_completed_successfully";
@@ -581,6 +595,7 @@ in
           depends_on = {
             "konduit-server-gateway".condition = "process_healthy";
             "konduit-server-merchant".condition = "process_healthy";
+            "fund-demo-wallets".condition = "process_completed_successfully";
           };
           command = "bash \"$ROOT_DIR/flake/heavy/scripts/smoke-dual-rail.sh\"";
           log_location = "./.run/smoke-dual-rail.log";
