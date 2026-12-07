@@ -33,6 +33,9 @@ contains a broad, uncommitted client, CLI, L1, and protocol refactor.
   binary's prefix, secrets by `<name>_file`) for the server, client cli and indexer; old env names
   and dotenv gone. `konduit-build-info` gives every binary `--version` with the git hash. Hard-coded
   tx constants became config with defaults. Details: scope doc, "Progress", B.
+- 2026-12-07: version surfaced (`-v`, server `GET /health`, wasm `version()`). Config env values
+  stay text (an all-digit hex tag no longer breaks); bytes are hex or `@text`. Devnet scripts
+  simplified, unused ones removed; the funding oneshot fixed (cardano-cli 11 prints txids as JSON).
 
 ## Verification performed
 
@@ -71,6 +74,15 @@ client, fx-client, cln-rail, indexer); clippy and machete clean. Server and clie
 configs from the generated devnet files up to connecting the node. Not run against a live devnet:
 process-compose, NixOS modules and the remote scripts are changed, untested.
 
+2026-12-07, against pc's devnet running `2dcdb7f` (the config change came after: pc has not run it):
+
+- `/health` on gateway and merchant: `{"version":"0.0.0 (2dcdb7f)"}`.
+- `fund-demo-wallets`: one faucet tx, 1000 ada at each of consumer, gateway, merchant (kupo,
+  by payment credential). No channels open yet.
+- After the config change (client only, from here): tags `6161`, `0097`, `@consumer-gateway`
+  parse as intended; `l1 channels` with `network_magic` from env works. Config crates' tests,
+  clippy clean.
+
 ## Remaining work
 
 - Add fake-adaptor tests for `l2::sync`, session orchestration and rail behavior.
@@ -82,14 +94,10 @@ process-compose, NixOS modules and the remote scripts are changed, untested.
 - Verify `l1 close` and `l1 step` against the remote devnet (`open` and `add` work).
 - Exercise the server's claims (now `konduit-claim`) on the devnet once pc runs this branch:
   a sub, a respond after close (waits for the index to drop the backing), and a tx that dies.
-- Surfacing version done (`-v`, `/health`, wasm `version()`): `/health` is untested live; the
-  devnet readiness probe now hits it, so pc needs this branch's server.
-- Todo: devnet wallet funding from the faucet as a re-fireable process-compose oneshot (open:
-  skip the already-funded check?). See the scope doc backlog.
 - Todo: `konduit-telemetry`, like `subbit-telemetry` but with disciplined content (see the scope
   doc backlog).
-- Run the devnet on this branch (pc too: its process-compose and scripts changed with config),
-  then `setup-remote-channels.sh` and `test-l2-remote.sh`.
+- pc runs this branch (at `2dcdb7f`); open the channels and pay: `setup-remote-channels.sh`,
+  then `test-l2-remote.sh`. pc needs the commits after `2dcdb7f` first (config: env as text).
 - Backlog: conformance can't check ed25519 edge cases until amaru-uplc ≥ 0.6 builds on stable.
 
 ## Concerns

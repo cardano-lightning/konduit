@@ -279,8 +279,12 @@ and so are `dotenvy` and the clap `env =` args (whose cascade never worked).
   any depth, in any layer, is read into `<name>` (relative to its TOML, or the cwd for env; both
   in one layer is an error). `template` (secrets as `_file` refs), `key` (feature `keygen`: 0600
   hex key files), clap `Args` (repeatable `--config`, a default file used if present), and a
-  humantime `duration` serde helper (konduit's own addition). Env values parse as numbers where
-  they can: a short all-digit string (`0097`) needs quotes from env; files never.
+  humantime `duration` serde helper (konduit's own addition). Since `b2e0a25`: env values stay
+  text (figment's `Env` read `0097` as 97); fields wanting numbers or bools get them via
+  `extract_lossy`, and numbers inside internally tagged enums (`network_magic`, BLN `min_cltv`,
+  `max_cache_size`, fixed fx rates) use `konduit_config::num`. Bytes (`konduit_config::bytes`,
+  the client `tag`) are hex, or UTF-8 text after `@`: `tag = "@consumer-gateway"`. The crate
+  is generic: nothing konduit in it (`edbeba2`); fx-client takes it only with feature `config`.
 - **`konduit-build-info`** (`packages/util/build-info`): `emit()` for `build.rs` sets
   `GIT_HASH` (env, else `git describe --dirty`); `version!()` = `<version> (<hash>)`, every
   binary's `--version`. The flake passes `GIT_HASH = self.shortRev or dirtyShortRev`.
@@ -326,13 +330,15 @@ and so are `dotenvy` and the clap `env =` args (whose cascade never worked).
   (`{"version": ...}`, always JSON, not logged; the devnet readiness probe uses it now), and
   `version()` from wasm (`emit()` in its `build.rs`; CI and the Makefile build from a checkout).
   The abandoned `konduit-cli` and the util CLIs (kupo-client, fx-client, ...) left as they are.
-- **Devnet wallet funding as a oneshot process** (2026-12-07, user). Done, not live-tested:
+- **Devnet wallet funding as a oneshot process** (2026-12-07, user). Done, live-verified on pc:
   `scripts/fund-demo-wallets.sh`, run by the `fund-demo-wallets` process (after
   `publish-reference-script`, which also spends from the faucet); re-fire with
   `process-compose process start fund-demo-wallets`. One tx for every wallet below
   `WALLET_MIN_LOVELACE`, so a re-fire tops up. `fund-cln-wallets.sh` calls it instead of funding
-  itself; `smoke-dual-rail` waits on the process. Unverified: the address is derived with
-  cardano-cli and assumed to match konduit's (warning in the script).
+  itself; `smoke-dual-rail` waits on the process. One faucet tx funded all three with 1000 ada at
+  the addresses konduit derives. First run failed: cardano-cli 10.x prints `transaction txid` as
+  JSON; the script now waits for the spent faucet input instead (`2dcdb7f`). Scripts nothing
+  uses (show-balances, teardown, submit-bln-payment) removed (`11e6a3e`).
 - **`konduit-telemetry`** (idea C; 2026-12-07, user). Like `subbit-telemetry` (tracing init, metrics), but
   disciplined in how log and metric content is constructed: subbit's is a mess. Decide the
   conventions (event names, fields, spans, levels) before porting.
