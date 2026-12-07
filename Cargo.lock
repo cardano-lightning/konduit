@@ -2781,6 +2781,8 @@ dependencies = [
  "derive_more",
  "hex",
  "itertools 0.14.0",
+ "konduit-build-info",
+ "konduit-config",
  "konduit-core",
  "konduit-l1-dto",
  "kupo-client",

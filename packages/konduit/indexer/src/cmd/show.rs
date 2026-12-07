@@ -1,33 +1,24 @@
-use std::path::PathBuf;
-
 use cardano_sdk::VerificationKey;
 use konduit_core::Tag;
 use konduit_indexer::{SqliteStore, Store};
 
+use super::config::Config;
 use crate::OutputFormat;
 
 #[derive(Debug, clap::Args)]
 pub struct Args {
-    #[arg(long, env = "INDEXER_DB_PATH", default_value = "konduit.sqlite3")]
-    pub db_path: PathBuf,
-
     #[arg(long)]
     pub add_vkey: VerificationKey,
 
     #[arg(long)]
     pub tag: Tag,
 
-    #[arg(
-        long,
-        env = "INDEXER_OUTPUT_FORMAT",
-        default_value = "text",
-        value_enum
-    )]
+    #[arg(long, default_value = "text", value_enum)]
     pub output_format: OutputFormat,
 }
 
-pub fn run(args: Args) -> anyhow::Result<()> {
-    let conn = rusqlite::Connection::open(&args.db_path)?;
+pub fn run(config: Config, args: Args) -> anyhow::Result<()> {
+    let conn = rusqlite::Connection::open(&config.db.path)?;
     let mut store = SqliteStore::new(conn)?;
     let channel_ids = store
         .with_queries(|queries| queries.get_channel_ids_by_keytag(&args.add_vkey, &args.tag))?;

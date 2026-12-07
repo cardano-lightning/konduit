@@ -16,12 +16,21 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [features]
-cli = ["dep:clap", "dep:serde_json", "dep:yaml_serde"]
+cli = [
+  "dep:clap",
+  "dep:serde_json",
+  "dep:yaml_serde",
+  "dep:konduit-config",
+  "dep:konduit-build-info",
+  "serde/derive",
+]
 
 [dependencies]
 anyhow.workspace = true
 cardano-sdk.workspace = true
-clap = { workspace = true, features = ["derive", "env"], optional = true }
+clap = { workspace = true, features = ["derive"], optional = true }
+konduit-config = { workspace = true, features = ["clap"], optional = true }
+konduit-build-info = { workspace = true, optional = true }
 derive_more.workspace = true
 hex.workspace = true
 itertools.workspace = true
@@ -33,3 +42,6 @@ serde.workspace = true
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 yaml_serde = { workspace = true, optional = true }
+
+[build-dependencies]
+konduit-build-info.workspace = true

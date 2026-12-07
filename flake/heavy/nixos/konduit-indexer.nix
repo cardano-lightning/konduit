@@ -25,7 +25,7 @@ in {
     extraArgs = mkOption {
       type = types.listOf types.str;
       default = [];
-      description = "Passed through to konduit-indexer.";
+      description = "Passed to konduit-indexer before the subcommand, e.g. `--config`.";
     };
 
     interval = mkOption {
@@ -86,18 +86,16 @@ in {
         ExecStart = escapeShellArgs (
           [
             "${cfg.package}/bin/konduit-indexer"
-            "index"
-            "--kupo-host"
-            cfg.kupoHost
-            "--kupo-port"
-            (toString cfg.kupoPort)
-            "--db-path"
-            dbPath
-            "--max-retries"
-            (toString cfg.maxRetries)
           ]
           ++ cfg.extraArgs
+          ++ ["index"]
         );
+        # konduit-indexer's config, as env (konduit-config).
+        Environment = {
+          KONDUIT_INDEXER_KUPO_URL = "http://${cfg.kupoHost}:${toString cfg.kupoPort}";
+          KONDUIT_INDEXER_DB__PATH = dbPath;
+          KONDUIT_INDEXER_MAX_RETRIES = toString cfg.maxRetries;
+        };
       };
     };
 

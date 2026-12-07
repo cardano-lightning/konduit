@@ -139,10 +139,9 @@
       export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-./.run/cargo-target-indexer}"
       mkdir -p "$CARGO_TARGET_DIR"
       mkdir -p "$(dirname "$KONDUIT_INDEXER_DB_PATH")"
-      cargo run -p konduit-indexer --features=cli -- \
-        index \
-        --kupo-port "$KUPO_INDEXER_PORT" \
-        --db-path "$KONDUIT_INDEXER_DB_PATH"
+      KONDUIT_INDEXER_KUPO_URL="http://127.0.0.1:$KUPO_INDEXER_PORT" \
+        KONDUIT_INDEXER_DB__PATH="$KONDUIT_INDEXER_DB_PATH" \
+        cargo run -p konduit-indexer --features=cli -- index
     '';
   };
 
