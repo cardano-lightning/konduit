@@ -27,6 +27,7 @@ reqwest = { workspace = true, features = ["json", "query"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
+konduit-config.workspace = true
 # -F cli
 clap = { workspace = true, features = ["derive", "env"], optional = true }
 tokio = { workspace = true, features = ["full"], optional = true }

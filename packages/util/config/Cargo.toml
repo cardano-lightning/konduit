@@ -14,7 +14,7 @@ rust-version.workspace = true
 default = ["clap"]
 clap = ["dep:clap"]
 # `key`: writing the secret files `<name>_file` points at.
-keygen = ["dep:hex", "dep:rand_core"]
+keygen = ["dep:rand_core"]
 
 [dependencies]
 figment = { workspace = true, features = ["env", "toml"] }
@@ -23,5 +23,5 @@ serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 toml.workspace = true
 clap = { workspace = true, features = ["derive"], optional = true }
-hex = { workspace = true, optional = true }
+hex.workspace = true
 rand_core = { workspace = true, optional = true }

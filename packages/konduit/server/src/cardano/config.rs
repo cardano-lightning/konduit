@@ -24,10 +24,12 @@ pub enum Config {
     },
     Node {
         socket: PathBuf,
+        #[serde(deserialize_with = "konduit_config::num::deserialize")]
         network_magic: u64,
     },
     KupoNode {
         socket: PathBuf,
+        #[serde(deserialize_with = "konduit_config::num::deserialize")]
         network_magic: u64,
         #[serde(default = "Config::default_kupo_uri")]
         kupo_uri: String,

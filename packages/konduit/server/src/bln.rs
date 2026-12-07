@@ -18,9 +18,15 @@ pub enum Config {
         tls_certificate: Option<String>,
         #[serde(default = "default_block_time", with = "duration")]
         block_time: Duration,
-        #[serde(default = "default_min_cltv")]
+        #[serde(
+            default = "default_min_cltv",
+            deserialize_with = "konduit_config::num::deserialize"
+        )]
         min_cltv: u64,
-        #[serde(default = "default_max_cache_size")]
+        #[serde(
+            default = "default_max_cache_size",
+            deserialize_with = "konduit_config::num::deserialize"
+        )]
         max_cache_size: usize,
     },
     Cln {

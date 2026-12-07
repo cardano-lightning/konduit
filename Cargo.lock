@@ -1864,6 +1864,7 @@ dependencies = [
  "clap",
  "dotenvy",
  "humantime",
+ "konduit-config",
  "minicbor",
  "reqwest",
  "serde",

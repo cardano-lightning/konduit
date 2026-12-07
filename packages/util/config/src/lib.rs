@@ -2,9 +2,11 @@
 //! prefix. Each layer wins over the ones before it, so env wins over every file.
 //!
 //! **Env.** `<PREFIX><KEY>`, with `__` between nested keys: under `KONDUIT_SERVER_`,
-//! `KONDUIT_SERVER_ADMIN__EVERY=2s` sets `admin.every`. Values are read as TOML-ish: one that
-//! reads as a number or bool is one, so a string that looks like a number (a short hex tag,
-//! `0097`) needs quotes: `PREFIX_TAG='"0097"'`. File references never are.
+//! `KONDUIT_SERVER_ADMIN__EVERY=2s` sets `admin.every`. Values stay text (`0097` is not 97);
+//! a field that wants a number or bool parses it. Inside a `backend = ...` enum serde can't,
+//! so numbers there use [`num`]. Arrays and tables (`[a, b]`, `{k = v}`) are parsed.
+//!
+//! **Bytes** ([`bytes`]) are hex, or text after an `@`: `tag = "@consumer-gateway"`.
 //!
 //! **File references.** In any layer, at any depth, a key `<name>_file` holds a path; the
 //! file's contents, trimmed, become `<name>`. A relative path is taken from the directory of
@@ -58,11 +60,11 @@ impl Sources {
 
     /// Not yet extracted, for callers that merge more providers.
     pub fn figment(&self) -> Figment {
-        files(&self.files).merge(Refs(Env::prefixed(&self.env_prefix).split("__")))
+        files(&self.files).merge(Refs(EnvText(Env::prefixed(&self.env_prefix).split("__"))))
     }
 
     pub fn load<T: DeserializeOwned>(&self) -> Result<T, Error> {
-        Ok(self.figment().extract()?)
+        Ok(self.figment().extract_lossy()?)
     }
 }
 
@@ -77,6 +79,43 @@ pub fn files<P: AsRef<Path>>(files: &[P]) -> Figment {
         .fold(Figment::new(), |figment, path| {
             figment.merge(Refs(Toml::file_exact(path)))
         })
+}
+
+/// Env with its values kept as text: figment's own `Env` reads `0097` as the number 97.
+/// Arrays and tables are still parsed.
+struct EnvText(Env);
+
+impl Provider for EnvText {
+    fn metadata(&self) -> Metadata {
+        self.0.metadata()
+    }
+
+    fn data(&self) -> figment::Result<Map<Profile, Dict>> {
+        let mut root = Dict::new();
+        for (key, text) in self.0.iter() {
+            let value = match text.parse::<Value>() {
+                Ok(value @ (Value::Array(..) | Value::Dict(..))) => value,
+                _ => Value::from(text),
+            };
+            let mut parts: Vec<&str> = key.as_str().split('.').collect();
+            let last = parts.pop().unwrap_or_default();
+            let mut dict = &mut root;
+            for part in parts {
+                let entry = dict
+                    .entry(part.to_string())
+                    .or_insert_with(|| Value::from(Dict::new()));
+                if entry.as_dict().is_none() {
+                    *entry = Value::from(Dict::new());
+                }
+                let Value::Dict(_, inner) = entry else {
+                    unreachable!("just made a dict")
+                };
+                dict = inner;
+            }
+            dict.insert(last.to_string(), value);
+        }
+        Ok(Map::from([(Profile::Default, root)]))
+    }
 }
 
 /// One layer, its `<name>_file` keys replaced by `<name>` = the file's contents. Keeps the
@@ -188,6 +227,56 @@ pub fn template<T: Serialize>(
     Ok(toml::to_string_pretty(&root)?)
 }
 
+/// A number, or text that parses as one: what env gives. For numbers inside a
+/// `backend = ...` (internally tagged) enum, where figment's own leniency can't reach.
+pub mod num {
+    use serde::{Deserialize, Deserializer, de::Error};
+    use std::{fmt::Display, str::FromStr};
+
+    pub fn deserialize<'de, D, T>(d: D) -> Result<T, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de> + FromStr,
+        T::Err: Display,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw<T> {
+            Num(T),
+            Text(String),
+        }
+        match Raw::<T>::deserialize(d)? {
+            Raw::Num(n) => Ok(n),
+            Raw::Text(text) => text
+                .trim()
+                .parse()
+                .map_err(|e| D::Error::custom(format!("`{text}`: {e}"))),
+        }
+    }
+}
+
+/// Bytes: hex, or, after a leading `@`, the rest as UTF-8 text (`@consumer-gateway`).
+pub mod bytes {
+    use serde::{Deserialize, Deserializer, de::Error};
+
+    pub fn parse(text: &str) -> Result<Vec<u8>, String> {
+        match text.strip_prefix('@') {
+            Some(rest) => Ok(rest.as_bytes().to_vec()),
+            None => hex::decode(text).map_err(|e| format!("`{text}`: not hex ({e}); `@` for text")),
+        }
+    }
+
+    /// Into any `T: From<Vec<u8>>`, e.g. `#[serde(deserialize_with = "bytes::deserialize")]`.
+    pub fn deserialize<'de, D, T>(d: D) -> Result<T, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: From<Vec<u8>>,
+    {
+        let text = String::deserialize(d)?;
+        parse(&text).map(T::from).map_err(D::Error::custom)
+    }
+}
+
 /// `std::time::Duration` as a humantime string (`30s`, `1h 30m`). Reads a bare integer as
 /// seconds, which is what env gives for `30`.
 pub mod duration {
@@ -207,8 +296,11 @@ pub mod duration {
         }
         match Raw::deserialize(d)? {
             Raw::Secs(secs) => Ok(Duration::from_secs(secs)),
-            Raw::Text(text) => humantime::parse_duration(&text)
-                .map_err(|e| D::Error::custom(format!("`{text}`: {e}"))),
+            Raw::Text(text) => match text.trim().parse() {
+                Ok(secs) => Ok(Duration::from_secs(secs)),
+                Err(_) => humantime::parse_duration(&text)
+                    .map_err(|e| D::Error::custom(format!("`{text}`: {e}"))),
+            },
         }
     }
 }
@@ -468,5 +560,52 @@ mod tests {
         assert_eq!(back.key, "aa");
         assert_eq!(back.keys["b"], "bb");
         assert_eq!(back.every, cfg.every);
+    }
+
+    #[test]
+    fn env_values_stay_text_and_parse_where_wanted() {
+        // A prefix only this test sets.
+        const PREFIX: &str = "KONDUIT_CONFIG_TEST_TEXT_";
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "backend", rename_all = "kebab-case")]
+        enum Backend {
+            Node {
+                #[serde(deserialize_with = "num::deserialize")]
+                magic: u64,
+            },
+        }
+        #[derive(Debug, Deserialize)]
+        struct Cfg {
+            #[serde(deserialize_with = "bytes::deserialize")]
+            tag: Vec<u8>,
+            #[serde(deserialize_with = "bytes::deserialize")]
+            name: Vec<u8>,
+            port: u16,
+            on: bool,
+            backend: Backend,
+        }
+        // SAFETY: no other test reads or writes this prefix.
+        unsafe {
+            std::env::set_var(format!("{PREFIX}TAG"), "0097");
+            std::env::set_var(format!("{PREFIX}NAME"), "@ab");
+            std::env::set_var(format!("{PREFIX}PORT"), "5663");
+            std::env::set_var(format!("{PREFIX}ON"), "true");
+            std::env::set_var(format!("{PREFIX}BACKEND__BACKEND"), "node");
+            std::env::set_var(format!("{PREFIX}BACKEND__MAGIC"), "42");
+        }
+        let cfg: Cfg = Sources::new(Vec::<PathBuf>::new(), PREFIX).load().unwrap();
+        assert_eq!(cfg.tag, vec![0x00, 0x97]);
+        assert_eq!(cfg.name, b"ab".to_vec());
+        assert_eq!((cfg.port, cfg.on), (5663, true));
+        let Backend::Node { magic } = cfg.backend;
+        assert_eq!(magic, 42);
+    }
+
+    #[test]
+    fn bytes_are_hex_unless_at() {
+        assert_eq!(bytes::parse("6161").unwrap(), b"aa".to_vec());
+        assert_eq!(bytes::parse("@6161").unwrap(), b"6161".to_vec());
+        assert_eq!(bytes::parse("@").unwrap(), Vec::<u8>::new());
+        assert!(bytes::parse("consumer").is_err());
     }
 }

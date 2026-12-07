@@ -26,10 +26,15 @@ pub enum Config {
     /// blockfrost.io; the network follows from the project id.
     Blockfrost { project_id: String },
     #[cfg(feature = "node")]
-    Node { socket: PathBuf, network_magic: u64 },
+    Node {
+        socket: PathBuf,
+        #[serde(deserialize_with = "konduit_config::num::deserialize")]
+        network_magic: u64,
+    },
     #[cfg(feature = "node")]
     KupoNode {
         socket: PathBuf,
+        #[serde(deserialize_with = "konduit_config::num::deserialize")]
         network_magic: u64,
         #[serde(default = "default_kupo_uri")]
         kupo_uri: String,

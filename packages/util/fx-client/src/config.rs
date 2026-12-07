@@ -20,7 +20,9 @@ pub enum Config {
     Fixed {
         #[serde(default)]
         base: BaseCurrency,
+        #[serde(deserialize_with = "konduit_config::num::deserialize")]
         bitcoin: f64,
+        #[serde(deserialize_with = "konduit_config::num::deserialize")]
         ada: f64,
     },
     Kraken {

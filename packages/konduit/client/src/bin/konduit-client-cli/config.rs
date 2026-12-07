@@ -3,7 +3,7 @@
 //!
 //! ```toml
 //! signing_key_file = "secrets/consumer.key"
-//! tag = "636f6e73756d6572"
+//! tag = "@consumer"            # or hex: "636f6e73756d6572"
 //! server_url = "http://127.0.0.1:5663"
 //!
 //! [cardano]
@@ -32,7 +32,8 @@ pub struct Config {
     /// Pays for L1 txs (fuel, collateral, change). Default: the signing key.
     #[serde(default)]
     pub wallet_key: Option<SigningKey>,
-    /// Hex. With the signing key, names the channel.
+    /// Hex, or text after `@`. With the signing key, names the channel.
+    #[serde(deserialize_with = "konduit_config::bytes::deserialize")]
     pub tag: Tag,
     /// A Konduit server. Added to the known adaptors if new, and used for the command:
     /// required by `l1 open`; other commands go by the channel's chosen adaptor without it.
