@@ -1,6 +1,6 @@
 # Scope: porting subbit's shape into konduit
 
-Status: ideas A and H (mostly) done, 2026-12-07. See "Progress" at the end.
+Status (2026-12-07): A and B done, H mostly, K and C in part. See "Progress".
 
 **Decisions (2026-12-06):** konduit takes no dependency on any subbit crate. Floe integration
 is postponed: ideas F and G, finding 6, Q1, and the conversion part of Q5 are parked. Which subbit aspects to port is still to be chosen; sections 2–3 are a menu, not a
@@ -75,8 +75,8 @@ Paths prefixed `subbit:` are in that repo. Unprefixed paths are in konduit, bran
 | #   | idea                                                                                                                                                                                             | size | depends on                     |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---- | ------------------------------ |
 | A   | ~~Strict ed25519 verify in `konduit-core` (finding 5)~~ done; conformance test blocked, see "Progress"                                                                                           | S    | none                           |
-| B   | Shared config layering (`_file` secrets, env prefix) for server and client CLI                                                                                                                   | S    | none                           |
-| C   | Shared telemetry crate: one `init_tracing`, health/metrics on the server                                                                                                                         | S    | none                           |
+| B   | ~~Shared config layering (`_file` secrets, env prefix)~~ done, see "Progress"                                                                                                                    | S    | none                           |
+| C   | Shared telemetry crate: logs done (see "Progress"); health/metrics on the server next                                                                                                            | S    | none                           |
 | D   | Prune: drop crates nothing live uses (candidates in Q3)                                                                                                                                          | S    | Q3                             |
 | E   | A konduit chain seam shaped like Floe's operations: live search, search since a point, `sight`, submit → `Rejection`, parameters from config. First impl over kupo + node                        | M    | Q1, Q2                         |
 | F   | Floe impl of E (`floe-client` + a small `konduit-floe` for DTO conversion and channel parsing); dependency pins (finding 6)                                                                      | M    | E, Q1                          |
@@ -105,7 +105,7 @@ scripts green.
 
 1. ~~**A: strict verify.**~~ Done 2026-12-07.
 2. **D: prune**, once Q3 is answered. Less to move in every later step.
-3. **B, C: config and telemetry.** Independent, low risk, and every later binary uses them.
+3. **B, C: config and telemetry.** B done; C: logs done, health and metrics next.
 4. **E: the chain seam, devnet impl first.** Move the kupo + node code behind a Floe-shaped
    interface; server, client, CLI and wasm switch to it. Remote tests stay on the devnet impl.
 5. **F: Floe impl**, validated where Floe runs (Q1). Then **G**: delete the connectors.
@@ -149,7 +149,6 @@ backend (memory `subbit-port`), but makes it Floe's shape rather than today's co
    stays off the hot path. Konduit's admin also handles unlocks/secrets with rails: same split?
    Decided 2026-12-07: claims are a lib (`konduit-claim`) the server runs for now, its own process
    later. Unlocks are a separate process too, in a later pass.
-   Next priority (2026-12-07): B, config layering with figment and `_file` secrets.
 7. **Separate index service or in-process?** Subbit runs `subbit-index` as a service the gate
    and console pull from, or in-process in Floe mode. Konduit has one server plus an unused
    indexer. Pick one before J.
@@ -317,6 +316,34 @@ and so are `dotenvy` and the clap `env =` args (whose cascade never worked).
 - Not done, as subbit has: a setup binary (walkthrough writing base configs and keys, `check`
   across services). Not live-tested.
 
+### Version, devnet funding (2026-12-07, `420349b`..`11e6a3e`)
+
+- `<version> (<git hash>)` from `konduit-build-info` is `--version`, `-v`, `-V` in the server,
+  indexer and client-cli, `GET /health` on the server (`{"version"}`; the devnet readiness probe
+  uses it), and wasm `version()`. The abandoned `konduit-cli` and the util CLIs are left as
+  they are.
+- `fund-demo-wallets` (devnet oneshot, after `publish-reference-script`; re-fire with
+  `process-compose process start fund-demo-wallets`): one faucet tx tops up every wallet below
+  `WALLET_MIN_LOVELACE`. Live-verified on pc: 1000 ada each to consumer, gateway, merchant.
+
+### C, first part: telemetry conventions and `konduit-telemetry` (2026-12-07)
+
+Conventions and field vocabulary: `docs/design/38_telemetry.md`.
+
+- **`konduit-telemetry`** (`packages/util/telemetry`, generic): `init(default_filter)` to
+  stderr; JSON off a tty, text on one, `LOG_FORMAT` overrides; colour by tty or `FORCE_COLOR`,
+  never with `NO_COLOR`. Fields typed, in written order; nothing parsed back out of strings.
+  `log` records from dependencies keep their target.
+- **Call sites**: server, cln-rail, client lib, client-cli, wasm, cardano-sdk. Messages are
+  event names; spans per request, tick and command; `#[instrument(skip_all)]`. The server's
+  actix `Logger` is replaced by a `server.request` span and a debug `server.responded`; failed
+  requests logged once (5xx error, 4xx debug). `env_logger` gone from the workspace.
+- **Leaks fixed**: the revealed preimage (`server/data.rs`); `SigningKey` Debug is `<redacted>`.
+- cardano-sdk's tx dump goes to `TX_DUMP_DIR` (default the working directory).
+- Devnet servers log text, coloured under the process-compose TUI.
+- No lint script: a convention checker was written, then dropped as overkill.
+- Not done: health/ready and metrics (step 3 of the design doc). Devnet change not run on pc.
+
 ## 6. Backlog
 
 - **amaru-uplc ≥ 0.6 for conformance** (2026-12-07). Stay on 0.3.0. Bump once amaru-uplc builds on
@@ -324,21 +351,3 @@ and so are `dotenvy` and the clap `env =` args (whose cascade never worked).
   check the ed25519 edge cases (see "Progress", A).
 - **`max_tx_size` from the chain** (2026-12-07). Config with a default since B; `cardano-sdk`'s
   `ProtocolParameters` doesn't expose it, and reading it means touching every connector.
-- **Surfacing version** (2026-12-07, user). Done: `<version> (<git hash>)` from
-  `konduit-build-info` is `--version`, `-v` and `-V` in the server, indexer and client-cli
-  (`version_arg()`, feature `clap`, replaces clap's flag), `GET /health` on the server
-  (`{"version": ...}`, always JSON, not logged; the devnet readiness probe uses it now), and
-  `version()` from wasm (`emit()` in its `build.rs`; CI and the Makefile build from a checkout).
-  The abandoned `konduit-cli` and the util CLIs (kupo-client, fx-client, ...) left as they are.
-- **Devnet wallet funding as a oneshot process** (2026-12-07, user). Done, live-verified on pc:
-  `scripts/fund-demo-wallets.sh`, run by the `fund-demo-wallets` process (after
-  `publish-reference-script`, which also spends from the faucet); re-fire with
-  `process-compose process start fund-demo-wallets`. One tx for every wallet below
-  `WALLET_MIN_LOVELACE`, so a re-fire tops up. `fund-cln-wallets.sh` calls it instead of funding
-  itself; `smoke-dual-rail` waits on the process. One faucet tx funded all three with 1000 ada at
-  the addresses konduit derives. First run failed: cardano-cli 10.x prints `transaction txid` as
-  JSON; the script now waits for the spent faucet input instead (`2dcdb7f`). Scripts nothing
-  uses (show-balances, teardown, submit-bln-payment) removed (`11e6a3e`).
-- **`konduit-telemetry`** (idea C; 2026-12-07, user). Like `subbit-telemetry` (tracing init, metrics), but
-  disciplined in how log and metric content is constructed: subbit's is a mess. Decide the
-  conventions (event names, fields, spans, levels) before porting.
