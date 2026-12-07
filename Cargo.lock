@@ -2646,6 +2646,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "konduit-build-info"
+version = "0.0.0"
+
+[[package]]
 name = "konduit-claim"
 version = "0.0.0"
 dependencies = [
@@ -2718,6 +2722,20 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "web-time",
+]
+
+[[package]]
+name = "konduit-config"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "figment",
+ "hex",
+ "humantime",
+ "rand_core 0.6.4",
+ "serde",
+ "thiserror 2.0.18",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]

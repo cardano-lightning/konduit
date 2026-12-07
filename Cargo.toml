@@ -13,7 +13,9 @@ members = [
   "packages/cardano/sdk",
   "packages/cardano/wallet",
   "packages/cardano/keys",
+  "packages/util/build-info",
   "packages/util/cobbl3",
+  "packages/util/config",
   "packages/util/fx-client",
   "packages/util/http-client",
   "packages/util/kupo-client",
@@ -152,7 +154,9 @@ cardano-sdk = { path = "packages/cardano/sdk", default-features = false }
 cobbl3 = { path = "packages/util/cobbl3", default-features = false }
 fx-client = { path = "packages/util/fx-client", default-features = false }
 http-client = { path = "packages/util/http-client", default-features = false }
+konduit-build-info = { path = "packages/util/build-info" }
 konduit-claim = { path = "packages/konduit/claim" }
+konduit-config = { path = "packages/util/config", default-features = false }
 konduit-client = { path = "packages/konduit/client", default-features = false }
 konduit-core = { path = "packages/konduit/core", default-features = false }
 konduit-l1-dto = { path = "packages/konduit/l1-dto", default-features = false }

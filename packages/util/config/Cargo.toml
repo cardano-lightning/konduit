@@ -1,0 +1,27 @@
+[package]
+name = "konduit-config"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["clap"]
+clap = ["dep:clap"]
+# `key`: writing the secret files `<name>_file` points at.
+keygen = ["dep:hex", "dep:rand_core"]
+
+[dependencies]
+figment = { workspace = true, features = ["env", "toml"] }
+humantime.workspace = true
+serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+toml.workspace = true
+clap = { workspace = true, features = ["derive"], optional = true }
+hex = { workspace = true, optional = true }
+rand_core = { workspace = true, optional = true }
