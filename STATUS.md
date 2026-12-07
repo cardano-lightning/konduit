@@ -27,8 +27,12 @@ contains a broad, uncommitted client, CLI, L1, and protocol refactor.
   remaining conformance gap: `docs/notes/subbit-port-scope.md`, "Progress".
 - 2026-12-07: claims moved into `konduit-claim` (a lib the server runs): pure decision, a queue
   kept across ticks that tracks sent txs until they land or die, and a respond that waits while
-  the channel still backs the server, up to `KONDUIT_PANIC_RESPOND` (default 1 h) before the
+  the channel still backs the server, up to `admin.panic_respond` (default 1 h) before the
   close period is up.
+- 2026-12-07: config rationalized (idea B): `konduit-config` (TOML layers, then env under each
+  binary's prefix, secrets by `<name>_file`) for the server, client cli and indexer; old env names
+  and dotenv gone. `konduit-build-info` gives every binary `--version` with the git hash. Hard-coded
+  tx constants became config with defaults. Details: scope doc, "Progress", B.
 
 ## Verification performed
 
@@ -62,6 +66,11 @@ format changed (now a `ChequeBook`), so books saved by older builds won't load.
 2026-12-07, after `konduit-claim`: `cargo test --workspace --exclude konduit-wasm` 548 passed;
 clippy (workspace `-D warnings`, wasm) clean; machete clean. Not live-tested.
 
+2026-12-07, after config (B): tests of every touched crate pass (config, tx2, claim, server,
+client, fx-client, cln-rail, indexer); clippy and machete clean. Server and client load layered
+configs from the generated devnet files up to connecting the node. Not run against a live devnet:
+process-compose, NixOS modules and the remote scripts are changed, untested.
+
 ## Remaining work
 
 - Add fake-adaptor tests for `l2::sync`, session orchestration and rail behavior.
@@ -73,6 +82,10 @@ clippy (workspace `-D warnings`, wasm) clean; machete clean. Not live-tested.
 - Verify `l1 close` and `l1 step` against the remote devnet (`open` and `add` work).
 - Exercise the server's claims (now `konduit-claim`) on the devnet once pc runs this branch:
   a sub, a respond after close (waits for the index to drop the backing), and a tx that dies.
+- Todo: `konduit-telemetry`, like `subbit-telemetry` but with disciplined content (see the scope
+  doc backlog).
+- Run the devnet on this branch (pc too: its process-compose and scripts changed with config),
+  then `setup-remote-channels.sh` and `test-l2-remote.sh`.
 - Backlog: conformance can't check ed25519 edge cases until amaru-uplc ≥ 0.6 builds on stable.
 
 ## Concerns

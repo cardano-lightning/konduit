@@ -261,25 +261,65 @@ stay in the server's admin until their own pass (also a separate process).
   address, reads the validator's utxos, the wallet's and the clock, ticks, signs, submits.
   Receipts and liveness come from the caller (the server's db).
 - **Server**: `admin::Service` holds the `Claimer` behind a mutex and logs the tick's report;
-  the `InsufficientTotalGain` downcast in `main.rs` is gone. New setting `KONDUIT_PANIC_RESPOND`
-  (`--panic-respond`, default 1 h; the default close period is 24 h, the admin tick 10 min).
+  the `InsufficientTotalGain` downcast in `main.rs` is gone. New setting `admin.panic_respond`
+  (default 1 h; the default close period is 24 h, the admin tick 10 min).
 - `tx2` exposes its test fixtures behind a `fixtures` feature, for `konduit-claim`'s tests.
 - Not live-tested: pc runs its own server build. Left for later: metrics, in-flight across
   restarts (lost on restart: the next view shows what landed, so at worst a tick decides again),
   sighting by tx rather than by inputs (needs Floe), its own process.
+
+### B: config, and build info (2026-12-07, `f4afec9`..`081410c`)
+
+Ideas from `subbit-config` and `subbit-build-info`, written fresh. A clean break: every old env
+name is gone (`KONDUIT_SIGNING_KEY`, `ADMIN_EVERY`, `FX_*`, `KONDUIT_CLN_CONFIG_PATH`, ...),
+and so are `dotenvy` and the clap `env =` args (whose cascade never worked).
+
+- **`konduit-config`** (`packages/util/config`): `Sources { files, env_prefix }`; TOML layers in
+  order, then env under the binary's prefix, `__` between nested keys. Any `<name>_file` key, at
+  any depth, in any layer, is read into `<name>` (relative to its TOML, or the cwd for env; both
+  in one layer is an error). `template` (secrets as `_file` refs), `key` (feature `keygen`: 0600
+  hex key files), clap `Args` (repeatable `--config`, a default file used if present), and a
+  humantime `duration` serde helper (konduit's own addition). Env values parse as numbers where
+  they can: a short all-digit string (`0097`) needs quotes from env; files never.
+- **`konduit-build-info`** (`packages/util/build-info`): `emit()` for `build.rs` sets
+  `GIT_HASH` (env, else `git describe --dirty`); `version!()` = `<version> (<hash>)`, every
+  binary's `--version`. The flake passes `GIT_HASH = self.shortRev or dirtyShortRev`.
+- **konduit-server**: `konduit-server [--config F]... serve`, `KONDUIT_SERVER_`, default
+  `konduit-server.toml`. One serde `Config` (`server/src/config.rs`): `signing_key`,
+  `host_address`, `listen`, `terms`, `cardano` (tagged by `backend`), `db`, `admin`, `tx`,
+  `fx` (tagged by `source`), optional `cln` (the rail config, inline: its `signer.key_file`
+  works) and `bln` (tagged by `backend`; `macaroon_file`, `tls_certificate_file`, `rune_file`).
+  `args.rs`, `env.rs`, `common`, every per-module `Args` deleted; backend checks became serde.
+- **konduit-client-cli**: `KONDUIT_CLIENT_`, default `konduit-client.toml`: keys, `tag`,
+  `server_url`, `ref_script_host`, `cardano` (as the server's; `network_magic` for node
+  backends), `store`, `l1.window`, `tx`. Flags left: `--config`, `--yes`, `--fmt`.
+- **konduit-indexer**: `KONDUIT_INDEXER_`: `kupo_url`, `db.{path,in_memory}`, `max_retries`.
+- **Constants** (the backlog item): `tx2::BuildConfig { max_tx_size, fee_buffer, retries }` is
+  serde with defaults and takes the protocol `max_tx_size` (the pick budget is
+  `BuildConfig::budget`); `FEE_BUFFER`, `MAX_TX_SIZE`, claim's `DEFAULT_WINDOW`/`GRACE` and the
+  client's `WINDOW_SECS` are gone: defaults live in the config types (server `admin.window`,
+  `admin.grace`, `tx`; client `l1.window`, `tx`; lib `l1::Tuning`). BLN's `min_cltv` (84) and
+  cache size (1000) became `bln` fields. Left: `MIN_ADA_BUFFER` (the min-utxo rule, not config);
+  reading `max_tx_size` from the chain (`ProtocolParameters` lacks it; connector change).
+- **Devnet**: `cln-demo-configs` writes `secrets/<role>.key`, each server's `<role>.toml` as a
+  `[cln]` layer (signer by `key_file`), and `konduit-client.toml` (not `consumer.env`);
+  `publish-reference-script` writes a `konduit-host.toml` layer; each server writes its own
+  layer (it no longer reads the repo `.env`: fee 1441 and min 1/1 are kept explicitly). BLN from
+  `.env.bln` maps onto `KONDUIT_SERVER_BLN__*`. Scripts use `--config` or `KONDUIT_CLIENT_*`;
+  `test-l2-remote.sh` still accepts an older `consumer.env`. NixOS: `services.konduit-server`
+  takes `settings` (a TOML layer), `configFiles`, `environmentFile`; Dockerfile and `fly.toml`
+  follow.
+- Removed the `build.rs` rust-analyzer feature trick (bln-client, konduit-client): it never worked.
+- Not done, as subbit has: a setup binary (walkthrough writing base configs and keys, `check`
+  across services). Not live-tested.
 
 ## 6. Backlog
 
 - **amaru-uplc ≥ 0.6 for conformance** (2026-12-07). Stay on 0.3.0. Bump once amaru-uplc builds on
   stable, e.g. if amaru puts bumpalo's `allocator_api` behind a feature. Until then conformance can't
   check the ed25519 edge cases (see "Progress", A).
-- **Hard-coded constants are incomplete config** (2026-12-07). Belongs with B. Each should be
-  config with a default, or read from the chain:
-  - validity windows: `WINDOW_SECS = 30` (`packages/konduit/client/src/l1.rs`) and
-    `konduit-claim`'s `state::Config::DEFAULT_WINDOW` (30 s; its `DEFAULT_GRACE`, 60 s, too). Sized to the
-    devnet's ledger horizon; preprod/mainnet could take longer.
-  - `tx2` fee buffer (`FEE_BUFFER`, 4 ADA) and `MIN_ADA_BUFFER` (2 ADA, really the min-utxo rule).
-  - `tx2::queue::MAX_TX_SIZE` (16 384): a protocol parameter, but `cardano-sdk`'s
-    `ProtocolParameters` doesn't expose it. Add it there, then read it.
-  - `queue::BuildConfig` and `Settings` already carry these to the build, so only the wiring from
-    config is missing. The size-estimate constants in `queue.rs` are estimates, not config.
+- **`max_tx_size` from the chain** (2026-12-07). Config with a default since B; `cardano-sdk`'s
+  `ProtocolParameters` doesn't expose it, and reading it means touching every connector.
+- **`konduit-telemetry`** (idea C; 2026-12-07, user). Like `subbit-telemetry` (tracing init, metrics), but
+  disciplined in how log and metric content is constructed: subbit's is a mess. Decide the
+  conventions (event names, fields, spans, levels) before porting.
