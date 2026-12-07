@@ -25,7 +25,7 @@ CHANNEL_LOVELACE=${CHANNEL_LOVELACE:-10000000}
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 step() { echo "== $*"; }
-for t in curl jq od cargo; do command -v "$t" >/dev/null || fail "missing tool $t"; done
+for t in curl jq cargo; do command -v "$t" >/dev/null || fail "missing tool $t"; done
 
 step "preflight"
 curl -sf -m 5 "$GATEWAY/info" >/dev/null || fail "gateway $GATEWAY unreachable (tunnel up? servers running?)"
@@ -48,10 +48,9 @@ export KONDUIT_CLIENT_STORE__CONFIG=$S/config.cbor KONDUIT_CLIENT_STORE__CACHE=$
 export KONDUIT_CLIENT_STORE__CHEQUE_BOOK=$S/book.cbor
 
 key_of() { sed -n 's/^KONDUIT_WALLET=//p' "$CONFIGS/.env.$1"; }
-hex() { printf %s "$1" | od -An -tx1 | tr -d ' \n'; }
 
 # $1 = role, $2 = tag (ascii), $3 = adaptor url, rest = command
-as() { KONDUIT_CLIENT_SIGNING_KEY=$(key_of "$1") KONDUIT_CLIENT_TAG=$(hex "$2") KONDUIT_CLIENT_SERVER_URL=$3 "${@:4}"; }
+as() { KONDUIT_CLIENT_SIGNING_KEY=$(key_of "$1") KONDUIT_CLIENT_TAG="@$2" KONDUIT_CLIENT_SERVER_URL=$3 "${@:4}"; }
 opened() { as "$1" "$2" "$3" "$B" -y l1 channels | jq -e 'any(.[]; .stage == "Opened")' >/dev/null; }
 
 ensure() {

@@ -68,9 +68,7 @@ KONDUIT_BLN_MACAROON=<hex macaroon>
 ```
 
 For Core Lightning REST, use `KONDUIT_BLN_BACKEND=cln`, `KONDUIT_BLN_URL`, and
-`KONDUIT_BLN_RUNE`. Optional settings are `KONDUIT_BLN_BLOCK_TIME` and the
-helper amounts `KONDUIT_BLN_INVOICE_AMOUNT_MSAT` (default 1000000) and
-`KONDUIT_BLN_INBOUND_AMOUNT_LOVELACE` (default 2000000). Override the file
+`KONDUIT_BLN_RUNE`, optionally `KONDUIT_BLN_BLOCK_TIME`. Override the file
 location by exporting `KONDUIT_BLN_ENV_FILE` before entering the dev shell.
 The gateway process maps these onto its server config's `[bln]` table, as env
 (`KONDUIT_SERVER_BLN__*`).
@@ -86,20 +84,11 @@ external node is currently healthy. The merchant konduit-server is CLN-only.
 A BLN payment needs somebody to pay: a second Lightning node, on the same
 Bitcoin network as the gateway's, that issues the invoice. Describe it in
 `.env.bln.payee` (override with `KONDUIT_BLN_PAYEE_ENV_FILE`), in the same
-shape as `.env.bln`. No konduit process reads it; only the helpers below do,
+shape as `.env.bln`. No konduit process reads it; only `smoke-dual-rail.sh` does,
 so its credentials need only create and look up invoices (an invoice-only
 rune or macaroon). Open a direct channel from the gateway's node to the payee
 node, with outbound liquidity on the gateway's side, so payments do not depend
 on public testnet routing.
-
-After funding/opening the consumer-to-gateway channel and submitting initial
-squashes as described below, run the separate consented helper. It creates a
-fresh invoice on the payee node and invokes `l2 bln` without `--yes`, showing
-the quoted fee, maximum debit, and timeout for approval:
-
-```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command flake/heavy/scripts/submit-bln-payment.sh
-```
 
 ## Dual-rail smoke test
 
@@ -159,25 +148,8 @@ nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-fl
 nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'cargo run -q -p konduit-client -- --config "$CLN_DEMO_CONFIG_DIR/konduit-client.toml" -y l2 cln --payee "http://127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT" --amount 1000'
 ```
 
-Inspect the channels and balances:
-
-```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command flake/heavy/scripts/show-balances.sh
-```
-
-Close and end both channels. Run the teardown helper first. In this run, it
-closed gateway-to-merchant, but timed out waiting for `closed`: the channel
-had moved directly to `responded` with no pending amount. It exits at that
-point, so continue with `l1 step` for that channel, then close and step
-consumer-to-gateway:
-
-```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command flake/heavy/scripts/teardown-cln-channels.sh
-```
-
-```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_CLIENT_SIGNING_KEY="$KONDUIT_GATEWAY_WALLET" KONDUIT_CLIENT_TAG="$KONDUIT_GATEWAY_MERCHANT_TAG" KONDUIT_CLIENT_SERVER_URL="$KONDUIT_MERCHANT_URL" cargo run -q -p konduit-client -- -y l1 step'
-```
+Close and end both channels: `l1 close`, then `l1 step` once the close period
+is up (`l1 channels` shows each channel's stage). For consumer-to-gateway:
 
 ```sh
 nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_CLIENT_SIGNING_KEY="$KONDUIT_CONSUMER_WALLET" KONDUIT_CLIENT_TAG="$KONDUIT_CONSUMER_GATEWAY_TAG" KONDUIT_CLIENT_SERVER_URL="$KONDUIT_GATEWAY_URL" cargo run -q -p konduit-client -- -y l1 close'
@@ -187,11 +159,8 @@ nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-fl
 nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_CLIENT_SIGNING_KEY="$KONDUIT_CONSUMER_WALLET" KONDUIT_CLIENT_TAG="$KONDUIT_CONSUMER_GATEWAY_TAG" KONDUIT_CLIENT_SERVER_URL="$KONDUIT_GATEWAY_URL" cargo run -q -p konduit-client -- -y l1 step'
 ```
 
-Confirm both channel lists are empty:
-
-```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command flake/heavy/scripts/show-balances.sh
-```
+and likewise gateway-to-merchant, with the gateway's wallet, tag and the
+merchant's URL.
 
 The demo environment remains running until stopped with:
 
@@ -199,12 +168,14 @@ The demo environment remains running until stopped with:
 nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command process-compose down
 ```
 
-The CLN demo helpers live in [`scripts/`](scripts/):
-[`fund-cln-wallets.sh`](scripts/fund-cln-wallets.sh),
-[`submit-null-squash.sh`](scripts/submit-null-squash.sh),
-[`show-balances.sh`](scripts/show-balances.sh),
-[`teardown-cln-channels.sh`](scripts/teardown-cln-channels.sh), and
-[`smoke-dual-rail.sh`](scripts/smoke-dual-rail.sh).
+The helpers in [`scripts/`](scripts/): run by process-compose,
+[`enact-plutusv3-cost-model.sh`](scripts/enact-plutusv3-cost-model.sh),
+[`fund-demo-wallets.sh`](scripts/fund-demo-wallets.sh) and
+[`smoke-dual-rail.sh`](scripts/smoke-dual-rail.sh) (which uses
+[`fund-cln-wallets.sh`](scripts/fund-cln-wallets.sh) and
+[`submit-null-squash.sh`](scripts/submit-null-squash.sh)); against a remote
+devnet, [`setup-remote-channels.sh`](scripts/setup-remote-channels.sh) and
+[`test-l2-remote.sh`](scripts/test-l2-remote.sh).
 
 For details on the preprod guest, see
 [`nixos/README.md`](nixos/README.md).

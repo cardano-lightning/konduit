@@ -9,7 +9,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${RUN_DIR:-./.run}/cargo-target-cli
 squash() { # role, tag, adaptor port
   echo "null squash $2"
   KONDUIT_CLIENT_SIGNING_KEY="$(sed -n 's/^KONDUIT_WALLET=//p' "$CLN_DEMO_CONFIG_DIR/.env.$1")" \
-    KONDUIT_CLIENT_TAG="$(printf %s "$2" | od -An -tx1 | tr -d ' \n')" \
+    KONDUIT_CLIENT_TAG="@$2" \
     KONDUIT_CLIENT_SERVER_URL="http://127.0.0.1:$3" \
     cargo run -q -p konduit-client -- -y l2 squash
 }
