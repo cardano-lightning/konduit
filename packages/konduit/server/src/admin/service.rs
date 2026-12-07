@@ -12,7 +12,7 @@ use konduit_core::{Keytag, Lock, Secret};
 use konduit_rail::{Registry, commit};
 use tokio::sync::Mutex;
 
-use super::{SyncApi, config::Config};
+use super::SyncApi;
 
 #[derive(Clone)]
 pub struct Service<Connector: CardanoConnector + Send + Sync + 'static> {
@@ -27,26 +27,13 @@ pub struct Service<Connector: CardanoConnector + Send + Sync + 'static> {
 
 impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
     pub async fn new(
-        config: Config,
+        config: claimer::Config,
         rails: Arc<Registry>,
         invoices: Arc<Invoices>,
         cardano: Arc<Connector>,
         db: Arc<db::Db>,
     ) -> anyhow::Result<Self> {
-        let Config {
-            wallet,
-            claim,
-            host_address,
-        } = config;
-        let claimer = Claimer::new(
-            claimer::Config {
-                wallet,
-                host_address,
-                state: claim,
-            },
-            cardano,
-        )
-        .await?;
+        let claimer = Claimer::new(config, cardano).await?;
         Ok(Self {
             rails,
             invoices,

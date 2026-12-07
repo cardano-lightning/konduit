@@ -34,11 +34,6 @@ pub struct Config {
     pub grace: Duration,
 }
 
-impl Config {
-    pub const DEFAULT_WINDOW: Duration = Duration(std::time::Duration::from_secs(30));
-    pub const DEFAULT_GRACE: Duration = Duration(std::time::Duration::from_secs(60));
-}
-
 /// A sent claim tx.
 #[derive(Debug, Clone)]
 struct Sent {
@@ -132,7 +127,7 @@ impl State {
             return Ok(tick);
         }
 
-        let max_size = self.queue.settings().build_config.max_tx_size;
+        let max_size = self.queue.settings().build_config.budget();
         let exclude = spent
             .iter()
             .filter(|input| view.contains_key(input))
@@ -198,6 +193,9 @@ mod tests {
 
     const NOW: u64 = 1_800_000_000;
 
+    const WINDOW: Duration = Duration(std::time::Duration::from_secs(30));
+    const GRACE: Duration = Duration(std::time::Duration::from_secs(60));
+
     fn now() -> Duration {
         Duration::from_secs(NOW)
     }
@@ -215,8 +213,8 @@ mod tests {
                     min_total: 0,
                     panic_respond: Duration::from_secs(600),
                 },
-                window: Config::DEFAULT_WINDOW,
-                grace: Config::DEFAULT_GRACE,
+                window: WINDOW,
+                grace: GRACE,
             },
         )
     }
@@ -296,8 +294,8 @@ mod tests {
             .id();
 
         let later = now()
-            .saturating_add(Config::DEFAULT_WINDOW)
-            .saturating_add(Config::DEFAULT_GRACE)
+            .saturating_add(WINDOW)
+            .saturating_add(GRACE)
             .saturating_add(Duration::from_secs(1));
         let tick = state.tick(&view(), &fuel, &claimables, later).unwrap();
         assert_eq!(tick.dropped, vec![first]);

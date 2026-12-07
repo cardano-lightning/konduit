@@ -59,8 +59,14 @@ in {
               ExecSearchPath = "${flakePkgs.konduit-server}/bin";
               DynamicUser = true;
               PrivateTmp = true;
+              # The rest of the config (signing key, host address, cardano, fx) as
+              # KONDUIT_SERVER_* in the env file.
               EnvironmentFile = "${konduit-server.env-file}";
-              ExecStart = "konduit-server --path \${STATE_DIRECTORY}/db --port \"${toString port}\" --host \"127.0.0.1\"";
+              Environment = [
+                "KONDUIT_SERVER_DB__PATH=/var/lib/konduit-server-${name}/db"
+                "KONDUIT_SERVER_LISTEN=127.0.0.1:${toString port}"
+              ];
+              ExecStart = "konduit-server serve";
               StateDirectory = "konduit-server-${name}";
               RuntimeDirectory = "konduit-server-${name}";
             };

@@ -1,5 +1,5 @@
-mod args;
-pub use args::CardanoArgs as Args;
+mod config;
+pub use config::Config;
 
 use cardano_connector::CardanoConnector;
 use cardano_sdk::{

@@ -74,16 +74,15 @@ Things worth reviewing:
   on the host, shared read-only into the guest. It has to define at least:
 
   ```
-  KONDUIT_SIGNING_KEY=<adaptor signing key, also the admin wallet>
-  KONDUIT_HOST_ADDRESS=<address hosting the konduit reference script>
+  KONDUIT_SERVER_SIGNING_KEY=<adaptor signing key, also the admin wallet>
+  KONDUIT_SERVER_HOST_ADDRESS=<address hosting the konduit reference script>
   ```
 
-  Anything else the server understands can go there too. Note that systemd
-  reads `EnvironmentFile` after `Environment=`, so it wins over the values the
-  module derives. Do not set `KONDUIT_NETWORK` there for the node backend: it
-  is parsed even though the backend ignores it.
+  Any other server config can go there too, as `KONDUIT_SERVER_*` (`__`
+  between nested keys, e.g. `KONDUIT_SERVER_FX__SOURCE=binance`). systemd
+  reads `EnvironmentFile` last, so it wins over the module's `settings`.
 
-  The guest uses the mock BLN backend and fixed FX rates, so the e2e flow needs
+  The guest has no BLN rail and uses fixed FX rates, so the e2e flow needs
   neither an LND nor a price feed. Both are options of `services.konduit-server`
   for a deployment that wants them.
 
@@ -117,7 +116,7 @@ Once the snapshot and server environment file are prepared:
 export KONDUIT_PREPROD_DB=/path/to/preprod/db
 export KONDUIT_PREPROD_DB_OWNER_UID=$(id -u)
 
-# env file with KONDUIT_SIGNING_KEY and KONDUIT_HOST_ADDRESS
+# env file with KONDUIT_SERVER_SIGNING_KEY and KONDUIT_SERVER_HOST_ADDRESS
 export KONDUIT_SERVER_ENV_FILE=/path/to/server.env
 
 # Nix reads the exported values at evaluation time, so allow the flake to read them.

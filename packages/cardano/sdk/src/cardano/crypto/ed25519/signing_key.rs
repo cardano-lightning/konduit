@@ -105,3 +105,15 @@ impl From<&SigningKey> for VerificationKey {
         VerificationKey::from(key.0.public_key())
     }
 }
+
+// ------------------------------------------------------------------------ Serde
+
+/// From hex, as [`FromStr`]. No `Serialize`: a key is written out on purpose, with
+/// [`SigningKey::leak`], not as a side effect of serializing what holds it.
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for SigningKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}

@@ -1,6 +1,5 @@
-use clap::Parser;
-use konduit_l2_dto::info;
-use konduit_server::{admin, args, cln, index, server};
+use clap::{Parser, Subcommand};
+use konduit_server::{Config, admin, cln, config, index, server};
 use std::sync::Arc;
 use tokio::{sync::RwLock, time::interval};
 use tracing::Instrument;
@@ -32,25 +31,52 @@ fn init_tracing() {
         .init();
 }
 
+#[derive(Parser, Debug)]
+#[command(
+    name = "konduit-server",
+    about = "Konduit adaptor: serves consumers, claims on chain",
+    version = konduit_build_info::version!(),
+)]
+struct Cli {
+    #[command(flatten)]
+    config: konduit_config::Args,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Run the server
+    Serve,
+}
+
 #[actix_web::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing();
-
-    dotenvy::dotenv().ok();
-    if std::fs::exists(".env.adaptor")? {
-        dotenvy::from_filename(".env.adaptor").map_err(|err| {
-            anyhow::anyhow!("{err}").context("failed to load adaptor-specific environment")
-        })?;
+    let cli = Cli::parse();
+    let sources = cli.config.sources(
+        std::path::Path::new(config::DEFAULT_FILE),
+        config::ENV_PREFIX,
+    );
+    let config: Config = anyhow::Context::with_context(sources.load(), || {
+        format!(
+            "config from {:?}, then env {}*",
+            sources.files, sources.env_prefix
+        )
+    })?;
+    match cli.command {
+        Command::Serve => serve(config).await,
     }
+}
 
-    let args = args::Args::parse();
+async fn serve(config: Config) -> anyhow::Result<()> {
+    tracing::info!(version = konduit_build_info::version!(), "starting");
+    let claimer_config = config.claimer();
+    let mut info = config.info();
 
     // FX
-    let fx_every = args.fx.every;
-    let fx_config = fx_client::cli::Config::from_args(args.fx)
-        .ok_or_else(|| anyhow::anyhow!("Failed to resolve FX configuration from provided flags"))?;
-
-    let fx_client = fx_config.build()?;
+    let fx_every = config.fx.every;
+    let fx_client = config.fx.source.build()?;
     let fx_init_state = fx_client.get().await?;
     let fx_state = Arc::new(RwLock::new(fx_init_state));
     let fx_state_clone = fx_state.clone();
@@ -76,18 +102,18 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // CARDANO
-    let cardano = Arc::new(args.cardano.build().await?);
+    let cardano = Arc::new(config.cardano.build().await?);
 
     // DB
-    let db = Arc::new(args.db.build()?);
+    let db = Arc::new(konduit_server::db::Db::open(&config.db.path)?);
 
     // Rails. BLN is included only when an explicit backend is configured.
-    let cln = Arc::new(cln::build(args.cln)?);
+    let cln = Arc::new(cln::build(config.cln)?);
     let mut rails = konduit_rail::Registry::new();
     rails
         .insert_shared(Arc::clone(&cln))
         .map_err(anyhow::Error::from)?;
-    if let Some(bln_client) = konduit_server::bln::build_client()? {
+    if let Some(bln_client) = config.bln.as_ref().map(|bln| bln.build()).transpose()? {
         let bln = Arc::new(bln_rail::Bln::new(
             Arc::new(konduit_server::bln::StateFx::new(fx_state.clone())),
             bln_client,
@@ -114,14 +140,13 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    let mut info = info::Response::from(args.common.clone());
     // Advertise only configured rails; consumers use this as the available set.
     info.tos.rails = rails.names().iter().map(|n| n.to_string()).collect();
     let info = Arc::new(info);
     let margins = konduit_server::Margins::from(&info.tos);
 
     // ADMIN :: Index
-    let index_every = args.admin.admin_every;
+    let index_every = config.admin.every;
     let index = Arc::new(index::Index::new(
         cardano.clone(),
         db.clone(),
@@ -146,11 +171,10 @@ async fn main() -> anyhow::Result<()> {
     });
 
     // ADMIN :: Tx
-    let admin_every = args.admin.admin_every;
-    let admin_config = admin::Config::from_args(args.common.clone(), args.admin);
+    let admin_every = config.admin.every;
     let admin = Arc::new(
         admin::Service::new(
-            admin_config,
+            claimer_config,
             Arc::clone(&rails),
             Arc::clone(&invoices),
             cardano.clone(),
@@ -186,7 +210,7 @@ async fn main() -> anyhow::Result<()> {
         margins,
         admin,
     );
-    let server = server::Service::new(args.server, server_data);
+    let server = server::Service::new(config.listen, server_data);
 
     server.run().await?;
 

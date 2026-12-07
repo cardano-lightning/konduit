@@ -13,8 +13,7 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn new(args: super::Args, data: super::Data) -> Self {
-        let bind_address = format!("{}:{:?}", args.host, args.port);
+    pub fn new(bind_address: String, data: super::Data) -> Self {
         Self { data, bind_address }
     }
 

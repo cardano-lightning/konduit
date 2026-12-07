@@ -1,6 +1,6 @@
 use chrono::Utc;
 use minicbor::{Decode, Encode};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 #[derive(Debug, Clone, Serialize, Encode, Decode)]
@@ -89,12 +89,13 @@ fn amount_overflow() -> crate::Error {
     crate::Error::InvalidAmount("converted amount is outside the u64 range".to_string())
 }
 
-#[derive(Clone, Serialize, Debug)]
+#[derive(Clone, Default, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum BaseCurrency {
     Aud,
     Chf,
+    #[default]
     Eur,
     Gbp,
     Jpy,

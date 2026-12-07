@@ -6,12 +6,15 @@ primary_region = 'ams'
 [build]
 dockerfile = 'Dockerfile'
 
+# konduit-server config, as env (KONDUIT_SERVER_, `__` between nested keys). Secrets
+# (KONDUIT_SERVER_SIGNING_KEY, KONDUIT_SERVER_CARDANO__PROJECT_ID, ...) are fly secrets.
 [env]
-FX_BINANCE = 'true'
-FX_EVERY = '60s'
-KONDUIT_DB_PATH = '/var/konduit-server/db'
-KONDUIT_SERVER_HOST = '0.0.0.0'
-KONDUIT_HOST_ADDRESS = 'addr_test1vrpynvza5vswczszkjhe5cvqz2awmzukf84xa5wway8durqpmfm2m'
+KONDUIT_SERVER_FX__SOURCE = 'binance'
+KONDUIT_SERVER_FX__EVERY = '60s'
+KONDUIT_SERVER_DB__PATH = '/var/konduit-server/db'
+KONDUIT_SERVER_LISTEN = '0.0.0.0:5663'
+KONDUIT_SERVER_HOST_ADDRESS = 'addr_test1vrpynvza5vswczszkjhe5cvqz2awmzukf84xa5wway8durqpmfm2m'
+KONDUIT_SERVER_CARDANO__BACKEND = 'blockfrost'
 # Secrets can be declared and pushed using 'fly secrets set' and `fly secrets deploy'.
 # For example:
 #

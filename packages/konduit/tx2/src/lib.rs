@@ -1,8 +1,6 @@
 //! Konduit tx building. Sans-io: no clock, no chain, no network. Callers pass in the time (as
 //! an [`Interval`]), the chain view and the wallet's utxos, and send what comes back.
 
-const FEE_BUFFER: u64 = 4_000_000;
-
 pub mod fuel;
 
 //TODO:: Upstream this!

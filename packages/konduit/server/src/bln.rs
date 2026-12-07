@@ -1,60 +1,80 @@
+use konduit_config::duration;
 use konduit_rail::fx::{self, Fx};
-use std::sync::Arc;
+use serde::Deserialize;
+use std::{sync::Arc, time::Duration};
 use tokio::sync::RwLock;
 
-/// Build the explicitly selected BLN backend. No selection means the rail is
-/// intentionally absent from this adaptor and therefore from `/info`.
-pub fn build_client() -> anyhow::Result<Option<Arc<dyn bln_client::Api>>> {
-    use std::str::FromStr;
+/// The BLN node: `backend = "lnd"` or `"cln"`, beside its own fields. Secrets by file:
+/// `macaroon_file` (hex), `tls_certificate_file` (PEM), `rune_file`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "backend", rename_all = "kebab-case")]
+pub enum Config {
+    Lnd {
+        url: String,
+        /// Hex.
+        macaroon: String,
+        /// PEM. Absent: the system's roots.
+        #[serde(default)]
+        tls_certificate: Option<String>,
+        #[serde(default = "default_block_time", with = "duration")]
+        block_time: Duration,
+        #[serde(default = "default_min_cltv")]
+        min_cltv: u64,
+        #[serde(default = "default_max_cache_size")]
+        max_cache_size: usize,
+    },
+    Cln {
+        url: String,
+        rune: String,
+        #[serde(default = "default_block_time", with = "duration")]
+        block_time: Duration,
+    },
+}
 
-    let Some(backend) = std::env::var(crate::env::BLN_BACKEND).ok() else {
-        return Ok(None);
-    };
-    let base_url = std::env::var(crate::env::BLN_URL).map_err(|_| {
-        anyhow::anyhow!("{} is required when BLN is configured", crate::env::BLN_URL)
-    })?;
-    let block_time = match std::env::var(crate::env::BLN_BLOCK_TIME) {
-        Ok(value) => humantime::parse_duration(&value)?,
-        Err(_) => std::time::Duration::from_secs(600),
-    };
+fn default_block_time() -> Duration {
+    Duration::from_secs(600)
+}
 
-    let client: Arc<dyn bln_client::Api> = match backend.to_ascii_lowercase().as_str() {
-        "lnd" => {
-            let macaroon = std::env::var(crate::env::BLN_MACAROON).map_err(|_| {
-                anyhow::anyhow!(
-                    "{} is required for the LND backend",
-                    crate::env::BLN_MACAROON
-                )
-            })?;
-            let macaroon =
-                bln_client::lnd::Macaroon::from_str(&macaroon).map_err(anyhow::Error::msg)?;
-            let tls_certificate = std::env::var(crate::env::BLN_TLS)
-                .ok()
-                .map(std::fs::read)
-                .transpose()?;
-            Arc::new(bln_client::lnd::Client::try_from(
-                bln_client::lnd::Config::new(
-                    base_url,
-                    macaroon,
-                    block_time,
-                    84,
-                    tls_certificate,
-                    1000,
-                ),
-            )?)
-        }
-        "cln" => {
-            let rune = std::env::var(crate::env::BLN_RUNE).map_err(|_| {
-                anyhow::anyhow!("{} is required for the CLN backend", crate::env::BLN_RUNE)
-            })?;
-            Arc::new(bln_client::cln::Client::new(base_url, rune, block_time)?)
-        }
-        other => anyhow::bail!(
-            "unsupported {} value {other:?}; expected `lnd` or `cln`",
-            crate::env::BLN_BACKEND
-        ),
-    };
-    Ok(Some(client))
+fn default_min_cltv() -> u64 {
+    84
+}
+
+fn default_max_cache_size() -> usize {
+    1000
+}
+
+impl Config {
+    pub fn build(&self) -> anyhow::Result<Arc<dyn bln_client::Api>> {
+        Ok(match self.clone() {
+            Self::Lnd {
+                url,
+                macaroon,
+                tls_certificate,
+                block_time,
+                min_cltv,
+                max_cache_size,
+            } => {
+                let macaroon = macaroon
+                    .parse::<bln_client::lnd::Macaroon>()
+                    .map_err(|e| anyhow::anyhow!("bln.macaroon: {e}"))?;
+                Arc::new(bln_client::lnd::Client::try_from(
+                    bln_client::lnd::Config::new(
+                        url,
+                        macaroon,
+                        block_time,
+                        min_cltv,
+                        tls_certificate.map(String::into_bytes),
+                        max_cache_size,
+                    ),
+                )?)
+            }
+            Self::Cln {
+                url,
+                rune,
+                block_time,
+            } => Arc::new(bln_client::cln::Client::new(url, rune, block_time)?),
+        })
+    }
 }
 
 /// FX service backed by the server's periodically refreshed ADA/BTC state.

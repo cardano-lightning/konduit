@@ -1,6 +1,3 @@
-mod args;
-pub use args::ServerArgs as Args;
-
 mod service;
 pub use service::Service;
 

@@ -106,17 +106,23 @@
 
           CC_wasm32_unknown_unknown = lib.getExe' clang-unwrapped "clang";
         };
+        # `--version` (konduit-build-info): no .git in the build sandbox.
+        GIT_HASH = self.shortRev or self.dirtyShortRev or "unknown";
       in {
         rust-project = {
           crates = {
             konduit-indexer = {
               # The binary is behind the cli feature, so a plain build of the
               # crate would not produce it.
-              crane.args.cargoBuildExtraArgs = "--features cli";
+              crane.args = {
+                cargoBuildExtraArgs = "--features cli";
+                inherit GIT_HASH;
+              };
             };
             konduit-server = {
               crane = {
                 args = {
+                  inherit GIT_HASH;
                   nativeBuildInputs = [pkgs.pkg-config pkgs.openssl.dev];
                   buildInputs = [pkgs.openssl.dev];
                 };

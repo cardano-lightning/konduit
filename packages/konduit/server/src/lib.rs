@@ -6,8 +6,6 @@ pub use channel::Channel;
 
 pub mod admin;
 
-pub mod common;
-
 pub mod bln;
 pub mod cardano;
 pub mod cln;
@@ -18,11 +16,11 @@ pub use invoices::Invoices;
 pub mod margins;
 pub use margins::Margins;
 
-pub mod args;
+pub mod config;
+pub use config::Config;
 
 pub mod db;
 
-pub mod env;
 pub mod server;
 
 pub mod cron;

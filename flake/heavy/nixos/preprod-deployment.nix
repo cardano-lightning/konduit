@@ -246,27 +246,30 @@ in
           services.konduit-server = {
             enable = true;
             package = serverPackage;
-            # Bound on every interface so the forwarded port on the host reaches
-            # it; the firewall is opened for it below.
-            host = "0.0.0.0";
             openFirewall = true;
             port = 5663;
             inherit socketGroup;
-            # Holds KONDUIT_SIGNING_KEY and KONDUIT_HOST_ADDRESS.
+            # Holds KONDUIT_SERVER_SIGNING_KEY and KONDUIT_SERVER_HOST_ADDRESS.
             environmentFile = "${secretsPath}/${lib.baseNameOf hostEnvFile}";
-            cardano = {
-              backend = "node";
-              nodeSocketPath = socketPath;
-              nodeNetworkMagic = networkMagic;
-            };
-            # No CLN outbound peer config in this guest; it runs as a local
-            # terminal peer unless a config path is supplied in the env file.
-            fx = {
-              every = "10m";
-              # Fixed rates keep the guest deterministic and offline. Point the
-              # server at a live source through the env file instead.
-              ada = 0.6;
-              bitcoin = 60000.0;
+            settings = {
+              # Bound on every interface so the forwarded port on the host
+              # reaches it; the firewall is opened for it above.
+              listen = "0.0.0.0:5663";
+              cardano = {
+                backend = "node";
+                socket = socketPath;
+                network_magic = networkMagic;
+              };
+              # No CLN outbound peer config in this guest: no `cln` table, so a
+              # rail that reaches no one.
+              fx = {
+                every = "10m";
+                # Fixed rates keep the guest deterministic and offline. Point
+                # the server at a live source through the env file instead.
+                source = "fixed";
+                ada = 0.6;
+                bitcoin = 60000.0;
+              };
             };
           };
         }

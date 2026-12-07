@@ -1,8 +1,8 @@
 //! Generates the mutually-consistent config files for the local demo:
 //! merchant <- gateway <- consumer. The two server roles are
-//! `konduit-server` processes, which read their rail config from
-//! `KONDUIT_CLN_CONFIG_PATH` and their on-chain identity from
-//! `.env.<role>`. The nix dev-env runs this as
+//! `konduit-server` processes: `<role>.toml` is a layer of their config
+//! (`[cln]`), its signer key in `secrets/<role>.key`, which is also their
+//! `signing_key_file`. The nix dev-env runs this as
 //! `generate-cln-demo-configs`:
 //!
 //!   cargo run -p cln-rail --example consumer_gateway_merchant
@@ -128,16 +128,21 @@ fn config_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("pay_example"))
 }
 
+/// Each server role's rail config as a `konduit-server` config layer: under `[cln]`, its
+/// signer key a file reference to `secrets/<role>.key` (written by [`write_wallet_envs`]).
 fn write_example_configs(merchant: &Config, gateway: &Config) -> anyhow::Result<()> {
+    #[derive(serde::Serialize)]
+    struct Layer<'a> {
+        cln: &'a Config,
+    }
     let dir = config_dir();
     std::fs::create_dir_all(&dir)?;
 
-    for (name, toml_str) in [
-        ("merchant", toml::to_string_pretty(merchant)?),
-        ("gateway", toml::to_string_pretty(gateway)?),
-    ] {
+    for (name, cln) in [("merchant", merchant), ("gateway", gateway)] {
+        let key = format!("secrets/{name}.key");
+        let text = konduit_config::template(&Layer { cln }, &[("cln.signer.key", &key)])?;
         let path = dir.join(format!("{name}.toml"));
-        std::fs::write(&path, toml_str)?;
+        std::fs::write(&path, text)?;
         println!("wrote {}", path.display());
     }
 
@@ -153,9 +158,11 @@ fn write_example_configs(merchant: &Config, gateway: &Config) -> anyhow::Result<
 /// the key that party's CLN context uses to recognize and sign commits for
 /// that channel's keytag.
 ///
+/// Also `secrets/<name>.key`, the same key as a key file, which konduit configs refer to.
+///
 /// Never overwrites a file that's already there: these are meant to be
-/// stable across reruns (and editable by hand), unlike the TOML configs
-/// above which are regenerated every time.
+/// stable across reruns, unlike the TOML configs above which are
+/// regenerated every time.
 fn write_wallet_envs() -> anyhow::Result<()> {
     let dir = config_dir();
     std::fs::create_dir_all(&dir)?;
@@ -180,6 +187,16 @@ fn write_wallet_envs() -> anyhow::Result<()> {
                 println!("kept existing {}", path.display());
             }
             Err(err) => return Err(err.into()),
+        }
+        // The same key as a key file, for `<name>_file` refs in konduit configs.
+        let path = dir.join(format!("secrets/{name}.key"));
+        match path.exists() {
+            false => {
+                konduit_config::key::write(&path, &key)?;
+                println!("wrote {}", path.display());
+            }
+            true if konduit_config::key::read(&path)? == key => {}
+            true => anyhow::bail!("{}: not the demo key for {name}", path.display()),
         }
     }
 

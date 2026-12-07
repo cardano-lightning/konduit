@@ -1,22 +1,52 @@
 # Konduit Server.
 
+## Config
+
+`konduit-server [--config FILE]... serve`. The config (`src/config.rs`) is read
+with `konduit-config`: the `--config` TOML files in order (default
+`konduit-server.toml`, if present), then env under `KONDUIT_SERVER_`, with `__`
+between nested keys (`KONDUIT_SERVER_ADMIN__EVERY=2s`). Each layer wins over the
+ones before. Any key `<name>_file` names a file whose contents become `<name>`,
+relative to its TOML; this is how secrets stay out of configs:
+
+```toml
+signing_key_file = "secrets/adaptor.key"
+host_address = "addr_test1..."
+listen = "0.0.0.0:5663"
+
+[cardano]          # or utxorpc, node, kupo-node
+backend = "blockfrost"
+project_id_file = "secrets/blockfrost"
+
+[fx]               # or binance, coin-gecko, kraken
+source = "fixed"
+bitcoin = 60000
+ada = 0.5
+
+[bln]              # optional; or cln (url, rune_file)
+backend = "lnd"
+url = "https://127.0.0.1:8080"
+macaroon_file = "secrets/lnd.macaroon.hex"
+tls_certificate_file = "secrets/lnd.tls.pem"
+```
+
+Everything else has a default: `terms` (close period, tag length, fee, time
+margin), `admin` (sync period, claim thresholds, panic respond, claim window
+and grace), `tx` (max tx size, fee buffer, retries), `db.path`. The CLN rail
+is the optional `[cln]` table (see `cln_rail::Config`).
+
+## Rails
+
 The server uses the Cardano Lightning Network (CLN) for routed payments. It
 creates recipient invoices at `POST /ch/x/cln/invoice`; consumers send the returned
 invoice object to `/ch/quote` and `/ch/pay`. It also serves the CLN peer protocol
-on `/ch/x/cln/{quote,commit,sync}`. The optional `KONDUIT_CLN_CONFIG_PATH`
-points to a Konduit CLN TOML config containing `[inbound]` peers and the
-`[outbound]` core-node config (`params`, `signer`, `channels`, and `invoices`).
-Without a config file, the server runs as a local terminal peer with no
-inbound or outbound routes.
+on `/ch/x/cln/{quote,commit,sync}`. Its config is the `[cln]` table: signer,
+outbound channels, known commits. Without one, the server runs as a local
+terminal peer with no inbound or outbound routes.
 
-The BLN rail is advertised in `/info` only when `KONDUIT_BLN_BACKEND` selects
-`lnd` or `cln` and the selected backend's credentials are configured. Both
-backends use `KONDUIT_BLN_URL`; LND uses `KONDUIT_BLN_MACAROON` and optionally
-`KONDUIT_BLN_TLS` (a PEM certificate path), while CLN uses
-`KONDUIT_BLN_RUNE`. `KONDUIT_BLN_BLOCK_TIME` optionally overrides the default
-`10m` block-time estimate. An unset backend omits BLN from the registry and
-`/info`; selecting a backend with missing or invalid configuration fails
-startup.
+The BLN rail is advertised in `/info` only when the `[bln]` table is set.
+`bln.block_time` overrides the default `10m` block-time estimate. No table
+omits BLN from the registry and `/info`; an invalid one fails startup.
 
 BLN interprets the quote amount as inbound lovelace. Its FX conversion sets a
 millisatoshi ceiling, and the invoice principal must be less than or equal to

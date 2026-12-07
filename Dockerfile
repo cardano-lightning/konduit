@@ -11,4 +11,4 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=build /dist/target/release/konduit-server /app/konduit-server
 EXPOSE 4444
-CMD ["/app/konduit-server"]
+CMD ["/app/konduit-server", "serve"]

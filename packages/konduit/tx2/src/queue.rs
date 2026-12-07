@@ -27,14 +27,11 @@ use cardano_sdk::{
 use konduit_core::{Duration, Keytag, Redeemer, Step};
 
 use crate::{
-    Channel, FEE_BUFFER, Interval, NetworkParameters, fuel, konduit_address,
+    Channel, Interval, NetworkParameters, fuel, konduit_address,
     step::{self, Want, Will, WillCont, WillEol},
 };
 
 pub type Utxos = BTreeMap<Input, Output>;
-
-/// Protocol `maxTxSize` (mainnet, preprod, preview).
-pub const MAX_TX_SIZE: usize = 16_384;
 
 /// A vkey witness once signed: `[bytes .size 32, bytes .size 64]`.
 const VKEY_WITNESS_BYTES: usize = 101;
@@ -80,21 +77,35 @@ pub enum BuildError {
     Oversized { actual: usize, limit: usize },
 }
 
-#[derive(Debug, Clone)]
+/// How txs are built: tuning, with defaults. Every binary that builds txs can set it from
+/// config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct BuildConfig {
-    /// Budget for the signed tx, wallet witness reserved.
+    /// Protocol `maxTxSize`, in bytes. The budget for picking is less: see [`Self::budget`].
     pub max_tx_size: usize,
-    /// Fuel selected beyond what the outputs need, for the fee and change.
+    /// Fuel selected beyond what the outputs need, for the fee and change. Also the minimum
+    /// collateral asked of the wallet.
     pub fee_buffer: u64,
     /// Re-picks under a smaller budget after an oversize build. 0: an oversize is an error.
     pub retries: u8,
 }
 
+impl BuildConfig {
+    /// What the estimate may fill: `max_tx_size`, less the wallet's witness and a margin.
+    pub fn budget(&self) -> usize {
+        self.max_tx_size
+            .saturating_sub(VKEY_WITNESS_BYTES + EXTRA_MARGIN)
+    }
+}
+
 impl Default for BuildConfig {
     fn default() -> Self {
         Self {
-            max_tx_size: MAX_TX_SIZE - VKEY_WITNESS_BYTES - EXTRA_MARGIN,
-            fee_buffer: FEE_BUFFER,
+            // mainnet, preprod and preview.
+            max_tx_size: 16_384,
+            fee_buffer: 4_000_000,
             retries: 4,
         }
     }
@@ -359,7 +370,7 @@ impl Queue {
 
     /// Picks under `interval` within the configured size budget.
     pub fn pick(&mut self, interval: Interval) -> Result<(), BuildError> {
-        let max_size = self.settings.build_config.max_tx_size;
+        let max_size = self.settings.build_config.budget();
         self.pick_within(interval, max_size, BTreeSet::new())
     }
 
@@ -503,7 +514,7 @@ impl Queue {
         fuel: &Utxos,
         collateral: &Utxos,
     ) -> Result<Transaction<ReadyForSigning>, BuildError> {
-        let limit = self.settings.build_config.max_tx_size;
+        let limit = self.settings.build_config.budget();
         self.build_within(fuel, collateral, limit)
     }
 
@@ -966,7 +977,11 @@ mod tests {
         let mut queue = queue_with(&[opened(1, 5_000_000)]);
         queue.propose_input(input(0, 0), Want::Close).unwrap();
         assert!(matches!(
-            queue.pick_within(interval(), MAX_TX_SIZE, BTreeSet::from([input(0, 0)])),
+            queue.pick_within(
+                interval(),
+                BuildConfig::default().max_tx_size,
+                BTreeSet::from([input(0, 0)])
+            ),
             Err(BuildError::Empty)
         ));
     }

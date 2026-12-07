@@ -7,6 +7,9 @@ pub use error::*;
 mod api;
 pub use api::*;
 
+mod config;
+pub use config::Config;
+
 // Clients
 pub mod binance;
 pub mod coin_gecko;

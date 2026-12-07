@@ -13,7 +13,10 @@ use cardano_sdk::{
     Address, Credential, Hash, Input, Output, SigningKey, VerificationKey, address::kind,
 };
 use konduit_core::{Duration, Keytag};
-use konduit_tx2::{KONDUIT_VALIDATOR, NetworkParameters, queue::Settings};
+use konduit_tx2::{
+    KONDUIT_VALIDATOR, NetworkParameters,
+    queue::{BuildConfig, Settings},
+};
 
 use crate::{
     decide::Claimable,
@@ -25,6 +28,7 @@ pub struct Config {
     /// Where the konduit validator's reference script lives.
     pub host_address: Address<kind::Shelley>,
     pub state: state::Config,
+    pub build: BuildConfig,
 }
 
 /// What a tick did, sent tx included.
@@ -51,6 +55,7 @@ impl<C: CardanoConnector> Claimer<C> {
             wallet,
             host_address,
             state,
+            build,
         } = config;
         let network_parameters = NetworkParameters {
             network_id: cardano.network().into(),
@@ -59,6 +64,7 @@ impl<C: CardanoConnector> Claimer<C> {
         let reference_utxo = find_reference_script(cardano.as_ref(), &host_address).await?;
         let vkey = VerificationKey::from(&wallet);
         let mut settings = Settings::new(network_parameters.clone());
+        settings.build_config = build;
         settings.reference_utxo = Some(reference_utxo);
         settings.change_address = Some(vkey.to_address(network_parameters.network_id).into());
         Ok(Self {
@@ -206,9 +212,10 @@ mod tests {
                     min_total: 1,
                     panic_respond: Duration::from_secs(600),
                 },
-                window: state::Config::DEFAULT_WINDOW,
-                grace: state::Config::DEFAULT_GRACE,
+                window: Duration::from_secs(30),
+                grace: Duration::from_secs(60),
             },
+            build: BuildConfig::default(),
         }
     }
 

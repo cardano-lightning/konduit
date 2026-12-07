@@ -1,139 +1,65 @@
 # The konduit backend (packages/konduit/server).
 #
-# The server reads everything from its environment: the cardano-sdk arguments
-# expose it through clap, and the CLN and FX configuration through environment.
-# Options here only wire the values in; anything the server
-# understands can still be overridden through `environment` (checked in last,
-# so it wins) or through the `environmentFile` the secrets are kept in.
+# The server reads its config with konduit-config: TOML layers, then env
+# under KONDUIT_SERVER_ (`__` between nested keys). This module writes
+# `settings` as the first layer, then adds `configFiles`, then the env:
+# `environment`, and `environmentFile` last of all (systemd reads it after
+# Environment=).
 #
-# Not wired here on purpose:
-#
-#   KONDUIT_SIGNING_KEY  adaptor signing key, also the administrating wallet
-#   KONDUIT_HOST_ADDRESS address hosting the konduit reference script
-#
-# Both are deployment secrets, so they stay in the env file.
+# Not in `settings` on purpose: the signing key (also the administrating
+# wallet) and the host address. Keep them out of the store, either in
+# `environmentFile` (KONDUIT_SERVER_SIGNING_KEY, KONDUIT_SERVER_HOST_ADDRESS)
+# or in a `configFiles` layer that refers to a key file
+# (`signing_key_file = "/run/secrets/adaptor.key"`).
 {
   config,
   lib,
+  pkgs,
   ...
 }: let
   cfg = config.services.konduit-server;
-  inherit (lib) escapeShellArgs mkEnableOption mkIf mkOption optionalAttrs types;
+  inherit (lib) escapeShellArgs mkEnableOption mkIf mkOption types;
 
-  # systemd creates and owns /var/lib/konduit-server, which is where the sled
-  # database lives.
-  dbPath = "/var/lib/konduit-server/konduit-server.db";
-
-  cardanoEnv =
-    {
-      KONDUIT_CARDANO_BACKEND = cfg.cardano.backend;
-    }
-    // optionalAttrs (cfg.cardano.nodeSocketPath != null) {
-      KONDUIT_NODE_SOCKET = cfg.cardano.nodeSocketPath;
-    }
-    // optionalAttrs (cfg.cardano.nodeNetworkMagic != null) {
-      KONDUIT_NODE_NETWORK_MAGIC = toString cfg.cardano.nodeNetworkMagic;
-    }
-    // optionalAttrs (cfg.cardano.blockfrostProjectId != null) {
-      KONDUIT_BLOCKFROST_PROJECT_ID = cfg.cardano.blockfrostProjectId;
-    }
-    // optionalAttrs (cfg.cardano.utxorpcUri != null) {
-      KONDUIT_UTXORPC_URI = cfg.cardano.utxorpcUri;
-    }
-    // optionalAttrs (cfg.cardano.network != null) {
-      KONDUIT_NETWORK = cfg.cardano.network;
-    };
-
-  clnEnv = optionalAttrs (cfg.cln.configPath != null) {
-    KONDUIT_CLN_CONFIG_PATH = toString cfg.cln.configPath;
-  };
-
-  # The FX client refuses to start without a source, and refuses to tick on a
-  # zero interval, so `every` is always set.
-  fxEnv =
-    {
-      FX_EVERY = cfg.fx.every;
-    }
-    // optionalAttrs (cfg.fx.baseCurrency != null) {
-      FX_BASE_CURRENCY = cfg.fx.baseCurrency;
-    }
-    // optionalAttrs (cfg.fx.ada != null) {
-      FX_ADA = toString cfg.fx.ada;
-    }
-    // optionalAttrs (cfg.fx.bitcoin != null) {
-      FX_BITCOIN = toString cfg.fx.bitcoin;
-    }
-    // optionalAttrs (cfg.fx.coinGeckoToken != null) {
-      FX_COIN_GECKO_TOKEN = cfg.fx.coinGeckoToken;
-    }
-    // optionalAttrs cfg.fx.coinGeckoPublic {
-      FX_COIN_GECKO = "true";
-    }
-    // optionalAttrs cfg.fx.binance {
-      FX_BINANCE = "true";
-    }
-    // optionalAttrs cfg.fx.kraken {
-      FX_KRAKEN = "true";
-    };
-
-  fxConfigured =
-    (cfg.fx.ada != null && cfg.fx.bitcoin != null)
-    || cfg.fx.coinGeckoPublic
-    || (cfg.fx.coinGeckoToken != null)
-    || cfg.fx.binance
-    || cfg.fx.kraken;
+  toml = pkgs.formats.toml {};
+  settingsFile = toml.generate "konduit-server.toml" cfg.settings;
 in {
   options.services.konduit-server = {
-    cln = {
-      configPath = mkOption {
-        type = types.nullOr types.path;
-        default = null;
-        description = "CLN standalone TOML config with signer, inbound peers, fee settings, and outbound channels.";
-      };
-    };
-
-    cardano = {
-      backend = mkOption {
-        type = types.enum ["node" "blockfrost" "utxorpc"];
-        default = "node";
-        description = "Cardano data source. A backend only reads its own options.";
-      };
-      blockfrostProjectId = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = "Blockfrost project id. The network is inferred from its prefix.";
-      };
-      network = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = "Public network name (mainnet, preprod, preview). Only read by the utxorpc backend.";
-      };
-      nodeNetworkMagic = mkOption {
-        type = types.nullOr types.ints.unsigned;
-        default = null;
-        description = "Network magic of the node the server talks to.";
-      };
-      nodeSocketPath = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = "Path to the cardano-node socket.";
-      };
-      utxorpcUri = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = "Endpoint of a UTxO RPC (Dolos) node.";
-      };
-    };
-
     enable = mkEnableOption "the konduit backend server";
+
+    settings = mkOption {
+      inherit (toml) type;
+      default = {};
+      example = {
+        listen = "0.0.0.0:5663";
+        cardano = {
+          backend = "node";
+          socket = "/run/cardano-node/node.socket";
+          network_magic = 1;
+        };
+        fx = {
+          source = "binance";
+          every = "10m";
+        };
+      };
+      description = ''
+        The server's config (packages/konduit/server/src/config.rs), as the
+        first TOML layer. `listen` and `db.path` default to this module's.
+      '';
+    };
+
+    configFiles = mkOption {
+      type = types.listOf types.path;
+      default = [];
+      description = ''
+        More TOML layers, after `settings`, each over the ones before. For
+        what should not be in the store, e.g. a layer with `_file` refs.
+      '';
+    };
 
     environment = mkOption {
       type = types.attrsOf types.str;
       default = {};
-      description = ''
-        Extra environment variables. Values defined here are applied last, so
-        they win over the ones this module derives from the options.
-      '';
+      description = "Extra environment, e.g. KONDUIT_SERVER_* overrides.";
     };
 
     environmentFile = mkOption {
@@ -142,79 +68,21 @@ in {
       example = "/mnt/konduit/server.env";
       description = ''
         File with environment variables, read just before the server starts.
-        systemd applies it after Environment=, so it wins over everything this
-        module sets. This is where the signing key and the host address live.
+        Wins over everything else. This is where the signing key and host
+        address can live.
       '';
-    };
-
-    extraArgs = mkOption {
-      type = types.listOf types.str;
-      default = [];
-      description = "Passed through to konduit-server.";
-    };
-
-    fx = {
-      ada = mkOption {
-        type = types.nullOr types.float;
-        default = null;
-        description = "Fixed price of one ADA in the base currency.";
-      };
-      baseCurrency = mkOption {
-        type = types.nullOr types.str;
-        default = "eur";
-        description = "Currency the FX client quotes in.";
-      };
-      binance = mkOption {
-        type = types.bool;
-        default = false;
-        description = "Quote through Binance.";
-      };
-      bitcoin = mkOption {
-        type = types.nullOr types.float;
-        default = null;
-        description = "Fixed price of one BTC in the base currency.";
-      };
-      coinGeckoPublic = mkOption {
-        type = types.bool;
-        default = false;
-        description = "Quote through the public CoinGecko API.";
-      };
-      coinGeckoToken = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = "CoinGecko API token. Keep it in the env file.";
-      };
-      every = mkOption {
-        type = types.str;
-        default = "10m";
-        description = ''
-          How often the FX state is refreshed, as a humantime duration. The
-          server ticks on this interval, so it must not be zero.
-        '';
-      };
-      kraken = mkOption {
-        type = types.bool;
-        default = false;
-        description = "Quote through Kraken.";
-      };
-    };
-
-    host = mkOption {
-      type = types.str;
-      default = "127.0.0.1";
-      description = "Address the HTTP server binds to.";
     };
 
     logLevel = mkOption {
       type = types.str;
       default = "info";
-      description = "env_logger filter, passed as RUST_LOG.";
+      description = "tracing filter, passed as RUST_LOG.";
     };
 
     openFirewall = mkOption {
       type = types.bool;
       default = false;
-      description = "Open the port in the firewall.";
+      description = "Open `port` in the firewall.";
     };
 
     package = mkOption {
@@ -225,7 +93,7 @@ in {
     port = mkOption {
       type = types.port;
       default = 5663;
-      description = "Port the HTTP server listens on.";
+      description = "Port the server listens on: `listen`'s default, and the firewall's.";
     };
 
     socketGroup = mkOption {
@@ -242,27 +110,11 @@ in {
   };
 
   config = mkIf cfg.enable {
-    assertions = [
-      {
-        assertion = cfg.cardano.backend != "node" || (cfg.cardano.nodeSocketPath != null && cfg.cardano.nodeNetworkMagic != null);
-        message = "services.konduit-server.cardano.{nodeSocketPath,nodeNetworkMagic} are required by the node backend.";
-      }
-      {
-        assertion = cfg.cardano.backend != "blockfrost" || cfg.cardano.blockfrostProjectId != null;
-        message = "services.konduit-server.cardano.blockfrostProjectId is required by the blockfrost backend.";
-      }
-      {
-        assertion = cfg.cardano.backend != "utxorpc" || (cfg.cardano.utxorpcUri != null && cfg.cardano.network != null);
-        message = "services.konduit-server.cardano.{utxorpcUri,network} are required by the utxorpc backend.";
-      }
-      {
-        assertion = fxConfigured;
-        message = ''
-          services.konduit-server.fx needs a source: either ada and bitcoin for
-          fixed rates, or coinGeckoPublic, coinGeckoToken, binance or kraken.
-        '';
-      }
-    ];
+    services.konduit-server.settings = {
+      listen = lib.mkDefault "127.0.0.1:${toString cfg.port}";
+      # systemd creates and owns /var/lib/konduit-server.
+      db.path = lib.mkDefault "/var/lib/konduit-server/konduit-server.db";
+    };
 
     users.users.${cfg.user} = {
       isSystemUser = true;
@@ -287,19 +139,13 @@ in {
         Restart = "always";
         RestartSteps = 10;
         RestartMaxDelaySec = "1h";
-        Environment =
-          {
-            RUST_LOG = cfg.logLevel;
-            KONDUIT_DB_PATH = dbPath;
-            KONDUIT_SERVER_HOST = cfg.host;
-            KONDUIT_SERVER_PORT = toString cfg.port;
-          }
-          // cardanoEnv
-          // clnEnv
-          // fxEnv
-          // cfg.environment;
+        Environment = {RUST_LOG = cfg.logLevel;} // cfg.environment;
         EnvironmentFile = mkIf (cfg.environmentFile != null) cfg.environmentFile;
-        ExecStart = escapeShellArgs (["${cfg.package}/bin/konduit-server"] ++ cfg.extraArgs);
+        ExecStart = escapeShellArgs (
+          ["${cfg.package}/bin/konduit-server" "--config" settingsFile]
+          ++ lib.concatMap (file: ["--config" file]) cfg.configFiles
+          ++ ["serve"]
+        );
       };
     };
   };

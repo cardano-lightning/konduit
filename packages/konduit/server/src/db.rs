@@ -4,9 +4,6 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
 use crate::channel::{self, Aux, Backing, Channel};
 
-mod args;
-pub use args::DbArgs as Args;
-
 const TABLE: TableDefinition<&[u8], Value> = TableDefinition::new("channels");
 
 // ---------------------------------------------------------------------------
@@ -125,7 +122,7 @@ impl From<redb::CommitError> for Error {
 pub struct Db(Database);
 
 impl Db {
-    pub fn open(path: &str) -> Result<Self, Error> {
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, Error> {
         let db = Database::create(path)?;
         let tx = db.begin_write()?;
         {

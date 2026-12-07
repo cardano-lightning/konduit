@@ -80,12 +80,6 @@
       : "''${KONDUIT_SERVER_HOST:?}"
       : "''${KONDUIT_SERVER_PORT:?}"
       : "''${KONDUIT_FX_EVERY:?}"
-
-      # Check if .env.adaptor exists and is readable
-      if [ ! -r .env.adaptor ]; then
-        echo ".env.adaptor file is missing or not readable. Please create it with the required variables."
-        exit 1
-      fi
     '';
   };
 
@@ -166,9 +160,8 @@
           cp -n "$RUN_DIR/cln-demo/.env.$role" "$CLN_DEMO_CONFIG_DIR/"
         fi
       done
-      # No .env.adaptor here any more: the fee is konduit's own, read by
-      # konduit-server itself, and the generated rail config carries no
-      # fee to keep consistent with it.
+      # The rail config carries no fee: the fee is konduit-server's own
+      # (`terms.fee`).
       CLN_GATEWAY_URL="127.0.0.1:$KONDUIT_SERVER_GATEWAY_PORT" \
         CLN_MERCHANT_URL="127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT" \
         CLN_EXAMPLE_CONFIG_DIR="$CLN_DEMO_CONFIG_DIR" \
@@ -179,6 +172,11 @@
     '';
   };
 
+  # A server's config is three layers (konduit-config): the host address
+  # publish-reference-script found, the role's rail config from
+  # cln-demo-configs (`[cln]`), and this run's settings, written here. The
+  # role's key is the rail's signer and the server's signing key alike, from
+  # the same `secrets/<role>.key`.
   mk-konduit-server = {
     role,
     port,
@@ -189,23 +187,39 @@
       text = ''
         set -euo pipefail
         export CARGO_TARGET_DIR="$RUN_DIR/cargo-target-server"
-        export KONDUIT_CARDANO_BACKEND="kupo-node"
-        export KONDUIT_NODE_SOCKET="$CARDANO_NODE_SOCKET_PATH"
-        export KONDUIT_NODE_NETWORK_MAGIC="$CARDANO_NODE_NETWORK_ID"
-        export KONDUIT_NETWORK=preview
-        export KONDUIT_KUPO_URI="http://127.0.0.1:$KUPO_UTXO_PORT"
+        db="$RUN_DIR/konduit-server-${role}/konduit-server.db"
+        mkdir -p "$(dirname "$db")"
+        config="$KONDUIT_CONFIGS_DIR/konduit-server-${role}.toml"
+        cat > "$config" <<TOML
+        signing_key_file = "$CLN_DEMO_CONFIG_DIR/secrets/${role}.key"
+        listen = "127.0.0.1:${toString port}"
 
-        # KONDUIT_SIGNING_KEY comes from the .env.${role} that cln-demo-configs
-        # wrote alongside this role's CLN TOML, so this server's L2/CLN
-        # identity always matches whatever on-chain Konduit channel gets
-        # opened against it with that same key.
-        set -a
-        # shellcheck disable=SC1091
-        source "$CLN_DEMO_CONFIG_DIR/.env.${role}"
-        set +a
+        [terms]
+        close_period = "30s"
+        fee = 1441
 
-        # The role's generated wallet environment is loaded above. For gateway
-        # only, explicitly configured BLN values override shared .env.adaptor.
+        [admin]
+        every = "2s"
+        min_single = 1
+        min_total = 1
+
+        [db]
+        path = "$db"
+
+        [cardano]
+        backend = "kupo-node"
+        socket = "$CARDANO_NODE_SOCKET_PATH"
+        network_magic = $CARDANO_NODE_NETWORK_ID
+        kupo_uri = "http://127.0.0.1:$KUPO_UTXO_PORT"
+
+        [fx]
+        source = "fixed"
+        bitcoin = 60000
+        ada = 0.5
+        TOML
+
+        # Gateway only: BLN from the user's env file, in its own names, mapped
+        # onto the server's. Env, so the secrets stay out of the TOML above.
         # shellcheck disable=SC2050
         if [ "${role}" = gateway ] && [ -n "''${KONDUIT_BLN_ENV_FILE:-}" ] && [ -f "$KONDUIT_BLN_ENV_FILE" ]; then
           set -a
@@ -214,34 +228,28 @@
           set +a
           case "''${KONDUIT_BLN_BACKEND:-}" in
             lnd)
-              : "''${KONDUIT_BLN_URL:?KONDUIT_BLN_URL is required for LND}"
-              : "''${KONDUIT_BLN_MACAROON:?KONDUIT_BLN_MACAROON is required for LND}"
+              export KONDUIT_SERVER_BLN__MACAROON="''${KONDUIT_BLN_MACAROON:?KONDUIT_BLN_MACAROON is required for LND}"
+              if [ -n "''${KONDUIT_BLN_TLS:-}" ]; then
+                export KONDUIT_SERVER_BLN__TLS_CERTIFICATE_FILE="$KONDUIT_BLN_TLS"
+              fi
               ;;
             cln)
-              : "''${KONDUIT_BLN_URL:?KONDUIT_BLN_URL is required for CLN}"
-              : "''${KONDUIT_BLN_RUNE:?KONDUIT_BLN_RUNE is required for CLN}"
+              export KONDUIT_SERVER_BLN__RUNE="''${KONDUIT_BLN_RUNE:?KONDUIT_BLN_RUNE is required for CLN}"
               ;;
             *) echo "KONDUIT_BLN_BACKEND must be lnd or cln when BLN is configured" >&2; exit 1 ;;
           esac
+          export KONDUIT_SERVER_BLN__BACKEND="$KONDUIT_BLN_BACKEND"
+          export KONDUIT_SERVER_BLN__URL="''${KONDUIT_BLN_URL:?KONDUIT_BLN_URL is required}"
+          if [ -n "''${KONDUIT_BLN_BLOCK_TIME:-}" ]; then
+            export KONDUIT_SERVER_BLN__BLOCK_TIME="$KONDUIT_BLN_BLOCK_TIME"
+          fi
         fi
 
-        export KONDUIT_SERVER_HOST="127.0.0.1"
-        export KONDUIT_SERVER_PORT="${toString port}"
-        export KONDUIT_CLN_CONFIG_PATH="$CLN_DEMO_CONFIG_DIR/${role}.toml"
-        export KONDUIT_CLOSE_PERIOD=30s
-        export ADMIN_EVERY=2s
-        export FX_BITCOIN=60000
-        export FX_ADA=0.5
-        export KONDUIT_SERVER_DB_PATH="$RUN_DIR/konduit-server-${role}/konduit-server.db"
-        export KONDUIT_DB_PATH="$KONDUIT_SERVER_DB_PATH"
-        mkdir -p "$(dirname "$KONDUIT_DB_PATH")"
-
-        # The environment this server starts with, secrets included.
-        ${write-env-file}
-        write_env_file "$KONDUIT_CONFIGS_DIR/konduit-server-${role}.env" \
-          '^(KONDUIT_|ADMIN_|FX_|CARGO_TARGET_DIR$)'
-
-        cargo run -p konduit-server
+        cargo run -p konduit-server -- \
+          --config "$KONDUIT_CONFIGS_DIR/konduit-host.toml" \
+          --config "$CLN_DEMO_CONFIG_DIR/${role}.toml" \
+          --config "$config" \
+          serve
       '';
     };
 
@@ -343,6 +351,9 @@
       host_address="$(sed -n 's/^host_address = //p' <<< "$admin_config")"
       : "''${admin_address:?publish-reference-script needs the admin address}"
       : "''${host_address:?publish-reference-script needs the host address}"
+      # The servers' config layer naming it, so they look where the script went.
+      mkdir -p "$KONDUIT_CONFIGS_DIR"
+      printf 'host_address = "%s"\n' "$host_address" > "$KONDUIT_CONFIGS_DIR/konduit-host.toml"
 
       # The reference script is published at the host address. The server
       # looks for it there, so its presence is what this process is about.
