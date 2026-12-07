@@ -18,10 +18,9 @@ konduit-core = { workspace = true, features = ["cardano_sdk"] }
 minicbor.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-web-time.workspace = true
 
 serde = { workspace = true, optional = true }
 
 [features]
 default = ["serde"]
-serde = ["dep:serde"]
+serde = ["dep:serde", "konduit-core/serde", "cardano-sdk/serde"]

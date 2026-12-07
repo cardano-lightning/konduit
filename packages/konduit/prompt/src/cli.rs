@@ -47,8 +47,16 @@ pub enum Cmd {
     Session(konduit_session::cli::Cmd),
 }
 
+/// Valid from a minute ago until five minutes from now.
 fn default_interval() -> konduit_tx2::Interval {
-    konduit_tx2::Interval::n_mins(5)
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    konduit_tx2::Interval::around(
+        konduit_core::Duration(now),
+        konduit_core::Duration::from_secs(60),
+        konduit_core::Duration::from_secs(300),
+    )
 }
 
 impl Cli {

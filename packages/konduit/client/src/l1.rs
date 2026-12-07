@@ -260,12 +260,7 @@ where
 fn window() -> konduit_tx2::Interval {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    konduit_tx2::Interval {
-        lower: Some(konduit_core::Duration::from_secs(
-            now.saturating_sub(WINDOW_SECS),
-        )),
-        upper: Some(konduit_core::Duration::from_secs(now + WINDOW_SECS)),
-    }
+        .unwrap_or_default();
+    let window = konduit_core::Duration::from_secs(WINDOW_SECS);
+    konduit_tx2::Interval::around(konduit_core::Duration(now), window, window)
 }

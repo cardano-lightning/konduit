@@ -1,20 +1,9 @@
 use std::cmp;
 
 use konduit_core::Duration;
-use web_time::{SystemTime, UNIX_EPOCH};
 
-/// A  hack to solve an issue where Blockfrost would report
-/// a tx as being from the future.
-fn one_minite_ago() -> Duration {
-    Duration::from_secs(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-            .saturating_sub(60),
-    )
-}
-
+/// A tx validity interval, as posix time. Pure data: the caller reads the clock and passes `now`
+/// in (see [`Interval::around`]). This crate never reads the clock.
 #[derive(Debug, Clone, Default)]
 pub struct Interval {
     pub lower: Option<Duration>,
@@ -36,6 +25,15 @@ impl Interval {
         }
     }
 
+    /// From `before` ahead of `now` until `after` past it. A lower bound in the past absorbs
+    /// clock skew between this machine and the node.
+    pub fn around(now: Duration, before: Duration, after: Duration) -> Self {
+        Self {
+            lower: Some(now.saturating_sub(before)),
+            upper: Some(now.saturating_add(after)),
+        }
+    }
+
     pub fn intersect(&self, other: &Self) -> Self {
         let lower = match (self.lower, other.lower) {
             (Some(a), Some(b)) => Some(cmp::max(a, b)),
@@ -48,25 +46,27 @@ impl Interval {
 
         Self { lower, upper }
     }
+}
 
-    /// An interval n minites into the future.
-    /// Note that the lower bound is set to one minite earlier than now.
-    /// The intervale will be `n+1` minutes long!
-    pub fn n_mins(n: u64) -> Self {
-        let lower = one_minite_ago();
-        let upper = Duration::from_secs(lower.as_secs() + n * 60);
-        Interval {
-            lower: Some(lower),
-            upper: Some(upper),
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn around_is_pure() {
+        let now = Duration::from_secs(1_000);
+        let i = Interval::around(now, Duration::from_secs(60), Duration::from_secs(300));
+        assert_eq!(i.lower, Some(Duration::from_secs(940)));
+        assert_eq!(i.upper, Some(Duration::from_secs(1_300)));
     }
 
-    // TODO:: remove these
-    pub fn five_mins() -> Self {
-        Self::n_mins(5)
-    }
-
-    pub fn twenty_mins() -> Self {
-        Self::n_mins(20)
+    #[test]
+    fn around_saturates_at_epoch() {
+        let i = Interval::around(
+            Duration::from_secs(10),
+            Duration::from_secs(60),
+            Duration::from_secs(0),
+        );
+        assert_eq!(i.lower, Some(Duration::from_secs(0)));
     }
 }
