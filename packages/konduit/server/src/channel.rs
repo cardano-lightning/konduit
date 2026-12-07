@@ -315,7 +315,6 @@ impl Channel {
     /// Verifies the signature and checks uncommitted funds before accepting.
     pub fn apply_locked(&mut self, locked: Locked) -> Result<(), Error> {
         let locked = locked.try_verify(&self.key, &self.tag)?;
-        tracing::info!(" {} {} ", locked.amount(), self.uncommitted().unwrap_or(0));
         if locked.amount() > self.uncommitted()? {
             return Err(Error::Funds);
         }

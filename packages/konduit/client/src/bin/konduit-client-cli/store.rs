@@ -90,7 +90,7 @@ where
             // A crash can leave half an entry at the end. It was never
             // acknowledged, so whatever it guarded never went ahead.
             Err(e) if e.is_end_of_input() => {
-                log::warn!("ignoring a torn entry at the end of {}", path.display());
+                tracing::warn!(path = %path.display(), "store.torn_entry");
                 break;
             }
             Err(e) => return Err(anyhow!("{} is unreadable: {e}", path.display())),

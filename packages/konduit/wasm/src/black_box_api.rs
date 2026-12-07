@@ -99,7 +99,11 @@ impl Konduit {
             0
         };
 
-        log::debug!("sync_channel: {:#?}", sync_status,);
+        tracing::debug!(
+            owed = sync_status.owed,
+            squashed = sync_status.squashed.len(),
+            "l2.synced"
+        );
 
         Ok(sync_status)
     }
@@ -231,7 +235,7 @@ impl Konduit {
     pub async fn open_channel(&self, tag: &Tag, amount: u64) -> wasm::Result<Hash32> {
         let tag: core::Tag = tag.clone().into();
 
-        log::debug!("open_channel: for tag = {}", tag);
+        tracing::debug!(%tag, "l1.open");
 
         let adaptor = self.adaptor.as_ref()?;
         let adaptor_key = adaptor.info().channel_parameters.adaptor_key;
@@ -293,12 +297,12 @@ impl Konduit {
     #[wasm_bindgen(js_name = "syncChannel")]
     pub async fn sync_channel(&self, lockeds: &mut Lockeds) -> wasm::Result<SyncStatus> {
         if let Some(tag) = self.adaptor.as_ref()?.tag() {
-            log::debug!("sync_channel: for tag={}", tag);
+            tracing::debug!(%tag, "l2.sync");
             let client = self.l2_client()?;
             let squash_status = client.squash(core::SquashBody::default()).await?;
             self.squash(client, tag, squash_status, lockeds).await
         } else {
-            log::debug!("sync_channel: no tag set, assuming no channel to sync.");
+            tracing::debug!("l2.sync_no_tag");
             Ok(SyncStatus::default())
         }
     }
@@ -312,7 +316,7 @@ impl Konduit {
         lockeds: &mut Lockeds,
     ) -> wasm::Result<SyncStatus> {
         if let Some(tag) = self.adaptor.as_ref()?.tag() {
-            log::debug!("pay: for tag={}, quote={:?}", tag, quote);
+            tracing::debug!(%tag, "l2.pay");
             let client = self.l2_client()?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -329,7 +333,8 @@ impl Konduit {
                     Vec::new(),
                 )
                 .await?;
-            log::debug!("pay: outcome={:?}", outcome);
+            let _ = &outcome;
+            tracing::debug!("l2.paid");
             // Resolved or pending, the inbound leg is settled by squash.
             let squash_status = client.squash_status().await?;
             self.squash(client, tag, squash_status, lockeds).await

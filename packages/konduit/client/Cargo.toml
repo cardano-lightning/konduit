@@ -27,6 +27,7 @@ cli = [
   "dep:clap",
   "dep:konduit-config",
   "dep:konduit-build-info",
+  "dep:konduit-telemetry",
   "konduit-tx2/serde",
   "dep:tokio",
   "http-client/reqwest",
@@ -75,13 +76,14 @@ konduit-core = { workspace = true, features = ["cardano_sdk"] }
 minicbor.workspace = true
 konduit-l2-dto = { workspace = true, features = ["serde", "cbor"] }
 konduit-tx2.workspace = true
-log.workspace = true
+tracing.workspace = true
 thiserror.workspace = true
 web-time.workspace = true
 # -F cli
 clap = { workspace = true, features = ["derive"], optional = true }
 konduit-config = { workspace = true, features = ["clap"], optional = true }
 konduit-build-info = { workspace = true, optional = true, features = ["clap"] }
+konduit-telemetry = { workspace = true, optional = true }
 inquire = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
@@ -95,7 +97,6 @@ cln-dto = { workspace = true, features = ["serde", "cbor"], optional = true }
 bln-rail = { workspace = true, optional = true, default-features = false }
 bln-dto = { workspace = true, optional = true, default-features = false }
 bln-sdk = { workspace = true, optional = true }
-env_logger.workspace = true
 
 [dev-dependencies]
 # The workspace pins proptest with default-features off, so std has to be

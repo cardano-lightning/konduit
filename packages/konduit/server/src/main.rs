@@ -3,33 +3,6 @@ use konduit_server::{Config, admin, cln, config, index, server};
 use std::sync::Arc;
 use tokio::{sync::RwLock, time::interval};
 use tracing::Instrument;
-use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan};
-
-/// Narration for request handlers and periodic sync (see
-/// `server::data::Data`, `admin::service::Service`) on top of
-/// `tracing`. `tracing_subscriber::fmt`'s default `tracing-log` feature
-/// already bridges any remaining `log::` records (e.g. actix-web's
-/// request-access `Logger` middleware) into this same pipeline, so
-/// nothing that used to show under `env_logger` goes dark.
-fn init_tracing() {
-    // `tracing_subscriber` doesn't auto-detect a non-tty writer, so ANSI
-    // color codes would otherwise land raw in process-compose's captured
-    // output (its log pane, `process logs`, and the `-L` log file) —
-    // readable in a real terminal, noise everywhere else.
-    let ansi = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                EnvFilter::new("konduit_server=info,cln_rail=info,actix_web=info")
-            }),
-        )
-        .with_span_events(FmtSpan::NEW)
-        .without_time()
-        .with_target(false)
-        .with_ansi(ansi)
-        .compact()
-        .init();
-}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -54,7 +27,7 @@ enum Command {
 
 #[actix_web::main]
 async fn main() -> anyhow::Result<()> {
-    init_tracing();
+    konduit_telemetry::init("konduit_server=info,konduit_claim=info,cln_rail=info,warn");
     let cli = Cli::parse();
     let sources = cli.config.sources(
         std::path::Path::new(config::DEFAULT_FILE),
@@ -72,7 +45,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn serve(config: Config) -> anyhow::Result<()> {
-    tracing::info!(version = konduit_build_info::version!(), "starting");
+    tracing::info!(version = konduit_build_info::version!(), "server.started");
     let claimer_config = config.claimer();
     let mut info = config.info();
 
@@ -94,10 +67,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                             let mut w = fx_state_clone.write().await;
                             *w = new_state;
                         }
-                        Err(e) => tracing::error!("background FX update failed: {e}"),
+                        Err(e) => tracing::warn!(error = %format_args!("{e:#}"), "fx.sync_failed"),
                     }
                 }
-                .instrument(tracing::debug_span!("fx_sync"))
+                .instrument(tracing::debug_span!("fx.sync"))
                 .await;
             }
         });
@@ -133,11 +106,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             async {
                 for (peer, result) in cln_sync.sync().await {
                     if let Err(error) = result {
-                        tracing::warn!(peer = ?peer, %error, "CLN sync failed");
+                        tracing::warn!(%peer, %error, "cln.sync_failed");
                     }
                 }
             }
-            .instrument(tracing::debug_span!("cln_sync"))
+            .instrument(tracing::debug_span!("cln.sync"))
             .await;
         }
     });
@@ -163,11 +136,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             async {
                 match sync_index.sync().await {
                     // debug: this fires every tick regardless of activity.
-                    Ok(()) => tracing::debug!("index sync ok"),
-                    Err(e) => tracing::error!("index sync failed: {e:#}"),
+                    Ok(()) => tracing::debug!("index.synced"),
+                    Err(e) => tracing::warn!(error = %format_args!("{e:#}"), "index.sync_failed"),
                 }
             }
-            .instrument(tracing::debug_span!("index_sync"))
+            .instrument(tracing::debug_span!("index.sync"))
             .await;
         }
     });
@@ -193,9 +166,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             ticker.tick().await;
             match admin.sync().await {
                 // debug: this fires every tick regardless of activity.
-                Ok(_) => tracing::debug!("admin sync ok"),
+                Ok(_) => tracing::debug!("admin.ticked"),
                 Err(e) => {
-                    tracing::error!("admin sync failed: {e:#}");
+                    tracing::warn!(error = %format_args!("{e:#}"), "admin.tick_failed")
                 }
             }
         }

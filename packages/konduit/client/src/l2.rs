@@ -158,15 +158,15 @@ where
         let tag = self.adaptor.tag().ok_or(anyhow!("no tag set on adaptor"))?;
         match squash {
             squash::Response::Complete => {
-                log::info!("nothing to squash");
+                tracing::debug!("l2.squash_none");
                 Ok(vec![])
             }
             squash::Response::Incomplete(_) if !needs_squash(&squash) => {
-                log::info!("nothing to squash");
+                tracing::debug!("l2.squash_none");
                 Ok(vec![])
             }
             squash::Response::Incomplete(st) if and_confirm => {
-                log::info!("squash incomplete; verifying...");
+                tracing::debug!("l2.squash_verifying");
 
                 let verifying_key = self.signer.verifying_key();
                 let keytag = Keytag::new(&verifying_key, tag);
@@ -178,7 +178,11 @@ where
                 let Ok(current) = st.current.try_verify(&verifying_key, tag) else {
                     return Err(anyhow!("current squash does not verify"));
                 };
-                log::info!("currently squashed = {}", current.amount());
+                tracing::debug!(
+                    amount = current.amount(),
+                    index = current.index(),
+                    "l2.squash_current"
+                );
 
                 let current_squash_index = current.index();
 
@@ -220,18 +224,20 @@ where
                 let mut squashed_unlockeds = vec![];
                 let unlocked_value = st.unlockeds.into_iter().try_fold(0, |value, unlocked| {
                     if unlocked.index() <= current_squash_index {
-                        log::warn!(
-                            "adaptor trying to replay an old squash with index={}, but current squash is at index={}",
-                            unlocked.index(),
-                            current_squash_index,
+                        tracing::warn!(
+                            index = unlocked.index(),
+                            squash_index = current_squash_index,
+                            "l2.unlocked_replayed"
                         );
                         Ok::<u64, anyhow::Error>(value)
-
                     } else if !book.expects(&unlocked.lock(), &keytag, unlocked.index(), now) {
                         // NOTE: No error raised here, because it'll be raised below as the squash
                         // amount wouldn't match.
-                        log::warn!(
-                            "adaptor reported an unexpected, unknown or expired, unlocked: {unlocked:?}"
+                        tracing::warn!(
+                            lock = %unlocked.lock(),
+                            index = unlocked.index(),
+                            amount = unlocked.amount(),
+                            "l2.unlocked_unexpected"
                         );
                         Ok(value)
                     } else {
@@ -240,7 +246,7 @@ where
                     }
                 })?;
 
-                log::info!("total unlocked = {}", unlocked_value);
+                tracing::debug!(amount = unlocked_value, "l2.unlocked_total");
 
                 if st.proposal.amount() > current.amount() + unlocked_value {
                     return Err(anyhow!(
@@ -250,7 +256,11 @@ where
                     ));
                 }
 
-                log::info!("proposal = {:?}", st.proposal);
+                tracing::debug!(
+                    amount = st.proposal.amount(),
+                    index = st.proposal.index(),
+                    "l2.squash_proposed"
+                );
 
                 let res = self.squash(st.proposal).await?;
 
@@ -264,7 +274,7 @@ where
                     .collect())
             }
             squash::Response::Stale(_) | squash::Response::Incomplete(_) => {
-                log::info!("squash stale or incomplete");
+                tracing::debug!("l2.squash_stale");
                 Ok(vec![])
             }
         }

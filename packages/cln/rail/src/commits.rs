@@ -150,7 +150,7 @@ impl Commits {
             return;
         };
         if let Err(err) = Self::write(path, commits) {
-            tracing::error!("persisting commits to {} failed: {err}", path.display());
+            tracing::error!(path = %path.display(), error = %err, "cln.commits_persist_failed");
         }
     }
 

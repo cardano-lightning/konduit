@@ -63,39 +63,39 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
     }
 
     /// TODO :: split this off
-    #[tracing::instrument(level = "info", skip_all, err)]
+    #[tracing::instrument(name = "unlock.tick", level = "info", skip_all)]
     pub async fn unlocks(&self) -> Result<(), anyhow::Error> {
         // This is a silly implementation.
         let keytags = self.db.keys()?;
-        tracing::info!(channels = keytags.len(), "unlocks: channels in db");
+        tracing::debug!(channels = keytags.len(), "unlock.started");
         for keytag in keytags.iter() {
             // FIXME : Race condition here
             let Some(channel) = self.db.get(keytag)? else {
                 return Err(anyhow::anyhow!("Channel {} vanished", keytag));
             };
-            tracing::info!(" CHANNEL :: {}", serde_json::to_string(&channel).unwrap());
             let Some(locks) = channel
                 .receipt()
                 .as_ref()
                 .map(|r| r.lockeds().map(|x| x.lock().to_owned()).collect::<Vec<_>>())
             else {
-                tracing::info!(%keytag, "unlocks: no receipt yet, skipping");
+                tracing::debug!(%keytag, "unlock.no_receipt");
                 continue;
             };
             if locks.is_empty() {
-                tracing::info!(%keytag, "unlocks: receipt has no locked htlcs to unlock");
+                tracing::debug!(%keytag, "unlock.no_locks");
                 continue;
             }
             let secrets = self.get_secrets(locks.clone()).await?;
-            tracing::info!(
+            tracing::debug!(
                 %keytag,
-                locked = locks.len(),
-                revealed = secrets.len(),
-                "unlocks: checked cln for revealed secrets"
+                locks = locks.len(),
+                secrets = secrets.len(),
+                "unlock.checked"
             );
             if secrets.is_empty() {
                 continue;
             }
+            tracing::info!(%keytag, secrets = secrets.len(), "unlock.secrets_applied");
             self.db.update(keytag, channel::apply_secrets(secrets))?;
         }
         Ok(())
@@ -103,7 +103,7 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
 
     /// One claim tick, over the receipts in the db. A channel that still backs the server is
     /// live: its receipt may still grow, so a respond on it waits (see `konduit_claim::decide`).
-    #[tracing::instrument(level = "info", skip_all)]
+    #[tracing::instrument(name = "claim.tick", level = "info", skip_all)]
     pub async fn claim(&self) -> Result<(), anyhow::Error> {
         let keys: Vec<Keytag> = self.db.keys()?;
         let channels = keys.len();
@@ -122,37 +122,36 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
         if report.submitted.is_none() && tick.landed.is_empty() && tick.dropped.is_empty() {
             tracing::debug!(
                 channels,
-                with_receipt = claimables.len(),
-                in_flight = report.in_flight,
-                waiting = tick.decision.waiting.len(),
-                "claim: nothing sent"
+                receipts = claimables.len(),
+                pending_txs = report.in_flight,
+                waiting_receipts = tick.decision.waiting.len(),
+                "claim.idle"
             );
         }
         if let Some(held) = &tick.decision.held {
-            tracing::info!("claim: held back: {held}");
+            tracing::info!(gain = held.gain, min_total = held.min_total, "claim.held");
         }
         for id in &tick.landed {
-            tracing::info!(%id, "claim: tx landed");
+            tracing::info!(tx = %id, "claim.tx_landed");
         }
         for id in &tick.dropped {
-            tracing::warn!(%id, "claim: tx never landed, claims go again");
+            tracing::warn!(tx = %id, "claim.tx_dropped");
         }
         for (input, err) in &tick.refused {
-            tracing::error!(%input, error = %err, "claim: queue refused a claim");
+            tracing::error!(%input, error = %err, "claim.refused");
         }
         if let Some(id) = &report.submitted {
             tracing::info!(
-                %id,
+                tx = %id,
                 claims = tick.decision.claims.len(),
-                in_flight = report.in_flight,
-                "claim: tx submitted"
+                pending_txs = report.in_flight,
+                "claim.tx_submitted"
             );
         }
         Ok(())
     }
 
     // Periodic ticker: the caller logs its Result.
-    #[tracing::instrument(level = "info", skip_all)]
     pub async fn sync(&self) -> Result<(), anyhow::Error> {
         self.unlocks().await?;
         self.claim().await?;

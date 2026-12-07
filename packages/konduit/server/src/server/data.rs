@@ -169,14 +169,14 @@ impl Data {
         Ok(self.channel(keytag)?.receipt().to_owned())
     }
 
-    #[tracing::instrument(level = "debug", skip_all, err)]
+    #[tracing::instrument(name = "server.squash_proposal", level = "debug", skip_all)]
     pub fn squash_proposal(&self, keytag: &Keytag) -> Result<squash::Proposal, Error> {
         self.db().update(keytag, apply_timeout(now()?))?;
         Ok(self.channel(keytag)?.propose_squash()?)
     }
 
     // FIXME :: This is permissive against stale and bad squashes
-    #[tracing::instrument(level = "debug", skip_all, err)]
+    #[tracing::instrument(name = "server.squash", level = "debug", skip_all)]
     pub fn squash(&self, keytag: &Keytag, squash: Squash) -> Result<(), Error> {
         match self.db().update(keytag, apply_squash(squash)) {
             Ok(()) | Err(db::Error::Channel(channel::Error::Receipt(_))) => Ok(()),
@@ -185,14 +185,14 @@ impl Data {
     }
 
     /// Konduit's own invoice, for a payment that ends here.
-    #[tracing::instrument(skip_all, fields(amount = request.amount), err)]
+    #[tracing::instrument(name = "server.invoice", skip_all, fields(amount = request.amount))]
     pub fn invoice(&self, request: invoice::Request) -> Result<invoice::Response, Error> {
         let invoice = self.invoices.insert(request.amount, now()?);
         // The lock isn't known until the invoice is created; logged here
         // (rather than as an instrument field) so it can be matched
         // against the same lock in quote/pay spans, including across
         // separate terminals.
-        tracing::info!(lock = %invoice.lock, "invoice created");
+        tracing::info!(lock = %invoice.lock, "server.invoice_created");
         Ok(invoice::Response {
             payee: self.info.channel_parameters.adaptor_key,
             amount: invoice.amount,
@@ -203,7 +203,7 @@ impl Data {
 
     /// What it costs to be carried by `rail`: its terms, padded with
     /// konduit's. The reserved name has nothing downstream to ask.
-    #[tracing::instrument(skip_all, fields(rail, amount = request.amount), err)]
+    #[tracing::instrument(name = "server.quote", skip_all, fields(rail, amount = request.amount))]
     pub async fn quote(
         &self,
         keytag: &Keytag,
@@ -243,7 +243,7 @@ impl Data {
     /// off it, and hands what is left to `rail` with the consumer's
     /// instruction. The reserved name has no rail: the payment ends
     /// here, and konduit reveals its own secret.
-    #[tracing::instrument(skip_all, fields(rail, lock = %request.inbound.lock()), err)]
+    #[tracing::instrument(name = "server.commit", skip_all, fields(rail, lock = %request.inbound.lock()))]
     pub async fn commit(
         &self,
         keytag: &Keytag,
@@ -291,7 +291,8 @@ impl Data {
 
         match outcome {
             rail_commit::Response::Success(secret) => {
-                tracing::info!(secret = %hex::encode(secret.as_ref()), "secret revealed");
+                // The span holds the lock. Never log the secret itself.
+                tracing::info!("server.secret_revealed");
                 self.db().update(keytag, apply_secrets(vec![secret]))?;
                 Ok(commit::Response::Success(secret))
             }
@@ -308,7 +309,7 @@ impl Data {
     }
 
     // FIXME :: REMOVE THIS TEMPORARY PATCH!!
-    #[tracing::instrument(level = "debug", skip_all, err)]
+    #[tracing::instrument(name = "server.squash_status", level = "debug", skip_all)]
     pub fn squash_status(&self, keytag: &Keytag) -> Result<squash::Response, Error> {
         let squash_proposal = self.squash_proposal(keytag)?;
         Ok(squash::Response::Incomplete(squash_proposal))

@@ -142,20 +142,20 @@ impl Ctx {
             Ok(Some(body)) => body,
             Ok(None) => return,
             Err(err) => {
-                tracing::warn!("proposing squash failed: {err}");
+                tracing::warn!(error = %err, "cln.squash_propose_failed");
                 return;
             }
         };
         let squash = self.signer.squash(channel.tag().clone(), body);
         if let Err(err) = channel.apply_squash(squash.clone()) {
-            tracing::warn!("applying our own squash locally failed: {err}");
+            tracing::warn!(error = %err, "cln.squash_apply_failed");
             return;
         }
 
         let channel = Arc::clone(channel);
         tokio::spawn(async move {
             if let Err(err) = Self::push_squash(&channel, squash).await {
-                tracing::warn!("dispatching squash to partner failed: {err}");
+                tracing::warn!(error = %err, "cln.squash_dispatch_failed");
             }
         });
     }
@@ -227,10 +227,11 @@ impl Rail for Ctx {
     /// anything short of an answer is `Pending`, because an error read as
     /// a non-payment would chase a payment that may well have been made.
     #[tracing::instrument(
-        skip(self),
-            fields(
-                ceiling = request.constraints.amount,
-                amount = request.instruction.amount,
+        name = "cln.commit",
+        skip_all,
+        fields(
+            ceiling = request.constraints.amount,
+            amount = request.instruction.amount,
             timeout = %request.constraints.timeout,
             lock = %request.constraints.lock,
         )
@@ -330,7 +331,7 @@ impl Rail for Ctx {
             Ok(outcome) => outcome,
             Err(err) => {
                 // Dispatched. Whether it paid is not ours to say.
-                tracing::warn!("outbound commit unanswered, reporting pending: {err}");
+                tracing::warn!(error = %err, "cln.commit_unanswered");
                 return Ok(commit::Response::Pending);
             }
         };
@@ -341,10 +342,10 @@ impl Rail for Ctx {
         // Cache the secret before anything can squash the unlocked
         // cheque that carries it out of the receipt.
         if let Err(err) = self.commits.resolve(&inbound.lock, secret) {
-            tracing::warn!("recording the revealed secret failed: {err}");
+            tracing::error!(error = %err, "cln.secret_record_failed");
         }
         if let Err(err) = channel.apply_secret(secret) {
-            tracing::warn!("applying the revealed secret locally failed: {err}");
+            tracing::warn!(error = %err, "cln.secret_apply_failed");
         }
         // Get the resulting squash to the partner as soon as possible,
         // but in the background: the caller is waiting on this answer and

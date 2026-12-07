@@ -118,6 +118,12 @@ impl std::fmt::Debug for VerifyingKey {
     }
 }
 
+impl std::fmt::Display for VerifyingKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&hex::encode(self.0))
+    }
+}
+
 impl std::fmt::Debug for Signature {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Signature({})", hex::encode(self.0))
@@ -220,9 +226,16 @@ impl<'b, C> minicbor::Decode<'b, C> for Signature {
 // =========================================================================
 
 /// Ed25519 signing key (secret key), 32 bytes. Not serialized.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct SigningKey(#[cfg_attr(feature = "serde", serde(with = "crate::hex_bytes"))] [u8; 32]);
+
+/// A secret: never printed.
+impl std::fmt::Debug for SigningKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SigningKey(<redacted>)")
+    }
+}
 
 impl SigningKey {
     pub fn from_bytes(bytes: [u8; 32]) -> Self {

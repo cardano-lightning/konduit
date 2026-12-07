@@ -22,6 +22,7 @@ members = [
   "packages/util/powdos",
   "packages/util/problem-details-derive",
   "packages/util/problem-details",
+  "packages/util/telemetry",
   "packages/konduit/claim",
   "packages/konduit/cli",                 # ABANDONED, with konduit-tx: see its README
   "packages/konduit/conformance",
@@ -79,7 +80,6 @@ console_log = "1.0.0"
 cryptoxide = "0.5.1"
 derive_more = { version = "2.1.1", features = ["display", "from", "into"] }
 dotenvy = "0.15.7"
-env_logger = "0.11.8"
 envy = "0.4.2"
 figment = "0.10.19"
 futures = "0.3.31"
@@ -127,6 +127,7 @@ thiserror = "2"
 tokio = { version = "1.47.1", features = ["full"] }
 toml = "0.9.10"
 tracing = "0.1.44"
+tracing-log = "0.2.0"
 tracing-subscriber = "0.3.23"
 trait-variant = "0.1.2"
 uplc = "1.1.24"
@@ -157,6 +158,7 @@ http-client = { path = "packages/util/http-client", default-features = false }
 konduit-build-info = { path = "packages/util/build-info" }
 konduit-claim = { path = "packages/konduit/claim" }
 konduit-config = { path = "packages/util/config", default-features = false }
+konduit-telemetry = { path = "packages/util/telemetry" }
 konduit-client = { path = "packages/konduit/client", default-features = false }
 konduit-core = { path = "packages/konduit/core", default-features = false }
 konduit-l1-dto = { path = "packages/konduit/l1-dto", default-features = false }

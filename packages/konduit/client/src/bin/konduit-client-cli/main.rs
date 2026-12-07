@@ -10,7 +10,8 @@ use cli::Cli;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    env_logger::init();
+    // stdout is the command's output: logs go to stderr.
+    konduit_telemetry::init("warn");
     let cli = Cli::parse();
     let fmt = cli.fmt;
     let out = cli.load()?.run().await?;

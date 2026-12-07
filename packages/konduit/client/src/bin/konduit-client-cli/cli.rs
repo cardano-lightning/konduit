@@ -377,14 +377,14 @@ impl Snapshot {
             Ok(bytes) => match minicbor::decode::<T>(&bytes) {
                 Ok(value) => (value, bytes),
                 Err(e) if forgiving => {
-                    log::warn!("discarding {}: {e}", path.display());
+                    tracing::warn!(path = %path.display(), error = %e, "store.discarded");
                     empty()
                 }
                 Err(e) => return Err(anyhow!("{} is unreadable: {e}", path.display())),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => empty(),
             Err(e) if forgiving => {
-                log::warn!("discarding {}: {e}", path.display());
+                tracing::warn!(path = %path.display(), error = %e, "store.discarded");
                 empty()
             }
             Err(e) => return Err(anyhow!("reading {}: {e}", path.display())),
@@ -432,15 +432,17 @@ impl<C: CardanoConnector> std::ops::DerefMut for Kept<C> {
 impl<C: CardanoConnector> Drop for Kept<C> {
     fn drop(&mut self) {
         if let Err(e) = self.config.save(self.session.config()) {
-            log::error!(
-                "could not save the config at {}: {e:#}",
-                self.config.path.display()
+            tracing::error!(
+                path = %self.config.path.display(),
+                error = %format_args!("{e:#}"),
+                "store.config_save_failed"
             );
         }
         if let Err(e) = self.cache.save(self.session.cache()) {
-            log::warn!(
-                "could not save the cache at {}: {e:#}",
-                self.cache.path.display()
+            tracing::warn!(
+                path = %self.cache.path.display(),
+                error = %format_args!("{e:#}"),
+                "store.cache_save_failed"
             );
         }
     }

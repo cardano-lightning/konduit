@@ -27,6 +27,7 @@ pub async fn keytag_auth<B: MessageBody + 'static>(
     let keytag = Keytag::from_str(header)
         .map_err(|_| ErrorForbidden(format!("invalid '{KEYTAG_HEADER}' token format")))?;
 
+    tracing::Span::current().record("keytag", tracing::field::display(&keytag));
     req.extensions_mut().insert(keytag);
     next.call(req).await
 }

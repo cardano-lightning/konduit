@@ -24,7 +24,7 @@ anyhow.workspace = true
 bech32.workspace = true
 hex.workspace = true
 itertools.workspace = true
-log.workspace = true
+tracing.workspace = true
 minicbor.workspace = true
 num-bigint.workspace = true
 num.workspace = true
@@ -46,11 +46,10 @@ proptest = { workspace = true, optional = true, default-features = false, featur
   "bit-set",
 ] }
 
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-env_logger.workspace = true
 
 [dev-dependencies]
 indoc.workspace = true
+tracing-subscriber.workspace = true
 proptest = { workspace = true, default-features = false, features = [
   "std",
   "bit-set",

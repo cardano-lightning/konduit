@@ -493,17 +493,24 @@ fn write(filename: &str, content: String) {
 
     #[cfg(any(target_family = "wasm", not(debug_assertions)))]
     {
-        // On WASM or release, log the "file" metadata followed by the content.
-        log::info!("File: {}", filename);
-        log::info!("{}", content);
+        // On WASM or release, emit the "file" as an event instead.
+        tracing::info!(path = filename, content, "cardano.tx_dump");
     }
 }
 
 /// Dumps transaction data for inspection.
-/// Note that this occurs only if the log level sufficiently verbose (info or debug)
+/// Note that this occurs only if the log level sufficiently verbose (info or debug).
+/// Files go in `TX_DUMP_DIR`, or the working directory when unset.
 fn dump_tx_context(tx_id: &Hash<32>, serialized_tx: &[u8], inputs: &[uplc::tx::ResolvedInput]) {
-    if log::log_enabled!(log::Level::Info) {
-        let dump_base = format!("./tx-dump-{:.6}", hex::encode(tx_id));
+    if tracing::enabled!(tracing::Level::INFO) {
+        let dir = std::env::var("TX_DUMP_DIR")
+            .ok()
+            .filter(|dir| !dir.is_empty())
+            .unwrap_or_else(|| ".".to_owned());
+        let dump_base = std::path::Path::new(&dir)
+            .join(format!("tx-dump-{:.6}", hex::encode(tx_id)))
+            .display()
+            .to_string();
 
         // Dump Serialized TX
         write(&format!("{}-tx.txt", dump_base), hex::encode(serialized_tx));
@@ -534,7 +541,7 @@ fn dump_tx_context(tx_id: &Hash<32>, serialized_tx: &[u8], inputs: &[uplc::tx::R
         eprintln!("Debug: Transaction context dumped to {}*", dump_base);
     } else {
         #[cfg(all(not(target_family = "wasm"), debug_assertions))]
-        eprintln!("Dump tx skipped. Set log::level = Info to enable");
+        eprintln!("Dump tx skipped. Set RUST_LOG=info to enable");
     }
 }
 
@@ -970,9 +977,9 @@ mod tests {
     #[test]
     #[ignore]
     fn test_tx_dump() {
-        let _ = env_logger::builder()
-            .filter_level(log::LevelFilter::Info)
-            .is_test(true)
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_test_writer()
             .try_init();
 
         let crash_script = plutus_script!(PlutusVersion::V3, "5001010023259800b452689b2b20025735");
@@ -1021,8 +1028,6 @@ mod tests {
             result.is_err(),
             "Transaction should have failed due to 'crash' script"
         );
-        log::info!(
-            "Test finished. Check your local directory (Native) or Console (WASM) for hex dumps."
-        );
+        // Check TX_DUMP_DIR, default the working directory (native), or console (wasm) for hex dumps.
     }
 }

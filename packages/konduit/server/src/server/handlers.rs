@@ -37,6 +37,12 @@ impl ResponseError for Error {
 
     fn error_response(&self) -> HttpResponse {
         let status = self.status_code();
+        // Logged here, once: the request span says which request.
+        if status.is_server_error() {
+            tracing::error!(status = status.as_u16(), error = %self, "server.request_failed");
+        } else {
+            tracing::debug!(status = status.as_u16(), error = %self, "server.request_rejected");
+        }
         if let Error::Data(data::Error::Problem { slug, detail, .. }) = self {
             // Domain errors have a small JSON contract, independent of the
             // negotiated success-body codec. `slug` is stable; `detail` is
@@ -48,8 +54,7 @@ impl ResponseError for Error {
             }));
         }
         if status.is_server_error() {
-            // don't leak internal details to the client, but keep them for yourself
-            tracing::error!("request failed: {self}");
+            // Don't leak internal details to the client: they are logged above.
             HttpResponse::build(status).body("internal server error")
         } else {
             HttpResponse::build(status).body(self.to_string())
@@ -114,7 +119,6 @@ pub async fn commit(
 
 pub async fn show(_data: Data) -> Result<HttpResponse, Error> {
     todo!()
-    // log::info!("SHOW");
     // let keys = data.db().keys()?;
     // let results = keys
     //     .iter()

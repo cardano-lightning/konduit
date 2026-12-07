@@ -197,7 +197,7 @@ impl Channel {
     }
 
     /// What `rail` charges to carry `amount`, on top of konduit's own.
-    #[tracing::instrument(skip(self, instruction), err)]
+    #[tracing::instrument(name = "cln.quote", skip_all, fields(rail, amount))]
     pub async fn quote_via(
         &self,
         rail: &str,
@@ -210,7 +210,7 @@ impl Channel {
     }
 
     /// Hands over a cheque, for `rail` to carry onward.
-    #[tracing::instrument(skip(self, instruction), err)]
+    #[tracing::instrument(name = "cln.pay", skip_all, fields(rail, lock = %inbound.lock()))]
     pub async fn pay_via(
         &self,
         rail: &str,
@@ -234,7 +234,7 @@ impl Channel {
     }
 
     /// Sends a signed squash, resolving whatever it covers.
-    #[tracing::instrument(level = "debug", skip_all, err)]
+    #[tracing::instrument(name = "cln.squash", level = "debug", skip_all)]
     pub async fn squash(&self, squash: Squash) -> Result<SquashStatus, Error> {
         self.client.squash(squash, self.auth_header()).await
     }
@@ -242,7 +242,7 @@ impl Channel {
     /// Fetches whatever receipt the peer currently has on file for this
     /// channel (`None` if it has never seen a squash from us). Touches no
     /// local state — callers decide what to do with it.
-    #[tracing::instrument(level = "debug", skip_all, err)]
+    #[tracing::instrument(name = "cln.fetch_receipt", level = "debug", skip_all)]
     pub async fn fetch_receipt(&self) -> Result<Option<WireReceipt>, Error> {
         self.client.receipt(self.auth_header()).await
     }

@@ -1,11 +1,7 @@
 use actix_cors::Cors;
-use actix_web::{
-    App, HttpServer,
-    middleware::{self, Logger},
-    web,
-};
+use actix_web::{App, HttpServer, middleware, web};
 
-use crate::server::{Data, auth, handlers, mediation};
+use crate::server::{Data, auth, handlers, mediation, trace};
 
 pub struct Service {
     data: Data,
@@ -24,10 +20,9 @@ impl Service {
     pub async fn run(self) -> std::io::Result<()> {
         // FIXME :: Handle error
         let data = web::Data::new(self.data);
-        tracing::info!("Starting server on http://{}...", self.bind_address);
+        tracing::info!(addr = %self.bind_address, "server.listening");
         HttpServer::new(move || {
             App::new()
-                .wrap(Logger::default().exclude("/info").exclude("/health"))
                 .wrap(
                     Cors::default()
                         .allow_any_origin()
@@ -36,6 +31,8 @@ impl Service {
                 )
                 .app_data(data.clone())
                 .wrap(middleware::from_fn(mediation::content_negotiation))
+                // Registered last, so it runs first: every request is in its span.
+                .wrap(middleware::from_fn(trace::request))
                 // Liveness, and which build is running.
                 .route("/health", web::get().to(handlers::health))
                 .route("/info", web::get().to(handlers::info))

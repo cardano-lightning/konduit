@@ -41,6 +41,8 @@ konduit-l2-dto = { workspace = true, features = ["serde", "cbor"] }
 cln-dto = { workspace = true, features = ["serde", "cbor"] }
 konduit-tx2.workspace = true
 log.workspace = true
+# The lib's `tracing` events reach `console_log` as `log` records.
+tracing = { workspace = true, features = ["log"] }
 minicbor.workspace = true
 serde_json.workspace = true
 wasm-bindgen-futures.workspace = true
