@@ -15,7 +15,6 @@ use konduit_core::{
     receipt,
 };
 use konduit_l2_dto::squash::Proposal as SquashProposal;
-use konduit_tx::from_verifying_key;
 
 use minicbor::{Decode, Encode};
 use serde::{Deserialize, Serialize};
@@ -196,7 +195,7 @@ impl Channel {
     }
 
     pub fn verification_key(&self) -> VerificationKey {
-        from_verifying_key(self.key)
+        self.key.into()
     }
 
     pub fn assert_active(&self) -> Result<(), Error> {
@@ -424,10 +423,10 @@ pub struct Backing {
 //     }
 // }
 
-impl TryFrom<&konduit_tx::Channel> for Backing {
+impl TryFrom<&konduit_tx2::Channel> for Backing {
     type Error = anyhow::Error;
 
-    fn try_from(value: &konduit_tx::Channel) -> Result<Self, Self::Error> {
+    fn try_from(value: &konduit_tx2::Channel) -> Result<Self, Self::Error> {
         let Stage::Opened(subbed, useds) = value.stage().clone() else {
             return Err(anyhow::anyhow!("Not openened"));
         };

@@ -2,8 +2,8 @@ use crate::output::{self, OutputJson};
 use crate::{cardano::ADA, config::consumer::Config};
 use cardano_sdk::VerificationKey;
 use konduit_client::l1;
+use konduit_client::l1::{Intent, OpenIntent};
 use konduit_core::{Duration, Tag};
-use konduit_tx::consumer::{Intent, OpenIntent};
 use std::{collections::BTreeMap, str};
 
 /// Consumer tx. Can open, add, close, expire, elapse, and end.
@@ -79,7 +79,7 @@ impl From<OpenArgs> for OpenIntent {
     fn from(args: OpenArgs) -> Self {
         Self {
             tag: args.tag,
-            sub_vkey: args.sub_vkey,
+            sub_vkey: args.sub_vkey.into(),
             close_period: args.close_period,
             amount: args.amount,
         }

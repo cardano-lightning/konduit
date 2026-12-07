@@ -21,14 +21,14 @@ members = [
   "packages/util/powdos",
   "packages/util/problem-details-derive",
   "packages/util/problem-details",
-  "packages/konduit/cli",
+  "packages/konduit/cli",                 # ABANDONED, with konduit-tx: see its README
   "packages/konduit/conformance",
   "packages/konduit/client",
   "packages/konduit/core",
   "packages/konduit/indexer",
   "packages/konduit/rail",
   "packages/konduit/server",
-  "packages/konduit/tx",
+  "packages/konduit/tx",                  # ABANDONED: only konduit-cli uses it
   "packages/konduit/wasm",
   "packages/konduit/session",
   # "packages/konduit/l1-tests",

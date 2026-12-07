@@ -1,5 +1,10 @@
 # Konduit CLI
 
+> **Abandoned (2026-12-07).** Kept only until `konduit-client` covers what it did: the devnet
+> bootstrap (`admin show config`, `admin tx deploy`, `admin show tip` in
+> `flake/heavy/process-compose.nix`) and manual adaptor and consumer txs. Fix it to build; don't
+> extend it. Then delete it, along with `konduit-tx`.
+
 > A command-line to create and manage Konduit channels and payments
 
 ## Overview

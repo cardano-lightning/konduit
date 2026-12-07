@@ -175,6 +175,36 @@ mod tests {
     }
 
     #[test]
+    fn a_claimed_sub_builds_against_the_validator() {
+        use crate::queue::{Queue, Settings, Utxos};
+
+        let channel = opened(1);
+        let view = Utxos::from([(input(1, 0), output(&channel))]);
+        let mut settings = Settings::new(network_parameters());
+        settings.change_address = Some(wallet_address());
+        settings.reference_utxo = Some(reference_utxo());
+        let mut queue = Queue::new(settings);
+        queue.replace_view(&view);
+
+        let receipts = BTreeMap::from([receipt(1, 3_000_000)]);
+        let claims = claims(
+            queue.channels(),
+            &vk(ADAPTOR),
+            &receipts,
+            &interval(),
+            &policy(0, 0),
+        )
+        .unwrap();
+        for (input, want) in claims {
+            queue.propose_input(input, want).unwrap();
+        }
+        queue.pick(interval()).unwrap();
+        assert_eq!(queue.picked_gain(), 3_000_000);
+        assert_eq!(queue.picked_signers(), vec![vk(ADAPTOR).into()]);
+        queue.build(&fuel(100_000_000), &Utxos::new()).unwrap();
+    }
+
+    #[test]
     fn too_little_in_total_is_no_tx() {
         let channels = BTreeMap::from([(input(1, 0), opened(1))]);
         let receipts = BTreeMap::from([receipt(1, 2_000_000)]);

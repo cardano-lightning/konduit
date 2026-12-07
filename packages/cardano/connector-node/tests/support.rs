@@ -201,7 +201,7 @@ pub async fn transfer_ada(
         )
         .await?;
     let change_address: Address<kind::Any> = sender_address.into();
-    let mut tx = konduit_tx::admin::send(
+    let mut tx = konduit_tx2::plain::send(
         params,
         &sender_utxos,
         vec![(recipient.clone(), Value::new(lovelace))],
@@ -233,13 +233,8 @@ pub async fn deploy_validator(
         )
         .await?;
     let change_address: Address<kind::Any> = admin_address.into();
-    let mut tx = konduit_tx::admin::deploy(
-        params,
-        &admin_utxos,
-        konduit_tx::KONDUIT_VALIDATOR.script.clone(),
-        host_address.clone(),
-        change_address,
-    )?;
+    let mut tx =
+        konduit_tx2::plain::deploy(params, &admin_utxos, host_address.clone(), change_address)?;
     let tx_id = tx.id();
     tx.sign(admin_key);
     node.submit(&tx).await?;

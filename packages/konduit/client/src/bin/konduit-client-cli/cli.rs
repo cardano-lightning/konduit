@@ -19,7 +19,6 @@ use konduit_core::Lock;
 use konduit_core::{Duration, Keytag, SquashBody, Tag};
 use konduit_l2_dto::squash;
 use konduit_rail::RESERVED_NAME;
-use konduit_tx::to_verifying_key;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -437,7 +436,7 @@ impl Cli {
     /// The channel the flags name: our key, and `--tag`.
     fn keytag(&self) -> Keytag {
         let vk = self.signing_key.to_verification_key();
-        Keytag::new(&to_verifying_key(vk), &self.tag)
+        Keytag::new(&konduit_core::VerifyingKey::from(vk), &self.tag)
     }
 
     /// Runs the command. What it returns is the one JSON document written to stdout, by `main`, and
@@ -446,7 +445,7 @@ impl Cli {
         match &self.cmd {
             Cmd::Info => {
                 let vk = self.signing_key.to_verification_key();
-                let keytag = Keytag::new(&to_verifying_key(vk), &self.tag);
+                let keytag = Keytag::new(&konduit_core::VerifyingKey::from(vk), &self.tag);
                 Ok(Report::Info {
                     verification_key: vk.to_string(),
                     keytag: keytag.to_string(),

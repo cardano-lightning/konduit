@@ -10,7 +10,7 @@
 //! squash around the signature), so a signer never needs to know what it signs.
 
 use konduit_core::{Signature, VerifyingKey};
-use konduit_tx::{to_signature, to_verifying_key};
+
 use std::{convert::Infallible, future::Future};
 
 pub trait Signer {
@@ -28,11 +28,11 @@ impl Signer for cardano_sdk::SigningKey {
     type Error = Infallible;
 
     fn verifying_key(&self) -> VerifyingKey {
-        to_verifying_key(self.to_verification_key())
+        self.to_verification_key().into()
     }
 
     async fn sign(&self, message: &[u8]) -> Result<Signature, Infallible> {
-        Ok(to_signature(cardano_sdk::SigningKey::sign(self, message)))
+        Ok(cardano_sdk::SigningKey::sign(self, message).into())
     }
 }
 
@@ -40,7 +40,7 @@ impl Signer for cardano_sdk::SigningKey {
 mod tests {
     use super::*;
     use konduit_core::{ChequeBody, Duration, Lock, Locked, Squash, SquashBody, Tag};
-    use konduit_tx::to_signing_key;
+
     use std::{
         pin::pin,
         task::{Context, Poll, Waker},
@@ -62,7 +62,7 @@ mod tests {
 
         let signature = ready(Signer::sign(&sk, &tag.data(&body))).unwrap();
         let built = Locked::new(body.clone(), signature);
-        let made = Locked::make(&to_signing_key(sk.clone()), &tag, body).into_unverified();
+        let made = Locked::make(&sk.clone().into(), &tag, body).into_unverified();
 
         assert_eq!(built, made);
         assert!(built.try_verify(&Signer::verifying_key(&sk), &tag).is_ok());
@@ -76,7 +76,7 @@ mod tests {
 
         let signature = ready(Signer::sign(&sk, &tag.data(&body))).unwrap();
         let built = Squash::new(body.clone(), signature);
-        let made = Squash::make(&to_signing_key(sk.clone()), &tag, body).into_unverified();
+        let made = Squash::make(&sk.clone().into(), &tag, body).into_unverified();
 
         assert_eq!(built, made);
         assert!(built.try_verify(&Signer::verifying_key(&sk), &tag).is_ok());

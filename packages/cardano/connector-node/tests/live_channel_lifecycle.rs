@@ -9,13 +9,13 @@ use anyhow::anyhow;
 use cardano_connector::CardanoConnector;
 use cardano_connector_node::Node;
 use cardano_sdk::{
-    Address, Credential, Hash, Input, NetworkId, Output, ProtocolParameters, ShelleySlotConfig,
-    SigningKey, Slot, address::kind,
+    Address, Credential, Hash, Input, NetworkId, Output, ProtocolParameters, SigningKey,
+    address::kind,
 };
-use konduit_core::Tag;
-use konduit_tx::{
-    Bounds, KONDUIT_VALIDATOR, NetworkParameters,
-    consumer::{Intent, OpenIntent},
+use konduit_core::{Constants, Tag};
+use konduit_tx2::{
+    Channel, Interval, KONDUIT_VALIDATOR, NetworkParameters, Queue,
+    queue::{Settings, Utxos},
 };
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -120,23 +120,20 @@ async fn deploy_then_open() {
     // datum. As with deploy, no script execution happens on this step.
     let tag_bytes = b"e2e-channel";
     let tag = Tag::from(tag_bytes.to_vec());
-    let opens = vec![OpenIntent {
-        tag: tag.clone(),
-        sub_vkey: adaptor_key.to_verification_key(),
-        close_period: konduit_core::Duration::from_secs(CLOSE_PERIOD_SECS),
-        amount: CHANNEL_AMOUNT_LOVELACE,
-    }];
+    let open = Channel::new_open(
+        None,
+        Constants {
+            tag: tag.clone(),
+            add_vkey: consumer_key.to_verification_key().into(),
+            sub_vkey: adaptor_key.to_verification_key().into(),
+            close_period: konduit_core::Duration::from_secs(CLOSE_PERIOD_SECS),
+        },
+        CHANNEL_AMOUNT_LOVELACE,
+    );
 
-    let open_tx_id = consumer_execute(
-        &node,
-        &consumer_key,
-        &host_address,
-        opens,
-        BTreeMap::new(),
-        &params,
-    )
-    .await
-    .expect("consumer open");
+    let open_tx_id = consumer_open(&node, &consumer_key, &host_address, open, &params)
+        .await
+        .expect("consumer open");
 
     let channel_payment = Credential::from_script(KONDUIT_VALIDATOR.hash);
     let channel_input = cardano_sdk::Input::new(open_tx_id, 0);
@@ -148,11 +145,9 @@ async fn deploy_then_open() {
     // Decode the channel UTxO and verify its initial state.
     let decoded = channel_utxos
         .get(&channel_input)
-        .and_then(|output| {
-            konduit_tx::ChannelUtxo::try_from((&channel_input, &output.clone())).ok()
-        })
+        .and_then(|output| Channel::try_from(output).ok().map(|c| (c, output.clone())))
         .expect("channel UTxO should decode as a channel");
-    let data = decoded.data();
+    let (data, output) = (&decoded.0, &decoded.1);
     let constants = data.constants();
     eprintln!(
         "channel opened: stage={:?} add_vk={} sub_vk={} amount={} buffer_value={}",
@@ -160,7 +155,7 @@ async fn deploy_then_open() {
         hex::encode(<[u8; 32]>::from(constants.add_vkey)),
         hex::encode(<[u8; 32]>::from(constants.sub_vkey)),
         data.amount(),
-        decoded.output().value().lovelace(),
+        output.value().lovelace(),
     );
 
     assert_eq!(data.amount(), CHANNEL_AMOUNT_LOVELACE);
@@ -192,67 +187,57 @@ async fn adaptor_execute(
     unimplemented!("adaptor step is exercised in a separate test")
 }
 
-/// Submit a consumer-side transaction (open or close).
-async fn consumer_execute(
+/// Open `open`, paid for from the consumer's own utxos.
+async fn consumer_open(
     node: &Node,
     consumer_key: &SigningKey,
     host_address: &Address<kind::Any>,
-    opens: Vec<OpenIntent>,
-    intents: BTreeMap<Tag, Intent>,
+    open: Channel,
     params: &ProtocolParameters,
 ) -> anyhow::Result<Hash<32>> {
-    let network_parameters = NetworkParameters {
-        network_id: NetworkId::from(node.network()),
-        protocol_parameters: params.clone(),
-    };
-
-    let consumer_vk = consumer_key.to_verification_key();
+    let network_id = NetworkId::from(node.network());
     let host_address_shelley: Address<kind::Shelley> = match host_address.clone().as_shelley() {
         Some(addr) => addr,
         None => return Err(anyhow!("host_address must be Shelley")),
     };
-
-    let script_ref_utxos = node
+    let reference_utxo = node
         .utxos_at(
             &host_address_shelley.payment(),
             host_address_shelley.delegation().as_ref(),
         )
-        .await?;
-    let konduit_utxos: Vec<(Input, Output)> = node
-        .utxos_at(&Credential::from_script(KONDUIT_VALIDATOR.hash), None)
         .await?
         .into_iter()
-        .collect();
-    let wallet_address = consumer_key
-        .to_verification_key()
-        .to_address(NetworkId::from(node.network()));
-    let wallet_utxos = node
+        .find(|(_, output)| {
+            output
+                .script()
+                .is_some_and(|s| Hash::<28>::from(s) == KONDUIT_VALIDATOR.hash)
+        });
+    let wallet_address = consumer_key.to_verification_key().to_address(network_id);
+    let fuel: Utxos = node
         .utxos_at(
             &wallet_address.payment(),
             wallet_address.delegation().as_ref(),
         )
-        .await?;
+        .await?
+        .into_iter()
+        .filter(|(_, output)| output.script().is_none())
+        .collect::<BTreeMap<Input, Output>>();
 
-    let mut utxos: BTreeMap<Input, Output> = BTreeMap::new();
-    utxos.extend(script_ref_utxos);
-    utxos.extend(konduit_utxos);
-    utxos.extend(wallet_utxos);
+    let mut settings = Settings::new(NetworkParameters {
+        network_id,
+        protocol_parameters: params.clone(),
+    });
+    settings.reference_utxo = reference_utxo;
+    settings.change_address = Some(wallet_address.into());
+    let mut queue = Queue::new(settings);
+    queue.add_open(open);
 
-    if opens.is_empty() && utxos.is_empty() {
-        return Err(anyhow!("nothing to do"));
-    }
-
-    let mut tx = konduit_tx::consumer::tx(
-        &network_parameters,
-        &consumer_vk,
-        opens,
-        intents,
-        &utxos,
-        Bounds::around_now(
-            &ShelleySlotConfig::from(params),
-            Slot::new(Bounds::MARGIN_SLOTS),
-        ),
-    )?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let window = konduit_core::Duration::from_secs(30);
+    let interval = Interval::around(konduit_core::Duration(now), window, window);
+    let mut tx = queue.pick_and_build(interval, &fuel, &Utxos::new())?;
 
     tx.sign(consumer_key);
     let tx_id = tx.id();

@@ -66,10 +66,9 @@ cardano-connector.workspace = true
 cardano-wallet.workspace = true
 cardano-sdk.workspace = true
 http-client = { workspace = true, features = ["json", "cbor"] }
-konduit-core.workspace = true
+konduit-core = { workspace = true, features = ["cardano_sdk"] }
 minicbor.workspace = true
 konduit-l2-dto = { workspace = true, features = ["serde", "cbor"] }
-konduit-tx.workspace = true
 konduit-tx2.workspace = true
 log.workspace = true
 web-time.workspace = true

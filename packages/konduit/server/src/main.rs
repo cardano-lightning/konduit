@@ -1,7 +1,7 @@
 use clap::Parser;
 use konduit_l2_dto::info;
 use konduit_server::{admin, args, cln, index, server};
-use konduit_tx::InsufficientTotalGain;
+use konduit_tx2::claim::InsufficientTotalGain;
 use std::sync::Arc;
 use tokio::{sync::RwLock, time::interval};
 use tracing::Instrument;

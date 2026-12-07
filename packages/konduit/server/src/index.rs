@@ -14,7 +14,7 @@ use cardano_sdk::{Credential, Input, Output};
 use itertools::{EitherOrBoth::*, Itertools};
 use konduit_core::Keytag;
 use konduit_l2_dto::AdaptorChannelParameters;
-use konduit_tx::{ChannelUtxo, KONDUIT_VALIDATOR};
+use konduit_tx2::{Channel as L1Channel, KONDUIT_VALIDATOR};
 
 #[derive(Clone)]
 pub struct Index<Connector: CardanoConnector + Send + Sync + 'static> {
@@ -45,9 +45,8 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Index<Connector> {
         let tag_length = self.channel_parameters.tag_length;
         let own_vkey = self.channel_parameters.adaptor_key;
 
-        let candidates = utxos.iter().filter_map(|u| {
-            let u = ChannelUtxo::try_from(u).ok()?;
-            let channel = u.data();
+        let candidates = utxos.values().filter_map(|output| {
+            let channel = &L1Channel::try_from(output).ok()?;
             let c = channel.constants();
             // A consumer key no cheque can be claimed under is no backing.
             let opened = c.sub_vkey == own_vkey

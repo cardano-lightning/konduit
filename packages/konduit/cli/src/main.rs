@@ -1,3 +1,4 @@
+//! Abandoned: see README. Kept until `konduit-client` covers it; fix to build, don't extend.
 mod cardano;
 mod cmd;
 mod config;

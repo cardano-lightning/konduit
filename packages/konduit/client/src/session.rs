@@ -28,13 +28,10 @@ use crate::{
     book_keeper::BookKeeper,
     cache::{Cache, ChannelEntry, Info, L1Entry, L1Event, L2Entry, L2Event, Resolution},
     config::Config,
-    core::{
-        Address, Credential, Duration, Hash, Keytag, Lock, SquashBody, Tag,
-        address::kind,
-        consumer::{Intent, OpenIntent},
-    },
+    core::{Address, Credential, Duration, Hash, Keytag, Lock, SquashBody, Tag, address::kind},
     keyring::Keyring,
-    l1, l2,
+    l1::{self, Intent, OpenIntent},
+    l2,
     signer::Signer,
 };
 use anyhow::{Result, anyhow, bail};
@@ -312,7 +309,7 @@ where
             seen.insert(keytag.clone());
             statuses.push(ChannelStatus {
                 keytag,
-                tag: channel.tag().clone(),
+                tag: channel.constants().tag.clone(),
                 adaptor_key,
                 stage,
                 amount,
@@ -362,7 +359,7 @@ where
         let params = &info.channel_parameters;
         let open = OpenIntent {
             tag,
-            sub_vkey: params.adaptor_key.into(),
+            sub_vkey: params.adaptor_key,
             close_period: params.close_period,
             amount,
         };

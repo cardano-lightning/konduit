@@ -2,7 +2,7 @@ use crate::{common::metavar, env};
 use cardano_sdk::{Address, SigningKey, VerificationKey, address::kind};
 use konduit_core::Duration;
 use konduit_l2_dto::{AdaptorChannelParameters, info};
-use konduit_tx::KONDUIT_VALIDATOR;
+use konduit_tx2::KONDUIT_VALIDATOR;
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct CommonArgs {

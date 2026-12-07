@@ -281,6 +281,33 @@ mod verification_key {
             VerificationKey::from(verifying_key.0)
         }
     }
+
+    impl From<cardano_sdk::Signature> for Signature {
+        fn from(signature: cardano_sdk::Signature) -> Self {
+            Signature(signature.into())
+        }
+    }
+
+    impl From<Signature> for cardano_sdk::Signature {
+        fn from(signature: Signature) -> Self {
+            cardano_sdk::Signature::from(signature.0)
+        }
+    }
+
+    impl From<SigningKey> for cardano_sdk::SigningKey {
+        fn from(signing_key: SigningKey) -> Self {
+            cardano_sdk::SigningKey::from(signing_key.0)
+        }
+    }
+
+    /// Consumes the Cardano key, so the secret isn't left in a second allocation. The result
+    /// is as secret: never log or print it.
+    impl From<cardano_sdk::SigningKey> for SigningKey {
+        fn from(signing_key: cardano_sdk::SigningKey) -> Self {
+            // SAFETY: the bytes move into `SigningKey`, which owns them from here on.
+            SigningKey(unsafe { cardano_sdk::SigningKey::leak(signing_key) })
+        }
+    }
 }
 
 #[cfg(test)]

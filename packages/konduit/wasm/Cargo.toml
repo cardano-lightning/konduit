@@ -35,10 +35,10 @@ http-client = { workspace = true, features = ["gloo", "json", "cbor"] }
 js-sys.workspace = true
 konduit-client = { workspace = true, features = ["serde"] }
 konduit-rail.workspace = true
-konduit-core.workspace = true
+konduit-core = { workspace = true, features = ["cardano_sdk"] }
 konduit-l2-dto = { workspace = true, features = ["serde", "cbor"] }
 cln-dto = { workspace = true, features = ["serde", "cbor"] }
-konduit-tx.workspace = true
+konduit-tx2.workspace = true
 log.workspace = true
 minicbor.workspace = true
 serde_json.workspace = true

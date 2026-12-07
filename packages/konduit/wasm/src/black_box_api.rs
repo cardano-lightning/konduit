@@ -239,7 +239,7 @@ impl Konduit {
 
         let opens = vec![core::consumer::OpenIntent {
             tag: tag.clone(),
-            sub_vkey: adaptor_key.into(),
+            sub_vkey: adaptor_key,
             close_period,
             amount,
         }];

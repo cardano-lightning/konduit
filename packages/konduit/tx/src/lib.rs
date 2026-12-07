@@ -1,3 +1,4 @@
+//! Abandoned: only `konduit-cli` uses this; new code uses `konduit-tx2`. See README.
 /// Konduit validator
 mod validator;
 pub use validator::*;

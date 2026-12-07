@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, iter, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::Invoices;
 use crate::{
@@ -8,11 +8,16 @@ use crate::{
 use async_trait::async_trait;
 use cardano_connector::CardanoConnector;
 use cardano_sdk::{
-    Credential, Hash, Input, Output, ShelleySlotConfig, SigningKey, Slot, VerificationKey,
+    Credential, Hash, Input, Output, SigningKey, Transaction, VerificationKey,
+    transaction::state::ReadyForSigning,
 };
-use konduit_core::{Keytag, Lock, Secret};
+use konduit_core::{Keytag, Lock, Receipt, Secret};
 use konduit_rail::{Registry, commit};
-use konduit_tx::{Bounds, KONDUIT_VALIDATOR, NetworkParameters, adaptor::AdaptorPreferences};
+use konduit_tx2::{
+    Interval, KONDUIT_VALIDATOR, NetworkParameters, Queue,
+    claim::{self, Policy},
+    queue::Settings,
+};
 
 use super::{SyncApi, config::Config};
 
@@ -25,7 +30,7 @@ pub struct Service<Connector: CardanoConnector + Send + Sync + 'static> {
     cardano: Arc<Connector>,
     db: Arc<db::Db>,
     network_parameters: NetworkParameters,
-    tx_preferences: AdaptorPreferences,
+    tx_preferences: Policy,
     script_utxo: (Input, Output),
     wallet: SigningKey,
 }
@@ -207,24 +212,14 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
         // We are more likely to either:
         // - treat as confirmed something that will rollback
         // - use as an input a utxo that has already been spent.
-        let tip = iter::once(self.script_utxo.clone())
-            .chain(snapshot)
-            .chain(self.wallet_utxos().await?)
-            .collect::<BTreeMap<_, _>>();
-        let upper_bound = Bounds::around_now(
-            &ShelleySlotConfig::from(&self.network_parameters.protocol_parameters),
-            Slot::new(Bounds::MARGIN_SLOTS),
-        )
-        .upper
-        .expect("a validity window always has an upper bound");
-        let mut tx = match konduit_tx::adaptor::tx(
-            &self.network_parameters,
-            &self.tx_preferences,
-            &VerificationKey::from(&self.wallet),
-            &receipts,
-            &tip,
-            &upper_bound,
-        ) {
+        let fuel = self.wallet_utxos().await?;
+        // Claims need only an upper bound: a cheque must outlive it, and a respond must land
+        // before the close period is up. Short, to stay inside the node's ledger horizon.
+        let interval = Interval::upper(
+            crate::time::now()?
+                .saturating_add(konduit_core::Duration::from_secs(Self::CLAIM_WINDOW_SECS)),
+        );
+        let mut tx = match self.build_claim(&snapshot, &receipts, &fuel, interval) {
             Ok(tx) => tx,
             Err(err) => {
                 // Caller (the admin-sync ticker) decides how loudly to treat
@@ -238,6 +233,41 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
         self.cardano.submit(&tx).await?;
         tracing::info!("tx submitted {}", tx.id());
         Ok(())
+    }
+
+    /// How far ahead a claim tx stays valid, in seconds.
+    const CLAIM_WINDOW_SECS: u64 = 30;
+
+    /// The claim tx over `channels`, paid from `fuel`. Errs with [`claim::InsufficientTotalGain`] when
+    /// there's nothing worth claiming.
+    fn build_claim(
+        &self,
+        channels: &BTreeMap<Input, Output>,
+        receipts: &BTreeMap<Keytag, Receipt>,
+        fuel: &BTreeMap<Input, Output>,
+        interval: Interval,
+    ) -> anyhow::Result<Transaction<ReadyForSigning>> {
+        let mut settings = Settings::new(self.network_parameters.clone());
+        settings.reference_utxo = Some(self.script_utxo.clone());
+        settings.change_address = Some(
+            VerificationKey::from(&self.wallet)
+                .to_address(self.network_parameters.network_id)
+                .into(),
+        );
+        let mut queue = Queue::new(settings);
+        queue.replace_view(channels);
+
+        let adaptor = VerificationKey::from(&self.wallet).into();
+        for (input, want) in claim::claims(
+            queue.channels(),
+            &adaptor,
+            receipts,
+            &interval,
+            &self.tx_preferences,
+        )? {
+            queue.propose_input(input, want)?;
+        }
+        Ok(queue.pick_and_build(interval, fuel, &BTreeMap::new())?)
     }
 
     // Same reasoning as `claim`: periodic ticker, caller decides how to
@@ -267,7 +297,7 @@ mod tests {
         ProtocolParameters, PublicNetwork, SigningKey, Transaction, Value, address::kind,
         transaction::state,
     };
-    use konduit_tx::{KONDUIT_VALIDATOR, adaptor::AdaptorPreferences};
+    use konduit_tx2::{KONDUIT_VALIDATOR, claim::Policy};
     use std::{collections::BTreeMap, sync::Arc};
 
     struct FakeConnector {
@@ -330,7 +360,7 @@ mod tests {
         let wallet = SigningKey::from([7; 32]);
         Config {
             wallet: wallet.clone(),
-            tx_preferences: AdaptorPreferences {
+            tx_preferences: Policy {
                 min_single: 1,
                 min_total: 1,
             },

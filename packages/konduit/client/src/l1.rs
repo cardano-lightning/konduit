@@ -1,19 +1,40 @@
+//! The consumer's L1: find our channels, and step them with a [`Queue`].
+//!
+//! This is the io side: it reads the clock and the chain, and signs and submits. Deciding what
+//! goes in a tx is the queue's ([`konduit_tx2`] is sans-io).
+
 use crate::{
     core::{
-        Address, Bounds, Channel, Credential, Hash, Input, KONDUIT_VALIDATOR, NetworkId,
-        NetworkParameters, Output, Tag,
-        address::kind,
-        consumer::{self, Intent, OpenIntent},
+        Address, Channel, Credential, Hash, Input, KONDUIT_VALIDATOR, NetworkId, NetworkParameters,
+        Output, Tag, address::kind,
     },
     signer::Signer,
 };
 use anyhow::anyhow;
 use cardano_connector::CardanoConnector;
-use cardano_sdk::{ShelleySlotConfig, Slot};
 use cardano_wallet::Wallet;
-use konduit_core::VerifyingKey;
-use konduit_tx::{ChannelUtxo, Utxos, from_signature, from_verifying_key};
+use konduit_core::{Constants, Duration, Stage, VerifyingKey};
+use konduit_tx2::{
+    Interval, Queue,
+    queue::{Settings, Utxos},
+    step::Want,
+};
 use std::collections::BTreeMap;
+
+/// A channel to open.
+pub struct OpenIntent {
+    pub tag: Tag,
+    /// The adaptor's key.
+    pub sub_vkey: VerifyingKey,
+    pub close_period: Duration,
+    pub amount: u64,
+}
+
+/// What to do with an opened channel of ours.
+pub enum Intent {
+    Add(u64),
+    Close,
+}
 
 pub struct Client<'a, Connector: CardanoConnector> {
     connector: &'a Connector,
@@ -34,22 +55,20 @@ where
         own: impl Fn(&VerifyingKey) -> bool,
         stake_credential: Option<&Credential>,
     ) -> anyhow::Result<impl Iterator<Item = Channel>> {
-        let utxos_konduit = all_utxos_at(
+        let utxos = all_utxos_at(
             self.connector,
             &KONDUIT_VALIDATOR.to_credential(),
             stake_credential,
         )
         .await?;
-
-        let consumer_channels = utxos_konduit
-            .into_iter()
-            .filter_map(|u| ChannelUtxo::try_from(u).ok())
-            .filter(move |u| own(&u.data().constants().add_vkey))
-            .map(|u| u.data().to_owned());
-        Ok(consumer_channels)
+        Ok(utxos
+            .filter_map(|(_, output)| Channel::try_from(&output).ok())
+            .filter(move |channel| own(&channel.constants().add_vkey)))
     }
 
-    /// Execute the given intents on any compatible channel owned by `consumer`.
+    /// Opens `opens`, applies `intents` to `consumer`'s opened channels by tag, and steps on
+    /// whatever else of `consumer`'s the chain already allows: elapse a closed channel whose
+    /// close period is up, end or expire a responded one.
     ///
     /// `wallet` pays for it, and has nothing to do with `consumer` (though it may be the same
     /// key): it supplies the fuel, the collateral and the change address, adds its own witness,
@@ -63,32 +82,130 @@ where
         intents: BTreeMap<Tag, Intent>,
         script_deployment_address: &Address<kind::Shelley>,
     ) -> anyhow::Result<Hash<32>> {
+        let consumer_key = consumer.verifying_key();
+        let mut queue = self
+            .queue(wallet, stake_credential, script_deployment_address)
+            .await?;
+        queue.keep_if(|channel| channel.constants().add_vkey == consumer_key);
+
+        for (input, channel) in queue.channels().clone() {
+            let want = match channel.stage() {
+                Stage::Opened(..) => match intents.get(&channel.constants().tag) {
+                    Some(Intent::Add(amount)) => Want::Add { amount: *amount },
+                    Some(Intent::Close) => Want::Close,
+                    None => continue,
+                },
+                Stage::Closed(..) => Want::Elapse,
+                Stage::Responded(_, pendings) if pendings.is_empty() => Want::End,
+                Stage::Responded(..) => Want::Expire,
+            };
+            // A step the stage can't take now is not this tx's business.
+            let _ = queue.propose_input(input, want);
+        }
+        for open in opens {
+            let constants = Constants {
+                tag: open.tag,
+                add_vkey: consumer_key,
+                sub_vkey: open.sub_vkey,
+                close_period: open.close_period,
+            };
+            queue.add_open(Channel::new_open(None, constants, open.amount));
+        }
+
+        self.submit(queue, consumer, wallet).await
+    }
+
+    /// Adds `amount` lovelace to the channel of `consumer` with `tag`. Like [`Client::execute`],
+    /// it steps on whatever else of `consumer`'s the chain allows.
+    pub async fn add(
+        &self,
+        consumer: &impl Signer,
+        wallet: &impl Wallet,
+        stake_credential: Option<&Credential>,
+        tag: &Tag,
+        amount: u64,
+        script_deployment_address: &Address<kind::Shelley>,
+    ) -> anyhow::Result<Hash<32>> {
+        let consumer_key = consumer.verifying_key();
+        let matching = self
+            .channels(|key| key == &consumer_key, stake_credential)
+            .await?
+            .filter(|channel| &channel.constants().tag == tag)
+            .count();
+        match matching {
+            0 => return Err(anyhow!("no channel of ours with tag {tag} to add to")),
+            1 => {}
+            many => return Err(anyhow!("{many} channels match tag {tag}; expected one")),
+        }
+        self.execute(
+            consumer,
+            wallet,
+            stake_credential,
+            vec![],
+            BTreeMap::from([(tag.clone(), Intent::Add(amount))]),
+            script_deployment_address,
+        )
+        .await
+    }
+
+    /// A queue viewing the konduit channels, set up to be paid for by `wallet`.
+    async fn queue(
+        &self,
+        wallet: &impl Wallet,
+        stake_credential: Option<&Credential>,
+        script_deployment_address: &Address<kind::Shelley>,
+    ) -> anyhow::Result<Queue> {
         let network_parameters = NetworkParameters {
             network_id: NetworkId::from(self.connector.network()),
             protocol_parameters: self.connector.protocol_parameters().await?,
         };
-
-        let consumer_vk = from_verifying_key(consumer.verifying_key());
-
-        let utxos_script_ref = self
+        let reference_utxo = self
             .connector
             .utxos_at(
                 &script_deployment_address.payment(),
                 script_deployment_address.delegation().as_ref(),
             )
-            .await?;
-
-        let utxos_konduit = all_utxos_at(
+            .await?
+            .into_iter()
+            .find(|(_, output)| {
+                output
+                    .script()
+                    .is_some_and(|s| Hash::<28>::from(s) == KONDUIT_VALIDATOR.hash)
+            });
+        let view: Utxos = all_utxos_at(
             self.connector,
             &KONDUIT_VALIDATOR.to_credential(),
             stake_credential,
         )
         .await?
-        .collect::<Vec<_>>();
+        .collect();
 
-        if opens.is_empty() && utxos_konduit.is_empty() {
+        let mut settings = Settings::new(network_parameters);
+        settings.reference_utxo = reference_utxo;
+        settings.change_address = Some(wallet.change_address().await?);
+        let mut queue = Queue::new(settings);
+        queue.replace_view(&view);
+        Ok(queue)
+    }
+
+    /// Picks what's staged, builds it, has `wallet` and (if it must sign) `consumer` sign, and
+    /// submits through the wallet.
+    async fn submit(
+        &self,
+        mut queue: Queue,
+        consumer: &impl Signer,
+        wallet: &impl Wallet,
+    ) -> anyhow::Result<Hash<32>> {
+        if !queue.has_staged() {
             return Err(anyhow!("nothing to do"));
         }
+        queue.pick(window()).map_err(|e| match e {
+            konduit_tx2::queue::BuildError::Empty => {
+                anyhow!("nothing to do: no staged step is possible yet")
+            }
+            e => e.into(),
+        })?;
+        let signers = queue.picked_signers();
 
         let fuel = wallet
             .utxos(None)
@@ -96,42 +213,29 @@ where
             .ok_or_else(|| anyhow!("the wallet has nothing to pay with"))?;
         // What it puts up against a failing script: enough to cover the fee, which the fee buffer
         // stands in for until the transaction is built.
-        let collateral_amount = network_parameters
+        let collateral_amount = queue
+            .settings()
+            .network_parameters
             .protocol_parameters
-            .minimum_collateral(konduit_tx::tx::FEE_BUFFER);
-        let collateral = wallet.collateral(collateral_amount).await?.ok_or_else(|| {
-            anyhow!(
-                "the wallet has no collateral to put up: it needs ada-only UTxOs worth {collateral_amount} lovelace"
-            )
-        })?;
-        let change_address = wallet.change_address().await?;
-
-        let channels_and_script: Utxos = std::iter::empty()
-            .chain(utxos_script_ref)
-            .chain(utxos_konduit)
-            .collect();
-
-        let mut tx = consumer::tx_with(
-            &network_parameters,
-            &consumer_vk,
-            change_address,
-            &fuel,
-            &collateral,
-            opens,
-            intents,
-            &channels_and_script,
-            Bounds::around_now(
-                &ShelleySlotConfig::from(&network_parameters.protocol_parameters),
-                Slot::new(Bounds::MARGIN_SLOTS),
-            ),
-        )?;
+            .minimum_collateral(queue.settings().build_config.fee_buffer);
+        let collateral = if queue.picked_wills().is_empty() {
+            Utxos::new()
+        } else {
+            wallet.collateral(collateral_amount).await?.ok_or_else(|| {
+                anyhow!(
+                    "the wallet has no collateral to put up: it needs ada-only UTxOs worth {collateral_amount} lovelace"
+                )
+            })?
+        };
+        let mut tx = queue.build(&fuel, &collateral)?;
 
         // A witness doesn't change the transaction's id, so both sign the same bytes.
         let (wallet_vk, wallet_signature) = wallet.sign_tx(&tx).await?;
         tx.add_witness(wallet_vk, wallet_signature);
-        if wallet_vk != consumer_vk {
+        let consumer_vk: cardano_sdk::VerificationKey = consumer.verifying_key().into();
+        if wallet_vk != consumer_vk && signers.contains(&consumer_vk) {
             let signature = consumer.sign(tx.id().as_ref()).await?;
-            tx.add_witness(consumer_vk, from_signature(signature));
+            tx.add_witness(consumer_vk, cardano_sdk::Signature::from(signature));
         }
 
         Ok(wallet.submit(&tx).await?)
@@ -163,104 +267,12 @@ async fn all_utxos_at<Connector: CardanoConnector>(
 /// and a tx whose upper bound is past it is rejected with `PastHorizon`.
 const WINDOW_SECS: u64 = 30;
 
-impl<'a, Connector> Client<'a, Connector>
-where
-    Connector: CardanoConnector,
-{
-    /// Adds `amount` lovelace to the channel of `consumer` with `tag`, built the `konduit-tx2`
-    /// way: scan the chain for channels, stage a `Want::Add` against the one we mean, then build
-    /// from the staged tx. Nothing here is interactive.
-    ///
-    /// `wallet` pays (fuel, collateral, change) and submits; `consumer` adds the witness for the
-    /// channel. They may be the same key.
-    pub async fn add(
-        &self,
-        consumer: &impl Signer,
-        wallet: &impl Wallet,
-        stake_credential: Option<&Credential>,
-        tag: &Tag,
-        amount: u64,
-        script_deployment_address: &Address<kind::Shelley>,
-    ) -> anyhow::Result<Hash<32>> {
-        use konduit_tx2::{Channel as Channel2, NetworkParameters as Params, StagedTx, step::Want};
-
-        let network_id = NetworkId::from(self.connector.network());
-        let params = Params {
-            network_id,
-            protocol_parameters: self.connector.protocol_parameters().await?,
-        };
-        let consumer_key = consumer.verifying_key();
-
-        // What is on chain: the channels, and the reference script they are spent with.
-        let utxos: BTreeMap<Input, Output> = all_utxos_at(
-            self.connector,
-            &KONDUIT_VALIDATOR.to_credential(),
-            stake_credential,
-        )
-        .await?
-        .collect();
-        let reference = self
-            .connector
-            .utxos_at(
-                &script_deployment_address.payment(),
-                script_deployment_address.delegation().as_ref(),
-            )
-            .await?
-            .into_iter()
-            .find(|(_, output)| {
-                output
-                    .script()
-                    .is_some_and(|s| Hash::<28>::from(s) == KONDUIT_VALIDATOR.hash)
-            })
-            .ok_or_else(|| anyhow!("no konduit reference script at {script_deployment_address}"))?;
-
-        let channels: BTreeMap<Input, Channel2> = utxos
-            .iter()
-            .filter_map(|(input, output)| {
-                Channel2::try_from(output).ok().map(|c| (input.clone(), c))
-            })
-            .filter(|(_, c)| c.constants().add_vkey == consumer_key && &c.constants().tag == tag)
-            .collect();
-        let input = match channels.keys().collect::<Vec<_>>().as_slice() {
-            [] => return Err(anyhow!("no channel of ours with tag {tag} to add to")),
-            [one] => (*one).clone(),
-            many => {
-                return Err(anyhow!(
-                    "{} channels match tag {tag}; expected one",
-                    many.len()
-                ));
-            }
-        };
-
-        let mut staged = StagedTx::new(network_id, window(), channels);
-        staged.want(input, Want::Add { amount })?;
-        let signers = staged.signers();
-
-        let fuel = wallet
-            .utxos(None)
-            .await?
-            .ok_or_else(|| anyhow!("the wallet has nothing to pay with"))?;
-        let change_address = wallet.change_address().await?;
-        let mut tx = staged.build(&utxos, &params, Some(&reference), change_address, &fuel)?;
-
-        // A witness doesn't change the transaction's id, so both sign the same bytes.
-        let (wallet_vk, wallet_signature) = wallet.sign_tx(&tx).await?;
-        tx.add_witness(wallet_vk, wallet_signature);
-        let consumer_vk = from_verifying_key(consumer_key);
-        if wallet_vk != consumer_vk && signers.contains(&consumer_vk) {
-            let signature = consumer.sign(tx.id().as_ref()).await?;
-            tx.add_witness(consumer_vk, from_signature(signature));
-        }
-
-        Ok(wallet.submit(&tx).await?)
-    }
-}
-
-/// Valid from `WINDOW_SECS` ago until `WINDOW_SECS` from now.
-fn window() -> konduit_tx2::Interval {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+/// Valid from `WINDOW_SECS` ago until `WINDOW_SECS` from now. `web_time`, not `std::time`:
+/// the latter panics in the browser.
+fn window() -> Interval {
+    let now = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .unwrap_or_default();
-    let window = konduit_core::Duration::from_secs(WINDOW_SECS);
-    konduit_tx2::Interval::around(konduit_core::Duration(now), window, window)
+    let window = Duration::from_secs(WINDOW_SECS);
+    Interval::around(Duration(now), window, window)
 }

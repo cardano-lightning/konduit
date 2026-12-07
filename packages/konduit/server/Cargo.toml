@@ -30,12 +30,12 @@ dotenvy.workspace = true
 fx-client = { workspace = true, features = ["cli", "namespaced"] }
 hex.workspace = true
 humantime.workspace = true
-konduit-core = { workspace = true, features = ["serde"] }
+konduit-core = { workspace = true, features = ["serde", "cardano_sdk"] }
 konduit-l1-dto = { workspace = true, features = ["serde", "cbor"] }
 konduit-l2-dto = { workspace = true, features = ["serde", "cbor"] }
 konduit-rail.workspace = true
 rand.workspace = true
-konduit-tx.workspace = true
+konduit-tx2.workspace = true
 minicbor.workspace = true
 redb.workspace = true
 serde.workspace = true

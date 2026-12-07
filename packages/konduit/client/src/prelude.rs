@@ -3,5 +3,5 @@
 pub mod core {
     pub use cardano_sdk::{Address, Credential, Hash, Input, NetworkId, Output, address};
     pub use konduit_core::{ChequeBody, Duration, Keytag, Lock, Locked, Squash, SquashBody, Tag};
-    pub use konduit_tx::{Bounds, Channel, KONDUIT_VALIDATOR, NetworkParameters, consumer};
+    pub use konduit_tx2::{Channel, KONDUIT_VALIDATOR, NetworkParameters};
 }

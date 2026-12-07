@@ -24,8 +24,8 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-konduit-core.workspace = true
-konduit-tx.workspace = true
+konduit-core = { workspace = true, features = ["cardano_sdk"] }
+konduit-tx2.workspace = true
 
 [[example]]
 name = "smoke"

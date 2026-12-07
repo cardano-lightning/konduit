@@ -41,12 +41,18 @@ mod prelude {
             VerificationKey, WithNetworkId, address, cbor,
         };
         pub use cln_dto::invoice;
+        pub use konduit_client::l1 as consumer;
         pub use konduit_core::{Duration, Keytag, Lock, Receipt, SquashBody, Stage, Tag};
         pub use konduit_l2_dto::{AdaptorChannelParameters, commit, info, quote, receipt, squash};
-        pub use konduit_tx::{
-            Channel, MIN_ADA_BUFFER, consumer, from_signature, from_signing_key,
-            from_verifying_key, to_signature, to_signing_key, to_verifying_key,
-        };
+        pub use konduit_tx2::{Channel, MIN_ADA_BUFFER};
+
+        pub fn to_verifying_key(key: VerificationKey) -> konduit_core::VerifyingKey {
+            key.into()
+        }
+
+        pub fn from_verifying_key(key: konduit_core::VerifyingKey) -> VerificationKey {
+            key.into()
+        }
         // NOTE: 'funny enough', #[wasm_bindgen] explicitly uses core::borrow for some of the
         // automatic derivations... which means that if we override core, we run into funny
         // problems.
