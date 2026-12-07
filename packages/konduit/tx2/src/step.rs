@@ -166,6 +166,38 @@ impl Will {
         }
     }
 
+    /// What the adaptor takes out of the channel: `Sub`, `Respond` and `Unlock` gain; every
+    /// other step 0.
+    pub fn gain(&self) -> u64 {
+        match self {
+            Will::Cont {
+                step:
+                    WillCont::Sub { gain, .. }
+                    | WillCont::Respond { gain, .. }
+                    | WillCont::Unlock { gain, .. },
+                ..
+            } => *gain,
+            _ => 0,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Will::Cont { step, .. } => match step {
+                WillCont::Add { .. } => "Add",
+                WillCont::Sub { .. } => "Sub",
+                WillCont::Close => "Close",
+                WillCont::Respond { .. } => "Respond",
+                WillCont::Unlock { .. } => "Unlock",
+                WillCont::Expire { .. } => "Expire",
+            },
+            Will::Eol { step } => match step {
+                WillEol::End => "End",
+                WillEol::Elapse { .. } => "Elapse",
+            },
+        }
+    }
+
     pub fn signer(&self, constants: &Constants) -> VerifyingKey {
         if self.is_adaptor() {
             constants.sub_vkey

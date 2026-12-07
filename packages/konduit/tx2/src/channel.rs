@@ -4,8 +4,8 @@ use minicbor::{Decode, Encode};
 
 use cardano_sdk::{Credential, Output, Value};
 use konduit_core::{
-    Cheque, Constants, Datum, Duration, Lock, Pending, Secret, Squash, Stage, Unlocked, Unpend,
-    Used,
+    Cheque, Constants, Datum, Duration, Keytag, Lock, Pending, Secret, Squash, Stage, Unlocked,
+    Unpend, Used,
 };
 
 use crate::{
@@ -204,6 +204,11 @@ impl Channel {
 
     pub fn constants(&self) -> &Constants {
         &self.constants
+    }
+
+    /// The channel's identity across steps: consumer key and tag.
+    pub fn keytag(&self) -> Keytag {
+        Keytag::new(&self.constants.add_vkey, &self.constants.tag)
     }
 
     pub fn currency(&self) -> &Currency {
