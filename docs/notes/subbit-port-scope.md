@@ -320,10 +320,12 @@ and so are `dotenvy` and the clap `env =` args (whose cascade never worked).
   check the ed25519 edge cases (see "Progress", A).
 - **`max_tx_size` from the chain** (2026-12-07). Config with a default since B; `cardano-sdk`'s
   `ProtocolParameters` doesn't expose it, and reading it means touching every connector.
-- **Surfacing version** (2026-12-07, user). `konduit-build-info`'s `<version> (<git hash>)` should
-  appear as `--version` and `-v` in every CLI (clap gives `-V` only today), at `/health` in every
-  API (the server has no `/health` yet), and as `version()` from wasm (needs the hash at wasm
-  build time: `emit()` in the wasm crate's `build.rs`, or `GIT_HASH` from the flake).
+- **Surfacing version** (2026-12-07, user). Done: `<version> (<git hash>)` from
+  `konduit-build-info` is `--version`, `-v` and `-V` in the server, indexer and client-cli
+  (`version_arg()`, feature `clap`, replaces clap's flag), `GET /health` on the server
+  (`{"version": ...}`, always JSON, not logged; the devnet readiness probe uses it now), and
+  `version()` from wasm (`emit()` in its `build.rs`; CI and the Makefile build from a checkout).
+  The abandoned `konduit-cli` and the util CLIs (kupo-client, fx-client, ...) left as they are.
 - **Devnet wallet funding as a oneshot process** (2026-12-07, user). Done, not live-tested:
   `scripts/fund-demo-wallets.sh`, run by the `fund-demo-wallets` process (after
   `publish-reference-script`, which also spends from the faucet); re-fire with

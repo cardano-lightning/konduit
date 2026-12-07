@@ -82,7 +82,8 @@ process-compose, NixOS modules and the remote scripts are changed, untested.
 - Verify `l1 close` and `l1 step` against the remote devnet (`open` and `add` work).
 - Exercise the server's claims (now `konduit-claim`) on the devnet once pc runs this branch:
   a sub, a respond after close (waits for the index to drop the backing), and a tx that dies.
-- Todo: surfacing version: `--version`/`-v` in CLIs, `/health` in APIs, `version()` in wasm.
+- Surfacing version done (`-v`, `/health`, wasm `version()`): `/health` is untested live; the
+  devnet readiness probe now hits it, so pc needs this branch's server.
 - Todo: devnet wallet funding from the faucet as a re-fireable process-compose oneshot (open:
   skip the already-funded check?). See the scope doc backlog.
 - Todo: `konduit-telemetry`, like `subbit-telemetry` but with disciplined content (see the scope
