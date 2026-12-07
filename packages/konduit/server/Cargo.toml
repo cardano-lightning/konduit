@@ -33,6 +33,7 @@ humantime.workspace = true
 konduit-core = { workspace = true, features = ["serde", "cardano_sdk"] }
 konduit-l1-dto = { workspace = true, features = ["serde", "cbor"] }
 konduit-l2-dto = { workspace = true, features = ["serde", "cbor"] }
+konduit-claim.workspace = true
 konduit-rail.workspace = true
 rand.workspace = true
 konduit-tx2.workspace = true
@@ -54,4 +55,3 @@ proptest = { workspace = true, default-features = false, features = [
 ] }
 proptest-derive.workspace = true
 tokio.workspace = true
-tempfile = "3.27.0"

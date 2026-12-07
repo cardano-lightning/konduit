@@ -18,8 +18,6 @@ pub use channel::Channel;
 pub mod queue;
 pub use queue::{Queue, Ref};
 
-pub mod claim;
-
 pub mod plain;
 
 pub mod step;
@@ -32,5 +30,6 @@ pub use validator::*;
 
 mod cbor_box;
 
-#[cfg(test)]
-mod fixtures;
+/// Test fixtures: keys, channels as utxos, a wallet; for this crate's tests and its users'.
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixtures;

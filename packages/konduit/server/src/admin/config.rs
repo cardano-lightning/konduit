@@ -1,10 +1,10 @@
 use crate::common;
 use cardano_sdk::{Address, SigningKey, address::kind};
-use konduit_tx2::claim::Policy;
+use konduit_claim::{decide, state};
 
 pub struct Config {
     pub wallet: SigningKey,
-    pub tx_preferences: Policy,
+    pub claim: state::Config,
     pub host_address: Address<kind::Shelley>,
 }
 
@@ -15,13 +15,18 @@ impl Config {
             host_address,
             ..
         } = common;
-        let tx_preferences = Policy {
-            min_single: admin.min_single,
-            min_total: admin.min_total,
+        let claim = state::Config {
+            decide: decide::Config {
+                min_single: admin.min_single,
+                min_total: admin.min_total,
+                panic_respond: crate::time::to_konduit_duration(admin.panic_respond),
+            },
+            window: state::Config::DEFAULT_WINDOW,
+            grace: state::Config::DEFAULT_GRACE,
         };
         Self {
             wallet,
-            tx_preferences,
+            claim,
             host_address,
         }
     }

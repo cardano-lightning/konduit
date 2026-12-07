@@ -1,0 +1,23 @@
+[package]
+name = "konduit-claim"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cardano-connector.workspace = true
+cardano-sdk.workspace = true
+konduit-core = { workspace = true, features = ["cardano_sdk"] }
+konduit-tx2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+konduit-tx2 = { workspace = true, features = ["fixtures"] }
+tokio.workspace = true

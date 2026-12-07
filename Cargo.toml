@@ -20,6 +20,7 @@ members = [
   "packages/util/powdos",
   "packages/util/problem-details-derive",
   "packages/util/problem-details",
+  "packages/konduit/claim",
   "packages/konduit/cli",                 # ABANDONED, with konduit-tx: see its README
   "packages/konduit/conformance",
   "packages/konduit/client",
@@ -151,6 +152,7 @@ cardano-sdk = { path = "packages/cardano/sdk", default-features = false }
 cobbl3 = { path = "packages/util/cobbl3", default-features = false }
 fx-client = { path = "packages/util/fx-client", default-features = false }
 http-client = { path = "packages/util/http-client", default-features = false }
+konduit-claim = { path = "packages/konduit/claim" }
 konduit-client = { path = "packages/konduit/client", default-features = false }
 konduit-core = { path = "packages/konduit/core", default-features = false }
 konduit-l1-dto = { path = "packages/konduit/l1-dto", default-features = false }

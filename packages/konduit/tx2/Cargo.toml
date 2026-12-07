@@ -23,4 +23,5 @@ serde = { workspace = true, optional = true }
 
 [features]
 default = ["serde"]
+fixtures = []
 serde = ["dep:serde", "konduit-core/serde", "cardano-sdk/serde"]

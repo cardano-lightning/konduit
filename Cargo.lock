@@ -2646,6 +2646,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "konduit-claim"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "cardano-connector",
+ "cardano-sdk",
+ "konduit-core",
+ "konduit-tx2",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
 name = "konduit-cli"
 version = "0.0.0"
 dependencies = [
@@ -2815,6 +2828,7 @@ dependencies = [
  "hex",
  "humantime",
  "itertools 0.14.0",
+ "konduit-claim",
  "konduit-core",
  "konduit-l1-dto",
  "konduit-l2-dto",
@@ -2827,7 +2841,6 @@ dependencies = [
  "redb",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
