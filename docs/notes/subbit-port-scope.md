@@ -149,6 +149,7 @@ backend (memory `subbit-port`), but makes it Floe's shape rather than today's co
    stays off the hot path. Konduit's admin also handles unlocks/secrets with rails: same split?
    Decided 2026-12-07: claims are a lib (`konduit-claim`) the server runs for now, its own process
    later. Unlocks are a separate process too, in a later pass.
+   Next priority (2026-12-07): B, config layering with figment and `_file` secrets.
 7. **Separate index service or in-process?** Subbit runs `subbit-index` as a service the gate
    and console pull from, or in-process in Floe mode. Konduit has one server plus an unused
    indexer. Pick one before J.
