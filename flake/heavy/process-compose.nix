@@ -513,7 +513,8 @@ in
         # Genesis can only carry the original 251 PlutusV3 cost parameters, so
         # the full model is voted in after start (~7 min). Scripts using newer
         # builtins (Aiken's Value builtins, e.g. unValueData) fail with an
-        # OutOfExError until this completes. Nothing waits on it.
+        # OutOfExError until this completes. The servers wait for it: their
+        # claimer reads the cost model once, at start.
         enact-plutusv3-cost-model = {
           depends_on."initialize-testnet".condition = "process_healthy";
           command = "bash \"$ROOT_DIR/flake/heavy/scripts/enact-plutusv3-cost-model.sh\"";
@@ -578,6 +579,8 @@ in
             "validate-dev-env".condition = "process_completed_successfully";
             "initialize-testnet".condition = "process_healthy";
             "publish-reference-script".condition = "process_completed_successfully";
+            # The claimer reads the protocol parameters once, at start.
+            "enact-plutusv3-cost-model".condition = "process_completed_successfully";
             "kupo-utxo".condition = "process_healthy";
             "cln-demo-configs".condition = "process_completed_successfully";
           };
@@ -613,6 +616,8 @@ in
             "validate-bln-config".condition = "process_completed_successfully";
             "initialize-testnet".condition = "process_healthy";
             "publish-reference-script".condition = "process_completed_successfully";
+            # The claimer reads the protocol parameters once, at start.
+            "enact-plutusv3-cost-model".condition = "process_completed_successfully";
             "kupo-utxo".condition = "process_healthy";
             "cln-demo-configs".condition = "process_completed_successfully";
             "konduit-server-merchant".condition = "process_healthy";

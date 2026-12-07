@@ -118,7 +118,10 @@ done
 
 step "channel totals"
 after=$(squash "$GATEWAY" | jq -r '(.. | objects | select(has("current")) | .current.body.amount) // empty' | head -1)
-exp=$(( (DO_CLN * 21000) + (DO_BLN * 1010000) ))
+# Flat fee per hop from each adaptor's /info: cln pays both hops, bln only the gateway's.
+gfee=$(curl -sf -m 5 "$GATEWAY/info" | jq -r .tos.flat_fee)
+mfee=$(curl -sf -m 5 "$MERCHANT/info" | jq -r .tos.flat_fee)
+exp=$(( DO_CLN * (1000 + gfee + mfee) + DO_BLN * (1000000 + gfee) ))
 echo "consumer->gateway: $before -> $after (expected +$exp)"
 if [ -n "$before" ] && [ -n "$after" ]; then
   [ $((after - before)) -ge "$exp" ] || fail "total moved by $((after - before)), expected >= $exp"
