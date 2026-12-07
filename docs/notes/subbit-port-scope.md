@@ -186,7 +186,7 @@ can't show agreement with the chain on these cases. amaru-uplc 0.6.0 fixes it (d
 builds on nightly, and it unconditionally enables bumpalo's `allocator_api`, so it fails on our
 stable toolchain. `pragma-org/uplc` main is 0.4.0, still on cryptoxide. There is no 0.5. Options:
 (1) move conformance out of the workspace onto amaru's nightly; (2) ask amaru to put
-`allocator_api` behind a feature, then bump; (3) stay on 0.3.0 meanwhile. Undecided; leaning 3+2.
+`allocator_api` behind a feature, then bump; (3) stay on 0.3.0 meanwhile. Backlogged 2026-12-07 (see "Backlog").
 
 ### Tooling (2026-12-07, `8e56100`)
 
@@ -194,7 +194,14 @@ stable toolchain. `pragma-org/uplc` main is 0.4.0, still on cryptoxide. There is
 - clippy is a git-hooks.nix hook, using `config.rust-project.toolchain` for cargo and clippy via
   `packageOverrides` (replaces the old `my-clippy`). The flake is the source of truth. CI's clippy
   flags (`--workspace --all-targets -D warnings`) differ from the hook's (`--all-features`), knowingly.
-- CI cargo-machete bumped v0.7.0 → v0.9.2 to match nixpkgs. The machete hook only fires on `.toml`
-  changes. Widening it to `.rs` is undecided.
+- CI cargo-machete bumped v0.7.0 → v0.9.2 to match nixpkgs. The machete hook fires on `.rs` and `.toml`
+  changes (`e7367ef`). git-hooks.nix has no built-in machete hook (checked the pin and master), so
+  it stays custom.
 - `nix build .#checks.x86_64-linux.treefmt` fails on 3 `.ts` files and 1 `.md` file prettier would
   reformat. This predates the change.
+
+## 6. Backlog
+
+- **amaru-uplc ≥ 0.6 for conformance** (2026-12-07). Stay on 0.3.0. Bump once amaru-uplc builds on
+  stable, e.g. if amaru puts bumpalo's `allocator_api` behind a feature. Until then conformance can't
+  check the ed25519 edge cases (see "Progress", A).

@@ -56,7 +56,7 @@ format changed (now a `ChequeBook`), so books saved by older builds won't load.
   disagree with the adaptor's squash.
 - Verify `l1 close` and `l1 step` against the remote devnet (`open` and `add` work).
 - Re-run the remote devnet scripts after the 2026-12-07 signature tightening (not yet run).
-- Conformance can't check ed25519 edge cases until amaru-uplc ≥ 0.6 builds on stable.
+- Backlog: conformance can't check ed25519 edge cases until amaru-uplc ≥ 0.6 builds on stable.
 
 ## Concerns
 
