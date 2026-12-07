@@ -189,7 +189,7 @@
                 name = "cargo-machete";
                 description = "Check for unused dependencies";
                 entry = "${pkgs.cargo-machete}/bin/cargo-machete ./";
-                files = "\\.toml$";
+                files = "\\.(rs|toml)$";
                 pass_filenames = false;
               };
             };

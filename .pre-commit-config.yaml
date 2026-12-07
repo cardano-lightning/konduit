@@ -12,7 +12,7 @@
           "exclude": "^$",
           "exclude_types": [],
           "fail_fast": false,
-          "files": "\\.toml$",
+          "files": "\\.(rs|toml)$",
           "id": "cargo-machete",
           "language": "system",
           "name": "cargo-machete",
