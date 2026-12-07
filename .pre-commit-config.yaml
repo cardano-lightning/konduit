@@ -28,9 +28,31 @@
           "verbose": false
         },
         {
+          "always_run": false,
+          "args": [],
+          "entry": "cargo-clippy clippy  --offline --all-features  --  ",
+          "exclude": "^$",
+          "exclude_types": [],
+          "fail_fast": false,
+          "files": "\\.rs$",
+          "id": "clippy",
+          "language": "system",
+          "name": "clippy",
+          "pass_filenames": false,
+          "require_serial": false,
+          "stages": [
+            "pre-commit"
+          ],
+          "types": [
+            "file"
+          ],
+          "types_or": [],
+          "verbose": false
+        },
+        {
           "always_run": true,
           "args": [],
-          "entry": "sh -c '\n  if [ -f .nix-prek-config.yaml ]; then\n    # PRE-COMMIT\n    grep -v \"^#\" .nix-prek-config.yaml | jq \".repos[].hooks[].entry |= gsub(\\\"/nix/store/[^/]+/bin/\\\"; \\\"\\\")\" > .pre-commit-config.yaml\n    git add .pre-commit-config.yaml\n    # TREEFMT\n    sed \"s|/nix/store/[^/]*/bin/||g\" /nix/store/cbbbr4j947f35q238vwy59cmwr3sky77-treefmt.toml > treefmt.toml\n    git add treefmt.toml\n  fi\n'\n",
+          "entry": "sh -c '\n  if [ -f .nix-prek-config.yaml ]; then\n    # PRE-COMMIT\n    grep -v \"^#\" .nix-prek-config.yaml | jq \".repos[].hooks[].entry |= gsub(\\\"/nix/store/[^/]+/bin/\\\"; \\\"\\\")\" > .pre-commit-config.yaml\n    git add .pre-commit-config.yaml\n    # TREEFMT\n    sed \"s|/nix/store/[^/]*/bin/||g\" /nix/store/3sqx9rclxjpxvdjs1wzqhyj4vd5bngm5-treefmt.toml > treefmt.toml\n    git add treefmt.toml\n  fi\n'\n",
           "exclude": "^$",
           "exclude_types": [],
           "fail_fast": false,

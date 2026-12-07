@@ -130,10 +130,10 @@
           # Generated files. Formatting these breaks pre-commit hooks.
           settings.excludes = ["treefmt.toml" ".pre-commit-config.yaml"];
           programs = {
-            # aiken = {
-            #   enable = true;
-            #   package = inputs'.aiken.packages.aiken;
-            # };
+            aiken = {
+              enable = true;
+              package = inputs'.aiken.packages.aiken;
+            };
             alejandra.enable = true;
             prettier.enable = true;
             rustfmt.enable = true;
@@ -174,15 +174,16 @@
                 pass_filenames = false;
                 always_run = true;
               };
-              # # Transitive deps mean default clippy ends up using a different cargo.
-              # FIXME :: Is this now sorted??
-              # my-clippy = {
-              #   enable = true;
-              #   name = "clippy";
-              #   description = "Run clippy";
-              #   entry = "${config.rust-project.toolchain}/bin/cargo-clippy -- --manifest-path Cargo.toml";
-              #   pass_filenames = false;
-              # };
+              # The project toolchain (rust-toolchain.toml), not nixpkgs'
+              # cargo/clippy, which may differ from what builds the workspace.
+              clippy = {
+                enable = true;
+                packageOverrides = {
+                  cargo = config.rust-project.toolchain;
+                  clippy = config.rust-project.toolchain;
+                };
+                settings.allFeatures = true;
+              };
               cargo-machete = {
                 enable = true;
                 name = "cargo-machete";
