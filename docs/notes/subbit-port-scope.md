@@ -320,6 +320,10 @@ and so are `dotenvy` and the clap `env =` args (whose cascade never worked).
   check the ed25519 edge cases (see "Progress", A).
 - **`max_tx_size` from the chain** (2026-12-07). Config with a default since B; `cardano-sdk`'s
   `ProtocolParameters` doesn't expose it, and reading it means touching every connector.
+- **Surfacing version** (2026-12-07, user). `konduit-build-info`'s `<version> (<git hash>)` should
+  appear as `--version` and `-v` in every CLI (clap gives `-V` only today), at `/health` in every
+  API (the server has no `/health` yet), and as `version()` from wasm (needs the hash at wasm
+  build time: `emit()` in the wasm crate's `build.rs`, or `GIT_HASH` from the flake).
 - **Devnet wallet funding as a oneshot process** (2026-12-07, user). Fund the demo wallets
   (consumer, gateway, merchant) from the faucet in a process-compose oneshot, rather than by
   hand or inside `smoke-dual-rail.sh` (`scripts/fund-cln-wallets.sh` today; the admin wallet is
