@@ -68,8 +68,7 @@ submit() {
     --tx-body-file "$WORK/$name.txbody" "${sign[@]}" --out-file "$WORK/$name.tx"
   cardano-cli conway transaction submit "${net[@]}" --tx-file "$WORK/$name.tx"
   # Wait for the input to be spent, so the next tx sees the change.
-  local i
-  for i in $(seq 60); do
+  for _ in $(seq 60); do
     cardano-cli conway query utxo --tx-in "$txin" "${net[@]}" --output-json | jq -e 'length == 0' >/dev/null && return 0
     sleep 2
   done

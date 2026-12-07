@@ -1,222 +1,99 @@
 #!/usr/bin/env bash
-# Funds the three CLN demo wallets (consumer, gateway, merchant) from the
-# faucet of an already-running `process-compose-dev-env`, and prints what
-# each participant needs to open its own channel by hand.
+# Funds the demo wallets (fund-demo-wallets.sh) and prints, as `export` lines,
+# what opening the demo channels needs: chain connection, wallet keys and
+# addresses, server urls, tags, and ready-made --open CSVs (adaptor key and
+# close period from each server's /info). Also written to
+# $KONDUIT_CONFIGS_DIR/cln-channels.env. Opens nothing.
 #
-# This opens nothing. Channel opens are left to you, one konduit-cli call
-# per participant, so each party's open is its own deliberate act. What
-# this script does is the part you cannot do by hand: it moves faucet
-# money, and it resolves the three values an open needs that aren't
-# guessable — the counterparty's adaptor sub-key and close-period (pulled
-# live from that server's own /info, the one place they're guaranteed
-# correct) and the reference-script host address.
+#   eval "$(flake/heavy/scripts/fund-cln-wallets.sh [--print-only])"
 #
-# Each party's wallet key is read from the `.env.<role>` that
-# cln-demo-configs wrote alongside its CLN TOML (see
-# packages/cln/rail/examples/consumer_gateway_merchant.rs) — the same key
-# that party's konduit-server uses as KONDUIT_SIGNING_KEY, so the on-chain
-# channel's identity always lines up with the key its CLN context signs
-# commits with.
-#
-# Output discipline: stdout is nothing but `export` lines, so it can be
-# sourced or eval'd; the narration and the suggested commands go to
-# stderr. The same exports are written to $KONDUIT_CONFIGS_DIR/cln-channels.env.
-#
-# Usage:
-#   flake/heavy/scripts/fund-cln-wallets.sh              # fund, then print
-#   eval "$(flake/heavy/scripts/fund-cln-wallets.sh)"    # ... and load into this shell
-#   source "$KONDUIT_CONFIGS_DIR/cln-channels.env"       # reload later, no funding
-#   flake/heavy/scripts/fund-cln-wallets.sh --print-only # resolve and print, fund nothing
-#
-# Env knobs:
-#   CHANNEL_ADA (default 10)  amount the printed opens carry
-#   TAG_SUFFIX  (default "")  appended to both tag names, so the same keys
-#                             can open further channels: TAG_SUFFIX=-2 gives
-#                             consumer-gateway-2 / gateway-merchant-2
-#   CONSUMER_GATEWAY_TAG_ASCII / GATEWAY_MERCHANT_TAG_ASCII
-#                             override a tag name outright
-#   WALLET_MIN_LOVELACE, WALLET_FUNDS  passed on to fund-demo-wallets.sh
-#
-# Only the default tag names are wired into the CLN rail configs, so channels
-# on other tags are ordinary Konduit channels that the CLN demo won't route
-# through.
+# Knobs: CHANNEL_ADA (10), TAG_SUFFIX (""), CONSUMER_GATEWAY_TAG_ASCII,
+# GATEWAY_MERCHANT_TAG_ASCII. Only the default tags are wired into the cln rail.
 set -euo pipefail
 
-: "${CARDANO_NODE_SOCKET_PATH:?}"
-: "${CARDANO_NODE_NETWORK_ID:?}"
-: "${FAUCET_ADDR_FILE:?}"
-: "${FAUCET_SKEY_FILE:?}"
-: "${CLN_DEMO_CONFIG_DIR:?}"
-: "${KONDUIT_SERVER_GATEWAY_PORT:?}"
-: "${KONDUIT_SERVER_MERCHANT_PORT:?}"
-: "${KUPO_UTXO_PORT:?}"
+: "${CARDANO_NODE_SOCKET_PATH:?}" "${CARDANO_NODE_NETWORK_ID:?}" "${CLN_DEMO_CONFIG_DIR:?}"
+: "${KONDUIT_SERVER_GATEWAY_PORT:?}" "${KONDUIT_SERVER_MERCHANT_PORT:?}" "${KUPO_UTXO_PORT:?}"
 
-PRINT_ONLY=0
 case "${1:-}" in
   --print-only) PRINT_ONLY=1 ;;
-  "") ;;
-  *) echo "unknown argument: $1 (expected --print-only)" >&2; exit 2 ;;
+  "") PRINT_ONLY=0 ;;
+  *) echo "usage: $0 [--print-only]" >&2; exit 2 ;;
 esac
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${RUN_DIR:-./.run}/cargo-target-cli}"
-mkdir -p "$CARGO_TARGET_DIR"
-
 KUPO_URI="http://127.0.0.1:$KUPO_UTXO_PORT"
-export KONDUIT_CARDANO_BACKEND="kupo-node"
-export KONDUIT_NODE_SOCKET="$CARDANO_NODE_SOCKET_PATH"
-export KONDUIT_NETWORK="$CARDANO_NODE_NETWORK_ID"
-export KONDUIT_KUPO_URI="$KUPO_URI"
+export KONDUIT_CARDANO_BACKEND=kupo-node KONDUIT_NODE_SOCKET="$CARDANO_NODE_SOCKET_PATH"
+export KONDUIT_NETWORK="$CARDANO_NODE_NETWORK_ID" KONDUIT_KUPO_URI="$KUPO_URI"
 
 CHANNEL_ADA="${CHANNEL_ADA:-10}"
 TAG_SUFFIX="${TAG_SUFFIX:-}"
-CONSUMER_GATEWAY_TAG_ASCII="${CONSUMER_GATEWAY_TAG_ASCII:-consumer-gateway$TAG_SUFFIX}"
-GATEWAY_MERCHANT_TAG_ASCII="${GATEWAY_MERCHANT_TAG_ASCII:-gateway-merchant$TAG_SUFFIX}"
+CG_ASCII="${CONSUMER_GATEWAY_TAG_ASCII:-consumer-gateway$TAG_SUFFIX}"
+GM_ASCII="${GATEWAY_MERCHANT_TAG_ASCII:-gateway-merchant$TAG_SUFFIX}"
+GATEWAY_URL="http://127.0.0.1:$KONDUIT_SERVER_GATEWAY_PORT"
+MERCHANT_URL="http://127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT"
 
-say() { echo "$@" >&2; }
+konduit_cli() { cargo run -q -p konduit-cli -- "$@"; }
+wallet_of() { sed -n 's/^KONDUIT_WALLET=//p' "$CLN_DEMO_CONFIG_DIR/.env.$1"; }
+address_of() { KONDUIT_WALLET="$1" konduit_cli consumer show address; }
+hex() { printf %s "$1" | od -An -tx1 | tr -d ' \n'; }
 
-konduit_cli() {
-  cargo run -q -p konduit-cli -- "$@"
+# TAG,ADAPTOR_KEY,CLOSE_PERIOD,ADA from the server at $1, or empty if it is down.
+open_csv() {
+  local info
+  info="$(curl -sf -H 'Accept: application/json' "$1/info")" \
+    || { echo "warning: $1 unreachable, its open CSV is empty" >&2; return 0; }
+  jq -r --arg tag "$2" --arg ada "$CHANNEL_ADA" \
+    '.channel_parameters | "\($tag),\(.adaptor_key),\(.close_period.secs)s,\($ada)"' <<< "$info"
 }
 
-# Resolved the same way publish-reference-script resolves it, so every
-# party agrees on which reference-script deployment is live.
-admin_config="$(konduit_cli admin show config)"
-export KONDUIT_HOST_ADDRESS
-KONDUIT_HOST_ADDRESS="$(sed -n 's/^host_address = //p' <<< "$admin_config")"
-: "${KONDUIT_HOST_ADDRESS:?fund-cln-wallets needs the host address}"
+HOST_ADDRESS="$(konduit_cli admin show config | sed -n 's/^host_address = //p')"
+: "${HOST_ADDRESS:?no host address}"
 
-wallet_of() {
-  sed -n 's/^KONDUIT_WALLET=//p' "$CLN_DEMO_CONFIG_DIR/.env.$1"
-}
-
-tag_hex() {
-  printf '%s' "$1" | od -An -tx1 | tr -d ' \n'
-}
-
-address_of() {
-  KONDUIT_WALLET="$1" konduit_cli consumer show address
-}
-
-# The counterparty's half of an open: whatever its own server says it is.
-# Best effort — funding must not depend on a server being up — so an
-# unreachable server leaves its two values empty and says so.
-adaptor_info() {
-  local url="$1"
-  curl --fail --silent --show-error -H 'Accept: application/json' "$url/info" 2>/dev/null || true
-}
+[ "$PRINT_ONLY" = 1 ] || "$(dirname "${BASH_SOURCE[0]}")/fund-demo-wallets.sh" >&2
 
 CONSUMER_WALLET="$(wallet_of consumer)"
 GATEWAY_WALLET="$(wallet_of gateway)"
 MERCHANT_WALLET="$(wallet_of merchant)"
-
+CG_TAG="$(hex "$CG_ASCII")"
+GM_TAG="$(hex "$GM_ASCII")"
 CONSUMER_ADDRESS="$(address_of "$CONSUMER_WALLET")"
 GATEWAY_ADDRESS="$(address_of "$GATEWAY_WALLET")"
 MERCHANT_ADDRESS="$(address_of "$MERCHANT_WALLET")"
-
-# Funding is fund-demo-wallets.sh's (also the `fund-demo-wallets` process).
-if [ "$PRINT_ONLY" = 1 ]; then
-  say "--print-only: funding nothing"
-else
-  "$(dirname "${BASH_SOURCE[0]}")/fund-demo-wallets.sh"
-fi
-
-GATEWAY_URL="http://127.0.0.1:$KONDUIT_SERVER_GATEWAY_PORT"
-MERCHANT_URL="http://127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT"
-
-# $1 = counterparty url, $2 = tag of the channel opened against it.
-# Prints the --open CSV konduit-cli wants: TAG,ADAPTOR_KEY,CLOSE_PERIOD,ADA.
-open_csv() {
-  local url="$1" tag="$2" info sub_vkey close_period_secs
-  info="$(adaptor_info "$url")"
-  if [ -z "$info" ]; then
-    say "WARNING: $url/info unreachable; its open CSV is left unresolved"
-    echo ""
-    return 0
-  fi
-  sub_vkey="$(jq -r '.channel_parameters.adaptor_key' <<< "$info")"
-  close_period_secs="$(jq -r '.channel_parameters.close_period.secs' <<< "$info")"
-  echo "$tag,$sub_vkey,${close_period_secs}s,$CHANNEL_ADA"
-}
-
-CONSUMER_GATEWAY_TAG="$(tag_hex "$CONSUMER_GATEWAY_TAG_ASCII")"
-GATEWAY_MERCHANT_TAG="$(tag_hex "$GATEWAY_MERCHANT_TAG_ASCII")"
-CONSUMER_GATEWAY_OPEN="$(open_csv "$GATEWAY_URL" "$CONSUMER_GATEWAY_TAG")"
-GATEWAY_MERCHANT_OPEN="$(open_csv "$MERCHANT_URL" "$GATEWAY_MERCHANT_TAG")"
+CG_OPEN="$(open_csv "$GATEWAY_URL" "$CG_TAG")"
+GM_OPEN="$(open_csv "$MERCHANT_URL" "$GM_TAG")"
 
 ENV_FILE="${KONDUIT_CONFIGS_DIR:-${RUN_DIR:-./.run}/configs}/cln-channels.env"
 mkdir -p "$(dirname "$ENV_FILE")"
-# carries wallet keys: owner-only
-(umask 077; : > "$ENV_FILE")
-chmod 600 "$ENV_FILE"
+(umask 077; : > "$ENV_FILE"); chmod 600 "$ENV_FILE" # holds wallet keys
 
-# stdout: exports only, so this is sourceable as-is.
-{
-  echo "# written by scripts/fund-cln-wallets.sh"
-  echo "# the chain konduit-cli should talk to: this run's testnet"
-  echo "export KONDUIT_CARDANO_BACKEND=kupo-node"
-  echo "export KONDUIT_NODE_SOCKET='$CARDANO_NODE_SOCKET_PATH'"
-  echo "export KONDUIT_NETWORK='$CARDANO_NODE_NETWORK_ID'"
-  echo "export KONDUIT_KUPO_URI='$KUPO_URI'"
-  echo "export KONDUIT_HOST_ADDRESS='$KONDUIT_HOST_ADDRESS'"
-  echo "# ... and konduit-client-cli (its config, as env)"
-  echo "export KONDUIT_CLIENT_CARDANO__BACKEND=kupo-node"
-  echo "export KONDUIT_CLIENT_CARDANO__SOCKET='$CARDANO_NODE_SOCKET_PATH'"
-  echo "export KONDUIT_CLIENT_CARDANO__NETWORK_MAGIC='$CARDANO_NODE_NETWORK_ID'"
-  echo "export KONDUIT_CLIENT_CARDANO__KUPO_URI='$KUPO_URI'"
-  echo "export KONDUIT_CLIENT_REF_SCRIPT_HOST='$KONDUIT_HOST_ADDRESS'"
-  echo
-  echo "# each participant's wallet key (same key its konduit-server signs with)"
-  echo "export KONDUIT_CONSUMER_WALLET='$CONSUMER_WALLET'"
-  echo "export KONDUIT_GATEWAY_WALLET='$GATEWAY_WALLET'"
-  echo "export KONDUIT_MERCHANT_WALLET='$MERCHANT_WALLET'"
-  echo "export KONDUIT_CONSUMER_ADDRESS='$CONSUMER_ADDRESS'"
-  echo "export KONDUIT_GATEWAY_ADDRESS='$GATEWAY_ADDRESS'"
-  echo "export KONDUIT_MERCHANT_ADDRESS='$MERCHANT_ADDRESS'"
-  echo
-  echo "# the two servers the opens are made against"
-  echo "export KONDUIT_GATEWAY_URL='$GATEWAY_URL'"
-  echo "export KONDUIT_MERCHANT_URL='$MERCHANT_URL'"
-  echo
-  echo "# channel tags ($CONSUMER_GATEWAY_TAG_ASCII, $GATEWAY_MERCHANT_TAG_ASCII), for --tag / KONDUIT_CLIENT_TAG"
-  echo "export KONDUIT_CONSUMER_GATEWAY_TAG='$CONSUMER_GATEWAY_TAG'"
-  echo "export KONDUIT_GATEWAY_MERCHANT_TAG='$GATEWAY_MERCHANT_TAG'"
-  echo
-  echo "# ready-made --open CSVs: TAG,ADAPTOR_KEY,CLOSE_PERIOD,ADA"
-  echo "export KONDUIT_CONSUMER_GATEWAY_OPEN='$CONSUMER_GATEWAY_OPEN'"
-  echo "export KONDUIT_GATEWAY_MERCHANT_OPEN='$GATEWAY_MERCHANT_OPEN'"
-} | tee "$ENV_FILE"
+cat << EOF | tee "$ENV_FILE"
+export KONDUIT_CARDANO_BACKEND=kupo-node
+export KONDUIT_NODE_SOCKET='$CARDANO_NODE_SOCKET_PATH'
+export KONDUIT_NETWORK='$CARDANO_NODE_NETWORK_ID'
+export KONDUIT_KUPO_URI='$KUPO_URI'
+export KONDUIT_HOST_ADDRESS='$HOST_ADDRESS'
+export KONDUIT_CLIENT_CARDANO__BACKEND=kupo-node
+export KONDUIT_CLIENT_CARDANO__SOCKET='$CARDANO_NODE_SOCKET_PATH'
+export KONDUIT_CLIENT_CARDANO__NETWORK_MAGIC='$CARDANO_NODE_NETWORK_ID'
+export KONDUIT_CLIENT_CARDANO__KUPO_URI='$KUPO_URI'
+export KONDUIT_CLIENT_REF_SCRIPT_HOST='$HOST_ADDRESS'
+export KONDUIT_CONSUMER_WALLET='$CONSUMER_WALLET'
+export KONDUIT_GATEWAY_WALLET='$GATEWAY_WALLET'
+export KONDUIT_MERCHANT_WALLET='$MERCHANT_WALLET'
+export KONDUIT_CONSUMER_ADDRESS='$CONSUMER_ADDRESS'
+export KONDUIT_GATEWAY_ADDRESS='$GATEWAY_ADDRESS'
+export KONDUIT_MERCHANT_ADDRESS='$MERCHANT_ADDRESS'
+export KONDUIT_GATEWAY_URL='$GATEWAY_URL'
+export KONDUIT_MERCHANT_URL='$MERCHANT_URL'
+export KONDUIT_CONSUMER_GATEWAY_TAG='$CG_TAG'
+export KONDUIT_GATEWAY_MERCHANT_TAG='$GM_TAG'
+export KONDUIT_CONSUMER_GATEWAY_OPEN='$CG_OPEN'
+export KONDUIT_GATEWAY_MERCHANT_OPEN='$GM_OPEN'
+EOF
 
-say
-say "wrote $ENV_FILE — source it to get these back without re-funding."
-say
-say "Open each channel yourself, one call per participant. Run each open"
-say "ONCE: konduit-cli does not reject an open for a tag that already has a"
-say "channel, it opens a second one with the same tag. Check first with the"
-say "show tip calls below if you are unsure."
-say
-say "  # consumer -> gateway, funded by the consumer's wallet"
-say "  KONDUIT_WALLET=\"\$KONDUIT_CONSUMER_WALLET\" \\"
-say "    konduit-cli consumer tx --open \"\$KONDUIT_CONSUMER_GATEWAY_OPEN\""
-say
-say "  # gateway -> merchant, funded by the gateway's wallet"
-say "  KONDUIT_WALLET=\"\$KONDUIT_GATEWAY_WALLET\" \\"
-say "    konduit-cli consumer tx --open \"\$KONDUIT_GATEWAY_MERCHANT_OPEN\""
-say
-say "Then check each party's view of its own channel:"
-say
-say "  KONDUIT_WALLET=\"\$KONDUIT_CONSUMER_WALLET\" konduit-cli consumer show tip"
-say "  KONDUIT_WALLET=\"\$KONDUIT_GATEWAY_WALLET\"  konduit-cli consumer show tip"
-say
-say "konduit-client-cli can open them too, now that it speaks kupo-node:"
-say "  KONDUIT_CLIENT_SIGNING_KEY=\"\$KONDUIT_CONSUMER_WALLET\" \\"
-say "    KONDUIT_CLIENT_TAG=\"\$KONDUIT_CONSUMER_GATEWAY_TAG\" \\"
-say "    KONDUIT_CLIENT_SERVER_URL=\"\$KONDUIT_GATEWAY_URL\" \\"
-say "    konduit-client-cli l1 open $((CHANNEL_ADA * 1000000))"
-say
-say "Same keys, another pair of channels: re-run with TAG_SUFFIX set, e.g."
-  say "  TAG_SUFFIX=-2 flake/heavy/scripts/fund-cln-wallets.sh --print-only"
-say "which names the tags ${CONSUMER_GATEWAY_TAG_ASCII%"$TAG_SUFFIX"}-2 / ${GATEWAY_MERCHANT_TAG_ASCII%"$TAG_SUFFIX"}-2 and leaves the wallets alone."
-say
-say "The indexer polls every 10s, so give it a cycle after the opens before"
-say "paying through them (Data::assert_backed reads each server's own"
-say "locally-indexed view, not the chain directly)."
+cat >&2 << 'EOF'
+Open each channel once (a second open on a tag makes a second channel):
+  KONDUIT_CLIENT_SIGNING_KEY=$KONDUIT_CONSUMER_WALLET KONDUIT_CLIENT_TAG=$KONDUIT_CONSUMER_GATEWAY_TAG \
+    KONDUIT_CLIENT_SERVER_URL=$KONDUIT_GATEWAY_URL konduit-client-cli l1 open <lovelace>
+and likewise gateway -> merchant. Or let smoke-dual-rail.sh do it.
+EOF

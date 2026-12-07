@@ -1,44 +1,13 @@
 #!/usr/bin/env bash
-# Smoke test: the consumer pays through BOTH of the gateway's outbound
-# rails, over the one consumer -> gateway konduit channel, against an
-# already-running `process-compose-dev-env`.
+# Smoke test of both gateway rails over the consumer -> gateway channel:
+#   cln: consumer -> gateway -> merchant; passes when the merchant's secret comes back.
+#   bln: consumer -> gateway -> external BLN payee; passes when the payee reports
+#        the invoice paid with the consumer's preimage. SKIPPED without
+#        $KONDUIT_BLN_ENV_FILE (.env.bln) and $KONDUIT_BLN_PAYEE_ENV_FILE (.env.bln.payee).
+# Opens the default-tag channels if needed. One PASS/SKIP/FAIL line per rail on stdout.
 #
-#   cln: consumer -> gateway -> merchant, konduit channels on the devnet.
-#        Passes when the commit returns the merchant's secret: only the
-#        merchant knows it, so getting it back is the merchant's receipt.
-#   bln: consumer -> gateway -> gateway's Lightning node -> a separate
-#        BLN payee node (Bitcoin testnet, external). Passes when the payee
-#        node reports the invoice paid, with the preimage the consumer got.
-#
-# The bln half needs two user-owned env files, the gateway's
-# ($KONDUIT_BLN_ENV_FILE, default .env.bln) and the payee's
-# ($KONDUIT_BLN_PAYEE_ENV_FILE, default .env.bln.payee), both in the
-# shape described in flake/heavy/README.md. Without them the bln half is
-# SKIPPED, not failed, so the cln half still runs for everyone. The
-# payee's credentials only need to create and look up invoices. A direct
-# channel gateway node -> payee node keeps the payment off public routing.
-#
-# Channels: only the default tags (consumer-gateway, gateway-merchant)
-# are wired into the cln rail configs, so this uses those, opening each
-# one only if it is not open yet. Re-running in the same deployment pays
-# again over the same channels.
-#
-# Output: one PASS/SKIP/FAIL line per rail on stdout, narration on
-# stderr. Exits non-zero at the first failure, naming the step.
-#
-# Runs inside the heavy dev shell, from the repository root:
-#   flake/heavy/scripts/smoke-dual-rail.sh
-# or as the disabled process-compose process:
-#   process-compose process start smoke-dual-rail
-#
-# Env knobs:
-#   SMOKE_CLN_AMOUNT            lovelace paid to the merchant (default 1000)
-#   SMOKE_BLN_INVOICE_MSAT      payee invoice amount (default 1000000 = 1000 sat)
-#   SMOKE_BLN_INBOUND_LOVELACE  inbound ceiling for the bln payment (default
-#                               2000000). Must cover the invoice after FX,
-#                               and fit the channel together with the cln
-#                               payment and fees.
-#   SMOKE_CHANNEL_LOVELACE      size of a channel this opens (default 10000000)
+# Knobs: SMOKE_CLN_AMOUNT (1000), SMOKE_BLN_INVOICE_MSAT (1000000),
+# SMOKE_BLN_INBOUND_LOVELACE (2000000), SMOKE_CHANNEL_LOVELACE (10000000).
 set -euo pipefail
 
 : "${ROOT_DIR:?Start the heavy development shell first}"
@@ -74,8 +43,6 @@ fail() {
   exit 1
 }
 
-# --- preflight ------------------------------------------------------------
-
 begin "preflight"
 
 rails_of() {
@@ -93,7 +60,6 @@ say "merchant rails: $merchant_rails"
 has_rail "$gateway_rails" cln || fail "gateway does not register the cln rail"
 has_rail "$merchant_rails" cln || fail "merchant does not register the cln rail"
 
-# The bln half runs only when both nodes are configured.
 bln_skip=""
 if [ ! -r "$GATEWAY_BLN_ENV" ]; then
   bln_skip="no readable gateway BLN env file ($GATEWAY_BLN_ENV)"
@@ -103,9 +69,8 @@ elif ! has_rail "$gateway_rails" bln; then
   fail "$GATEWAY_BLN_ENV exists but the gateway does not register the bln rail"
 fi
 
-# bln-client, run from outside the repository so its dotenv does not pick
-# up the repo's .env: CLN settings there would win over the payee's LND
-# ones. Credentials come only from the env file named in $1.
+# bln-client with only the env file $1's credentials, run outside the repo so
+# its dotenv does not read the repo .env.
 bln_client_bin="$CARGO_TARGET_DIR/debug/bln-cli"
 bln_client_dir=""
 bln_cli() {
@@ -140,7 +105,6 @@ bln_cli() {
 }
 
 if [ -z "$bln_skip" ]; then
-  say "building bln-client"
   cargo build -q -p bln-client --features cli
   bln_client_dir="$(mktemp -d)"
   trap 'rm -rf "$bln_client_dir"' EXIT
@@ -152,11 +116,8 @@ if [ -z "$bln_skip" ]; then
   done
 fi
 
-# --- channels -------------------------------------------------------------
-
 begin "channels"
 
-# Funds the wallets if needed and loads the connector, wallets and tags.
 wallet_env="$("$SCRIPTS/fund-cln-wallets.sh")" || fail "funding the demo wallets failed"
 eval "$wallet_env"
 
@@ -198,82 +159,53 @@ ensure_channel consumer-gateway "$KONDUIT_CONSUMER_WALLET" "$KONDUIT_CONSUMER_GA
 ensure_channel gateway-merchant "$KONDUIT_GATEWAY_WALLET" "$KONDUIT_GATEWAY_MERCHANT_TAG" "$KONDUIT_MERCHANT_URL"
 
 if [ "$opened_any" = 1 ]; then
-  # The servers check channels against their own indexed view, which
-  # polls every 10s, and refuse to pay until a first receipt exists.
+  # Servers need their indexer (10s poll) to see the channels, and a first receipt.
   say "waiting 15s for the indexer"
   sleep 15
   "$SCRIPTS/submit-null-squash.sh" >&2 || fail "null squashes failed"
 fi
 
-# The consumer: its key, the consumer-gateway tag, the gateway's url.
-consumer_config="$CLN_DEMO_CONFIG_DIR/konduit-client.toml"
-
-# Pulls the secret out of a pay command's output: the commit outcome is
-# printed as JSON, `{"Success": "<hex>"}` or `"Pending"`.
-secret_of() {
-  grep -o '"Success": *"[0-9a-f]\{64\}"' <<< "$1" | grep -o '[0-9a-f]\{64\}' | head -n1 || true
+# Pays with `l2 "$@"` and sets $secret from the commit outcome
+# ({"Success": "<hex>"} or "Pending").
+pay() {
+  local out
+  out="$(cargo run -q -p konduit-client --features bln -- \
+    --config "$CLN_DEMO_CONFIG_DIR/konduit-client.toml" -y l2 "$@" 2>&1)" \
+    || { say "$out"; fail "konduit-client l2 $1 failed"; }
+  say "$out"
+  secret="$(grep -o '"Success": *"[0-9a-f]\{64\}"' <<< "$out" | grep -o '[0-9a-f]\{64\}' | head -n1 || true)"
+  [ -n "$secret" ] && return
+  grep -q '"Pending"' <<< "$out" && fail "commit is Pending: nothing resolves pending commits yet"
+  fail "no secret in the commit outcome"
 }
 
-# --- cln --------------------------------------------------------------------
-
 begin "cln: consumer -> gateway -> merchant"
-
-cln_out="$(cargo run -q -p konduit-client --features bln -- --config "$consumer_config" -y l2 cln --payee "$MERCHANT_URL" --amount "$CLN_AMOUNT" 2>&1)" \
-  || { say "$cln_out"; fail "konduit-client l2 cln failed"; }
-say "$cln_out"
-cln_secret="$(secret_of "$cln_out")"
-if [ -z "$cln_secret" ]; then
-  grep -q '"Pending"' <<< "$cln_out" \
-    && fail "commit is Pending: nothing resolves pending commits yet"
-  fail "no secret in the commit outcome"
-fi
-echo "PASS cln  $CLN_AMOUNT lovelace to merchant, secret $cln_secret"
-
-# --- bln --------------------------------------------------------------------
+pay cln --payee "$MERCHANT_URL" --amount "$CLN_AMOUNT"
+echo "PASS cln  $CLN_AMOUNT lovelace to merchant, secret $secret"
 
 begin "bln: consumer -> gateway -> BLN payee"
-
 if [ -n "$bln_skip" ]; then
-  say "skipping: $bln_skip"
   echo "SKIP bln  $bln_skip"
   exit 0
 fi
 
-invoice="$(bln_cli "$PAYEE_BLN_ENV" invoice \
-  --amount-msat "$BLN_INVOICE_MSAT" \
+invoice="$(bln_cli "$PAYEE_BLN_ENV" invoice --amount-msat "$BLN_INVOICE_MSAT" \
   --description "konduit dual-rail smoke $(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   | jq -er '.bolt11')" || fail "creating the payee invoice failed"
-say "payee invoice: $invoice"
+state() { bln_cli "$PAYEE_BLN_ENV" invoice-status --invoice "$invoice"; }
+status="$(state)" || fail "invoice lookup failed"
+[ "$(jq -r .state <<< "$status")" = open ] || fail "fresh invoice is not open: $status"
 
-status="$(bln_cli "$PAYEE_BLN_ENV" invoice-status --invoice "$invoice")" \
-  || fail "looking up the fresh payee invoice failed"
-[ "$(jq -r '.state' <<< "$status")" = open ] || fail "fresh invoice is not open: $status"
+pay bln --invoice "$invoice" --amount "$BLN_INBOUND_LOVELACE"
 
-bln_out="$(cargo run -q -p konduit-client --features bln -- --config "$consumer_config" -y l2 bln \
-  --invoice "$invoice" --amount "$BLN_INBOUND_LOVELACE" 2>&1)" \
-  || { say "$bln_out"; fail "konduit-client l2 bln failed"; }
-say "$bln_out"
-bln_secret="$(secret_of "$bln_out")"
-if [ -z "$bln_secret" ]; then
-  grep -q '"Pending"' <<< "$bln_out" \
-    && fail "commit is Pending: nothing resolves pending commits yet"
-  fail "no secret in the commit outcome"
-fi
-
-# The payee's own word for it, not the gateway's.
-status=""
 for _ in $(seq 15); do
-  status="$(bln_cli "$PAYEE_BLN_ENV" invoice-status --invoice "$invoice")" \
-    || fail "looking up the payee invoice failed"
-  [ "$(jq -r '.state' <<< "$status")" = paid ] && break
+  status="$(state)" || fail "invoice lookup failed"
+  [ "$(jq -r .state <<< "$status")" = paid ] && break
   sleep 2
 done
 say "payee invoice status: $status"
-[ "$(jq -r '.state' <<< "$status")" = paid ] || fail "payee does not report the invoice paid"
-[ "$(jq -r '.preimage // ""' <<< "$status")" = "$bln_secret" ] \
-  || fail "payee preimage differs from the secret the consumer got"
+[ "$(jq -r .state <<< "$status")" = paid ] || fail "payee does not report the invoice paid"
+[ "$(jq -r '.preimage // ""' <<< "$status")" = "$secret" ] || fail "payee preimage differs from the consumer's secret"
 received="$(jq -r '.amount_received_msat // 0' <<< "$status")"
-[ "$received" -ge "$BLN_INVOICE_MSAT" ] \
-  || fail "payee received $received msat, invoice was $BLN_INVOICE_MSAT"
-
-echo "PASS bln  $received msat to payee, preimage $bln_secret"
+[ "$received" -ge "$BLN_INVOICE_MSAT" ] || fail "payee received $received msat, invoice was $BLN_INVOICE_MSAT"
+echo "PASS bln  $received msat to payee, preimage $secret"
