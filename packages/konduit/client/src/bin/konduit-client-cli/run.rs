@@ -928,17 +928,10 @@ impl Ctx {
             .map(|a| a.url.clone())
             .collect();
 
-        // The datum's stage (for when a step works) comes only from the chain.
-        let mut stages = BTreeMap::new();
-        if l1_error.is_none() {
-            match s.sync_l1().await {
-                Ok(sync) => {
-                    for c in sync.channels {
-                        stages.insert(c.keytag, c.datum_stage);
-                    }
-                }
-                Err(e) => l1_error = Some(Cause(e).to_string()),
-            }
+        if l1_error.is_none()
+            && let Err(e) = s.sync_l1().await
+        {
+            l1_error = Some(Cause(e).to_string());
         }
 
         let keytags: Vec<Keytag> = self.candidates(&s).into_iter().map(|c| c.keytag).collect();
@@ -979,8 +972,6 @@ impl Ctx {
             let snapshot = s.cache().snapshot(&keytag).cloned().unwrap_or(snapshot);
             let at = self.channel_ref(&s, &keytag);
             let tag = keytag.split().1;
-            let l1_amount = snapshot.l1.as_ref().map_or(0, |l1| l1.amount);
-            let l1_open = snapshot.l1.as_ref().is_some_and(|l1| l1.stage == "Opened");
             channels.push(status::Channel {
                 keytag: at.keytag,
                 key: at.key,
@@ -988,25 +979,20 @@ impl Ctx {
                 tag_text: resolve::tag_text(&tag).map(str::to_string),
                 adaptor: at.adaptor,
                 l1: snapshot.l1.as_ref().map(|l1| status::L1 {
-                    stage: l1.stage.clone(),
+                    stage: l1.stage.label().to_string(),
                     amount: l1.amount,
                 }),
                 l2: snapshot.l2.as_ref().map(|l2| status::L2 {
                     squash_amount: l2.squash.amount(),
                     squash_index: l2.squash.index(),
                     held: l2.held,
-                    spendable: match stages.get(&keytag) {
-                        Some(stage) => status::spendable(stage, l1_amount, l2),
-                        // From the cache: no datum, so no `subbed` to count.
-                        None if l1_open => snapshot.spendable(),
-                        None => None,
-                    },
+                    spendable: snapshot.spendable(),
                     seen_at_ms: u64::from(l2.seen_at),
                 }),
                 l2_status,
                 l2_error,
-                step: stages.get(&keytag).and_then(|stage| {
-                    status::step(stage, Duration::from_millis(now), self.l1_tuning.window)
+                step: snapshot.l1.as_ref().and_then(|l1| {
+                    status::step(&l1.stage, Duration::from_millis(now), self.l1_tuning.window)
                 }),
             });
         }

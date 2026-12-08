@@ -28,9 +28,9 @@ use crate::{
     Adaptor,
     adaptor::Error as AdaptorError,
     book_keeper::BookKeeper,
-    cache::{Cache, Info, L1Snapshot, L2Snapshot, Resolution, Snapshot},
+    cache::{Cache, Info, L1Snapshot, L2Snapshot, Snapshot},
     config::Config,
-    core::{Address, Credential, Duration, Hash, Keytag, Lock, SquashBody, Tag, address::kind},
+    core::{Address, Credential, Duration, Hash, Keytag, Lock, SquashBody, address::kind},
     history::{Entry, Event, History, StageKind, TxKind, Via},
     keyring::Keyring,
     l1::{self, Intent, OpenIntent, Submission},
@@ -85,32 +85,6 @@ fn not_now(queue: &Queue, keytag: &Keytag, intent: Intent, interval: &Interval) 
         Some(Ok(_)) => "no room in this tx".to_string(),
         None => "not on chain".to_string(),
     }
-}
-
-/// What [`Session::sync_l1`] made of one channel.
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct ChannelStatus {
-    pub keytag: Keytag,
-    pub tag: Tag,
-    /// The adaptor the channel is with, by key, as the chain says.
-    pub adaptor_key: VerifyingKey,
-    pub stage: String,
-    pub amount: u64,
-    /// Which known adaptor serves it. Not settled if ambiguous, or missing.
-    pub resolution: Resolution,
-    /// The stage as the datum has it, deadlines and all (what `stage` labels).
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub datum_stage: konduit_core::Stage,
-}
-
-/// The outcome of [`Session::sync_l1`].
-#[derive(Debug, Clone, Default)]
-pub struct L1Sync {
-    pub channels: Vec<ChannelStatus>,
-    /// Known adaptors that couldn't be reached to learn their key, and why. A channel
-    /// of theirs would show as missing, or ambiguous, for want of them.
-    pub unreachable: Vec<(String, String)>,
 }
 
 pub struct Session<C: CardanoConnector, T: Transport, W: Wallet> {
@@ -319,19 +293,17 @@ where
     ///
     /// Adaptors we've never heard from are asked first (those already cached are not: use
     /// [`Self::sync_info`] to refresh). A channel is settled if exactly one known adaptor
-    /// has its key, or several do and an earlier choice is still among them. Otherwise it
-    /// comes back ambiguous or missing, for the caller to put to the user.
-    pub async fn sync_l1(&mut self) -> Result<L1Sync> {
+    /// has its key, or several do and an earlier choice is still among them; else its
+    /// snapshot names no adaptor.
+    pub async fn sync_l1(&mut self) -> Result<()> {
         if self.keyring.is_empty() {
             bail!("the keyring is empty, so no channel is ours to look for");
         }
 
-        let mut unreachable = Vec::new();
         for url in self.config.urls().to_vec() {
-            if self.cache.info(&url).is_none()
-                && let Err(e) = self.sync_info(&url).await
-            {
-                unreachable.push((url, format!("{e:#}")));
+            // One that can't be reached leaves its channels unresolved: `status` says so.
+            if self.cache.info(&url).is_none() {
+                let _ = self.sync_info(&url).await;
             }
         }
 
@@ -344,11 +316,9 @@ where
 
         let now = l2::now();
         let mut seen = BTreeSet::new();
-        let mut statuses = Vec::new();
         for (out_ref, channel) in channels {
             let keytag = channel.keytag();
             let adaptor_key = channel.constants().sub_vkey;
-            let stage = channel.stage().label().to_string();
             let amount = channel.amount();
 
             let prior = self.cache.snapshot(&keytag).cloned();
@@ -379,7 +349,7 @@ where
                     adaptor_key,
                     adaptor: resolution.adaptor().map(str::to_string),
                     l1: Some(L1Snapshot {
-                        stage: stage.clone(),
+                        stage: channel.stage().clone(),
                         amount,
                         out_ref,
                         seen_at: now,
@@ -388,16 +358,7 @@ where
                 },
             );
 
-            seen.insert(keytag.clone());
-            statuses.push(ChannelStatus {
-                keytag,
-                tag: channel.constants().tag.clone(),
-                adaptor_key,
-                stage,
-                amount,
-                resolution,
-                datum_stage: channel.stage().clone(),
-            });
+            seen.insert(keytag);
         }
 
         // What the chain no longer shows is no longer a channel.
@@ -436,10 +397,7 @@ where
                 && tx.opens.keys().all(|k| made(k).unwrap_or(false))
         });
 
-        Ok(L1Sync {
-            channels: statuses,
-            unreachable,
-        })
+        Ok(())
     }
 
     /// Where the validator is deployed: as said, else as the adaptor at `url` (or any we've
@@ -1161,7 +1119,7 @@ mod tests {
         assert_eq!(snapshot.adaptor_key, fixtures::vk(fixtures::ADAPTOR));
         let l1 = snapshot.l1.unwrap();
         assert_eq!(
-            (l1.stage.as_str(), l1.amount, l1.out_ref),
+            (l1.stage.label(), l1.amount, l1.out_ref),
             ("Opened", 10_000_000, fixtures::input(7, 0))
         );
 

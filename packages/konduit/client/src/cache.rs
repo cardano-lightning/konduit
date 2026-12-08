@@ -18,7 +18,7 @@ use crate::{
     config::Config,
     core::{Duration, Input, Keytag, SquashBody},
 };
-use konduit_core::VerifyingKey;
+use konduit_core::{Stage, VerifyingKey};
 use konduit_l2_dto::info;
 use std::collections::BTreeMap;
 
@@ -42,8 +42,9 @@ impl Info {
 #[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct L1Snapshot {
+    /// As the datum has it, deadlines and all.
     #[n(0)]
-    pub stage: String,
+    pub stage: Stage,
     #[n(1)]
     pub amount: u64,
     /// The utxo the channel is in.
@@ -111,15 +112,17 @@ impl Snapshot {
         }
     }
 
-    /// What is left to pay with: the amount on chain, less the latest squash and the cheques
-    /// held beyond it. Only once both chain and adaptor have been seen.
+    /// What an open channel has left to pay with: its amount on chain, less what the adaptor
+    /// is owed beyond what it has already subbed (the squash less the datum's `subbed`), less
+    /// the cheques held beyond the squash. Only once both chain and adaptor have been seen,
+    /// and only while open: once closed, nothing more can be paid.
     pub fn spendable(&self) -> Option<u64> {
         let (l1, l2) = (self.l1.as_ref()?, self.l2.as_ref()?);
-        Some(
-            l1.amount
-                .saturating_sub(l2.squash.amount())
-                .saturating_sub(l2.held),
-        )
+        let Stage::Opened(subbed, _) = &l1.stage else {
+            return None;
+        };
+        let owed = l2.squash.amount().saturating_sub(*subbed);
+        Some(l1.amount.saturating_sub(owed).saturating_sub(l2.held))
     }
 }
 
@@ -274,7 +277,7 @@ mod tests {
         Snapshot {
             adaptor: adaptor.map(str::to_string),
             l1: Some(L1Snapshot {
-                stage: "opened".into(),
+                stage: Stage::Opened(0, vec![]),
                 amount: 5,
                 out_ref: Input::new(Hash::from([3; 32]), 1),
                 seen_at: Duration::from_millis(1),
@@ -381,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn spendable_needs_both_layers() {
+    fn spendable_needs_both_layers_counts_subbed_and_only_while_open() {
         let mut s = snapshot(7, None);
         assert_eq!(s.spendable(), None);
         s.l2 = Some(L2Snapshot {
@@ -392,6 +395,13 @@ mod tests {
         assert_eq!(s.spendable(), Some(2));
         s.l2.as_mut().unwrap().held = 9;
         assert_eq!(s.spendable(), Some(0));
+        // 1 of the squash already subbed (and gone from the amount): only 1 more is owed.
+        s.l2.as_mut().unwrap().held = 1;
+        s.l1.as_mut().unwrap().stage = Stage::Opened(1, vec![]);
+        assert_eq!(s.spendable(), Some(3));
+        // Closed: nothing more to pay with.
+        s.l1.as_mut().unwrap().stage = Stage::Closed(0, vec![], Duration::from_millis(9));
+        assert_eq!(s.spendable(), None);
         s.l1 = None;
         assert_eq!(s.spendable(), None);
     }

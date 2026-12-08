@@ -32,7 +32,6 @@
 //! Without `fetched`, `l2` is what the cache last had.
 
 use crate::output::{ada, span_secs, utc};
-use konduit_client::cache::L2Snapshot;
 use konduit_core::{Duration, Stage};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -109,7 +108,7 @@ pub struct L2 {
     pub squash_index: u64,
     /// Cheques out beyond the squash.
     pub held: u64,
-    /// Only for an open channel, with L1 known too: see [`spendable`].
+    /// Only for an open channel, with L1 known too: see `Snapshot::spendable`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spendable: Option<u64>,
     pub seen_at_ms: u64,
@@ -199,18 +198,6 @@ pub fn step(stage: &Stage, now: Duration, window: Duration) -> Option<Step> {
             })
         }
     }
-}
-
-/// What an open channel has left to pay with: its amount on chain, less what the adaptor is
-/// owed beyond what it has already subbed (the squash less the datum's `subbed`), less the
-/// cheques held beyond the squash. `None` once closed: nothing more can be paid.
-/// (`Snapshot::spendable` can't count `subbed`, so it underreports after a sub.)
-pub fn spendable(stage: &Stage, amount: u64, l2: &L2Snapshot) -> Option<u64> {
-    let Stage::Opened(subbed, _) = stage else {
-        return None;
-    };
-    let owed = l2.squash.amount().saturating_sub(*subbed);
-    Some(amount.saturating_sub(owed).saturating_sub(l2.held))
 }
 
 /// `ms` (since the unix epoch) as a UTC time, and how far off it is from `now_ms`.
@@ -547,18 +534,5 @@ mod tests {
         ] {
             assert!(text.contains(want), "missing {want:?} in:\n{text}");
         }
-    }
-
-    #[test]
-    fn spendable_counts_what_was_subbed_and_only_while_open() {
-        let l2 = L2Snapshot {
-            squash: konduit_core::SquashBody::new(3_000, 2, Default::default()).unwrap(),
-            held: 500,
-            seen_at: now(),
-        };
-        // 1000 of the squash already subbed (and gone from the amount).
-        let opened = Stage::Opened(1_000, vec![]);
-        assert_eq!(spendable(&opened, 9_000, &l2), Some(9_000 - 2_000 - 500));
-        assert_eq!(spendable(&Stage::Responded(0, vec![]), 9_000, &l2), None);
     }
 }

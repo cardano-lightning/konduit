@@ -326,7 +326,7 @@ impl Resolver {
             .map(|(keytag, snapshot)| Candidate {
                 at: self.channel_ref(cache, urls, keytag),
                 keytag: keytag.clone(),
-                stage: snapshot.l1.as_ref().map(|l1| l1.stage.clone()),
+                stage: snapshot.l1.as_ref().map(|l1| l1.stage.label().to_string()),
             })
             .collect()
     }
