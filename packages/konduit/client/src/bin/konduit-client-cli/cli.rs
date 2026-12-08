@@ -1003,7 +1003,7 @@ impl Ctx {
         };
 
         Ok(Report::Tx {
-            tx_id: tx.to_string(),
+            tx_id: tx.txid.to_string(),
         })
     }
 
@@ -1052,9 +1052,9 @@ impl Ctx {
         if !self.yes && !prompt::confirm_submit()? {
             return Err(declined());
         }
-        let tx = session.submit(queue).await?.txid;
+        let tx = session.submit(queue).await?;
         Ok(Report::Tx {
-            tx_id: tx.to_string(),
+            tx_id: tx.txid.to_string(),
         })
     }
 
@@ -1113,7 +1113,9 @@ impl Ctx {
     ) -> anyhow::Result<Vec<konduit_core::Lock>> {
         let res = session.squash_status(keytag).await?;
         let and_confirm = prompt_if_incomplete(&res, self.yes)?;
-        session.apply_squash(keytag, res, and_confirm).await
+        Ok(locks_of(
+            session.apply_squash(keytag, res, and_confirm).await?,
+        ))
     }
 
     /// What a person should see of a quote, on stderr.
@@ -1180,7 +1182,8 @@ impl Ctx {
             L2Cmd::Pay { invoice, .. } => {
                 let invoice: konduit_client::rail::cln::invoice::Response =
                     serde_json::from_str(invoice)?;
-                let (quote, null_squash) = session
+                let null_squash = false;
+                let quote = session
                     .quote_to_pay(tag, RESERVED_NAME, invoice.amount, Vec::new())
                     .await?;
 
@@ -1204,9 +1207,10 @@ impl Ctx {
             }
 
             L2Cmd::Squash { .. } => {
-                let (res, null_squash) = session.null_squash(tag).await?;
+                let (res, null) = session.null_squash(tag).await?;
+                let null_squash = null != konduit_client::l2::SquashOutcome::Unchanged;
                 let and_confirm = prompt_if_incomplete(&res, self.yes)?;
-                let squashed = session.apply_squash(tag, res, and_confirm).await?;
+                let squashed = locks_of(session.apply_squash(tag, res, and_confirm).await?);
                 Report::Squashed {
                     null_squash,
                     squashed,
@@ -1228,7 +1232,8 @@ impl Ctx {
                         ))
                     })?;
                 let instruction = cln::quote_instruction(invoice.payee)?;
-                let (quote, null_squash) = session
+                let null_squash = false;
+                let quote = session
                     .quote_to_pay(tag, cln::RAIL, invoice.amount, instruction)
                     .await?;
 
@@ -1261,7 +1266,8 @@ impl Ctx {
 
                 let parsed = bln_sdk::types::Invoice::from_str(invoice)?;
                 let instruction = bln::quote_instruction(invoice.clone())?;
-                let (quote, null_squash) = session
+                let null_squash = false;
+                let quote = session
                     .quote_to_pay(tag, bln::RAIL, *amount, instruction)
                     .await?;
 
@@ -1382,7 +1388,12 @@ impl Ctx {
                     match asked {
                         Ok(()) => status::L2Status::Fetched,
                         // The adaptor's words for a channel it has no record of.
-                        Err(e) if format!("{e:#}").contains("No channel") => {
+                        Err(e)
+                            if matches!(
+                                konduit_client::adaptor::Error::of(&e),
+                                Some(konduit_client::adaptor::Error::NoChannel)
+                            ) =>
+                        {
                             status::L2Status::NotSeen
                         }
                         // ... and for one it knows, but holds no squash of yet.
@@ -1446,5 +1457,13 @@ impl Ctx {
             l1_error,
             channels,
         })
+    }
+}
+
+/// The locks a squash took in (interim, until outputs carry the outcome).
+fn locks_of(outcome: konduit_client::l2::SquashOutcome) -> Vec<konduit_core::Lock> {
+    match outcome {
+        konduit_client::l2::SquashOutcome::Squashed { locks, .. } => locks,
+        konduit_client::l2::SquashOutcome::Unchanged => vec![],
     }
 }

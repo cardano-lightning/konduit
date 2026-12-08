@@ -378,9 +378,28 @@ pub fn holds_null_squash(status: &squash::Response) -> bool {
 }
 
 /// Is `e` the adaptor saying it holds no squash from us on the channel yet, so takes no
-/// quote or cheque until it has the null squash? The server says so only in its text.
+/// quote or cheque until it has the null squash?
 pub fn is_no_receipt(e: &anyhow::Error) -> bool {
-    format!("{e:#}").contains("no receipt")
+    matches!(
+        crate::adaptor::Error::of(e),
+        Some(crate::adaptor::Error::NoReceipt)
+    )
+}
+
+/// What a squash exchange did. The null squash is a squash like any other: accepted, it is
+/// `Squashed` at index 0, amount 0, no locks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
+pub enum SquashOutcome {
+    /// Nothing was signed.
+    Unchanged,
+    /// We signed a squash: where it stands now, and the unlocked cheques it took in.
+    Squashed {
+        index: u64,
+        amount: u64,
+        locks: Vec<Lock>,
+    },
 }
 
 /// Now, as the duration since the unix epoch.
@@ -438,10 +457,14 @@ mod tests {
     }
 
     #[test]
-    fn no_receipt_is_told_by_its_text() {
-        let e = anyhow!("400 Bad Request: channel : no receipt: submit a null squash first");
+    fn no_receipt_is_told_by_its_type() {
+        let e: anyhow::Error = crate::adaptor::Error::NoReceipt.into();
         assert!(is_no_receipt(&e.context("quote")));
-        assert!(!is_no_receipt(&anyhow!("400 Bad Request: No channel")));
+        let e: anyhow::Error = crate::adaptor::Error::NoChannel.into();
+        assert!(!is_no_receipt(&e));
+        assert!(!is_no_receipt(&anyhow!(
+            "no receipt, but not from an adaptor"
+        )));
     }
 
     #[test]

@@ -9,11 +9,11 @@ pub struct ReqwestTransport {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReqwestTransportError {
-    #[error("reqwest error: {0}")]
+    #[error("reqwest error")]
     Reqwest(#[from] reqwest::Error),
     #[error(transparent)]
     Http(#[from] http::Error),
-    #[error("invalid HTTP status code: {0}")]
+    #[error("invalid HTTP status code")]
     InvalidStatus(#[from] http::status::InvalidStatusCode),
 }
 

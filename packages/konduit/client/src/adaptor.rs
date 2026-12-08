@@ -1,27 +1,169 @@
 use crate::core::{Keytag, Locked, Tag};
-use anyhow::anyhow;
 use http_client::{ClientError, Decoder, HeaderPolicy, Transport, codec, header_policy};
 use konduit_l2_dto::{commit, info, quote, receipt, squash};
 
 const HEADER_NAME_KEYTAG: &str = "KONDUIT";
 
-/// The adaptor answered, and said no: its error body, `slug` and all. Downcast an
-/// `anyhow::Error` to it to tell a refusal from a failure to ask.
+/// What went wrong asking an adaptor. Every [`Adaptor`] call fails with one, inside its
+/// `anyhow::Error`: downcast to tell them apart.
+///
+/// The server answers some refusals as its error json (`Refused`, with a slug), and others as
+/// bare text; the bare texts a client acts on are classified here, once (`NoChannel`,
+/// `NoReceipt`), until the server sends slugs for them too.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{}: {}", .0.slug, .0.detail)]
-pub struct Refused(pub konduit_l2_dto::Error);
+pub enum Error {
+    /// No answer: not up, not tunnelled, timed out. The innermost cause.
+    #[error("unreachable ({0})")]
+    Unreachable(String),
+    /// It answered no, with its error json.
+    #[error("refused: {}: {}", .0.slug, tidy(&.0.detail))]
+    Refused(konduit_l2_dto::Error),
+    /// It has no record of the channel (keytag) asked about.
+    #[error("doesn't know the channel")]
+    NoChannel,
+    /// It knows the channel, but holds no squash from us yet: it takes no quote or cheque
+    /// until it has the null squash.
+    #[error("holds no squash from us yet")]
+    NoReceipt,
+    /// It answered no, as bare text.
+    #[error("{status}: {body}")]
+    Rejected { status: String, body: String },
+    /// It answered, but not in a shape we read.
+    #[error("unreadable answer ({0})")]
+    Unreadable(String),
+    /// Ours: the request couldn't be made.
+    #[error("{0}")]
+    Request(String),
+}
 
-/// A refusal as [`Refused`], when the body is the adaptor's error; anything else as it is.
-fn refusal<T, E, D>(e: ClientError<T, E, D>) -> anyhow::Error
-where
-    ClientError<T, E, D>: std::error::Error + Send + Sync + 'static,
-{
-    if let ClientError::Status(_, Some(body)) = &e
-        && let Ok(error) = Decoder::<konduit_l2_dto::Error>::decode(&codec::Json, body.as_bytes())
-    {
-        return Refused(error).into();
+impl Error {
+    /// The error inside `e`, if `e` is from asking an adaptor.
+    pub fn of(e: &anyhow::Error) -> Option<&Self> {
+        e.downcast_ref()
     }
-    anyhow!(e)
+
+    fn from_client<T, E, D>(e: ClientError<T, E, D>) -> Self
+    where
+        ClientError<T, E, D>: std::error::Error,
+    {
+        match &e {
+            ClientError::Transport(_) => Self::Unreachable(innermost(&e)),
+            ClientError::Decode(_) => Self::Unreadable(innermost(&e)),
+            ClientError::Status(status, body) => {
+                let body = body.as_deref().unwrap_or_default();
+                if let Ok(error) =
+                    Decoder::<konduit_l2_dto::Error>::decode(&codec::Json, body.as_bytes())
+                {
+                    return Self::Refused(error);
+                }
+                let body = body.strip_prefix("data: ").unwrap_or(body).trim();
+                if body.contains("No channel") {
+                    Self::NoChannel
+                } else if body.contains("no receipt") {
+                    Self::NoReceipt
+                } else {
+                    Self::Rejected {
+                        status: status.to_string(),
+                        body: body.to_string(),
+                    }
+                }
+            }
+            ClientError::Encode(_) | ClientError::Http(_) | ClientError::BuilderCorrupted => {
+                Self::Request(innermost(&e))
+            }
+        }
+    }
+}
+
+fn into_anyhow<T, E, D>(e: ClientError<T, E, D>) -> anyhow::Error
+where
+    ClientError<T, E, D>: std::error::Error,
+{
+    Error::from_client(e).into()
+}
+
+/// The last cause in `e`'s chain: what actually happened (`Connection refused (os error 111)`),
+/// without the layers that wrap it.
+fn innermost(e: &dyn std::error::Error) -> String {
+    let mut at = e;
+    while let Some(next) = at.source() {
+        at = next;
+    }
+    at.to_string()
+}
+
+/// What the http client writes for an answer that isn't a success.
+const STATUS_ERROR: &str = "Server returned status error: ";
+const MSG: &str = ", Msg: ";
+
+/// A refusal's detail, as a person reads it. A rail relays its peer's failure in the detail, as
+/// the http client wrote it: `Server returned status error: <status>, Msg: Some("<body>")`
+/// becomes `<status>: <body>`, a body that is an error json `<slug>: <detail>`, the server's
+/// `data: ` label dropped; nested ones too.
+pub(crate) fn tidy(msg: &str) -> String {
+    let Some(at) = msg.find(STATUS_ERROR) else {
+        return msg.split_whitespace().collect::<Vec<_>>().join(" ");
+    };
+    let (head, rest) = msg.split_at(at);
+    let rest = &rest[STATUS_ERROR.len()..];
+    let Some(comma) = rest.find(MSG) else {
+        return msg.to_string();
+    };
+    let status = &rest[..comma];
+    let rest = &rest[comma + MSG.len()..];
+    let (body, tail) = if let Some(tail) = rest.strip_prefix("None") {
+        (None, tail)
+    } else if let Some(quoted) = rest.strip_prefix("Some(")
+        && let Some((body, after)) = debug_str(quoted)
+        && let Some(tail) = after.strip_prefix(')')
+    {
+        (Some(body), tail)
+    } else {
+        return msg.to_string();
+    };
+    let body =
+        body.map(
+            |b| match Decoder::<konduit_l2_dto::Error>::decode(&codec::Json, b.as_bytes()) {
+                Ok(e) => format!("{}: {}", e.slug, tidy(&e.detail)),
+                Err(_) => tidy(b.strip_prefix("data: ").unwrap_or(&b)),
+            },
+        );
+    let shown = match body {
+        Some(body) => format!("{status}: {body}"),
+        None => status.to_string(),
+    };
+    format!("{head}{shown}{}", tidy(tail))
+}
+
+/// A string literal as `{:?}` writes it, at the start of `s`: its value, and what follows.
+fn debug_str(s: &str) -> Option<(String, &str)> {
+    let mut chars = s.strip_prefix('"')?.char_indices();
+    let mut out = String::new();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, &s[i + 2..])),
+            '\\' => match chars.next()?.1 {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                '0' => out.push('\0'),
+                'u' => {
+                    let mut hex = String::new();
+                    for (_, c) in chars.by_ref() {
+                        match c {
+                            '{' => {}
+                            '}' => break,
+                            c => hex.push(c),
+                        }
+                    }
+                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                }
+                c => out.push(c),
+            },
+            c => out.push(c),
+        }
+    }
+    None
 }
 
 pub type Client<T> = http_client::Client<T, codec::Json>;
@@ -39,7 +181,7 @@ impl<T: Transport> Adaptor<T> {
         let info = http_client
             .get::<info::Response<info::TxHelp>>("/info")
             .await
-            .map_err(|e| anyhow!(e))?;
+            .map_err(into_anyhow)?;
 
         let mut adaptor = Self {
             http_client,
@@ -88,7 +230,7 @@ impl<T: Transport> Adaptor<T> {
                 self.with_keytag_header(),
             )
             .await
-            .map_err(|e| anyhow!(e))
+            .map_err(into_anyhow)
     }
 
     /// What `rail` charges to carry `amount`, konduit's own terms
@@ -111,11 +253,11 @@ impl<T: Transport> Adaptor<T> {
                 self.with_keytag_header(),
             )
             .await
-            .map_err(|e| anyhow!(e))
+            .map_err(into_anyhow)
     }
 
     /// Submit the commit stage of a pay flow to `/pay/{rail}/commit`. A refusal comes back as
-    /// [`Refused`].
+    /// [`Error::Refused`].
     pub async fn commit(
         &self,
         rail: &str,
@@ -133,7 +275,7 @@ impl<T: Transport> Adaptor<T> {
                 self.with_keytag_header(),
             )
             .await
-            .map_err(refusal)
+            .map_err(into_anyhow)
     }
 
     /// Where the inbound leg stands: what konduit expects signed next,
@@ -142,7 +284,7 @@ impl<T: Transport> Adaptor<T> {
         self.http_client
             .get_with_headers::<squash::Response>("/pay/konduit/squash", self.with_keytag_header())
             .await
-            .map_err(|e| anyhow!(e))
+            .map_err(into_anyhow)
     }
 
     // FIXME : This used to be cbor,
@@ -162,6 +304,80 @@ impl<T: Transport> Adaptor<T> {
                 headers,
             )
             .await;
-        res.map_err(|e| anyhow!(e))
+        res.map_err(into_anyhow)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type E = ClientError<std::io::Error, std::io::Error, std::io::Error>;
+
+    fn status(code: u16, body: Option<&str>) -> Error {
+        let code = http::StatusCode::from_u16(code).unwrap();
+        Error::from_client(E::Status(code, body.map(str::to_string)))
+    }
+
+    /// As the http client writes it.
+    fn status_text(status: &str, body: Option<&str>) -> String {
+        format!("{STATUS_ERROR}{status}{MSG}{:?}", body)
+    }
+
+    #[test]
+    fn bare_text_answers_are_classified() {
+        assert_eq!(status(400, Some("data: No channel")), Error::NoChannel);
+        assert_eq!(
+            status(
+                400,
+                Some("data: channel : no receipt: submit a null squash first")
+            ),
+            Error::NoReceipt
+        );
+        let e = status(400, Some("data: channel : insufficient funds"));
+        assert_eq!(
+            e.to_string(),
+            "400 Bad Request: channel : insufficient funds"
+        );
+        assert_eq!(status(500, None).to_string(), "500 Internal Server Error: ");
+    }
+
+    #[test]
+    fn an_error_json_is_a_refusal() {
+        let body = r#"{"slug":"unroutable","status":422,"detail":"no route"}"#;
+        let e = status(422, Some(body));
+        assert!(matches!(&e, Error::Refused(r) if r.slug == "unroutable"));
+        assert_eq!(e.to_string(), "refused: unroutable: no route");
+    }
+
+    /// The smoke run's cln failure: the gateway's 503, relaying the merchant's 400.
+    #[test]
+    fn a_relayed_answer_reads_through() {
+        let inner = status_text("400 Bad Request", Some("data: No channel"));
+        let body = serde_json::json!({
+            "slug": "rail-unavailable", "status": 503, "detail": inner,
+        })
+        .to_string();
+        assert_eq!(
+            status(503, Some(&body)).to_string(),
+            "refused: rail-unavailable: 400 Bad Request: No channel"
+        );
+    }
+
+    #[test]
+    fn unreachable_names_the_innermost_cause() {
+        let cause =
+            std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "connection refused");
+        let e = Error::from_client(E::Transport(cause));
+        assert_eq!(e.to_string(), "unreachable (connection refused)");
+    }
+
+    #[test]
+    fn debug_strings_unescape() {
+        let s = format!("{:?})rest", "a \"b\"\n\u{7}é");
+        assert_eq!(
+            debug_str(&s),
+            Some(("a \"b\"\n\u{7}é".to_string(), ")rest"))
+        );
     }
 }
