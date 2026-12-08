@@ -41,8 +41,13 @@ The server uses the Cardano Lightning Network (CLN) for routed payments. It
 creates recipient invoices at `POST /ch/x/cln/invoice`; consumers send the returned
 invoice object to `/ch/quote` and `/ch/pay`. It also serves the CLN peer protocol
 on `/ch/x/cln/{quote,commit,sync}`. Its config is the `[cln]` table: signer,
-outbound channels, known commits. Without one, the server runs as a local
-terminal peer with no inbound or outbound routes.
+the peers it can reach (`outbound.known_keys`), known commits. Which channel it
+pays each peer over is the chain's to say: each index sync adopts the richest
+Opened channel from the signer's key to that peer (sending it the null squash,
+or recovering the peer's receipt) and drops one that ended. There is no
+`outbound.channels` list any more; a config that still has one is refused.
+Without a `[cln]` table, the server runs as a local terminal peer with no
+inbound or outbound routes.
 
 The BLN rail is advertised in `/info` only when the `[bln]` table is set.
 `bln.block_time` overrides the default `10m` block-time estimate. No table

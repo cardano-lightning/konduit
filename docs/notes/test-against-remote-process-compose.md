@@ -5,10 +5,10 @@ over SSH tunnels. Nothing from the dev env needs to run on the client machine.
 
 **TL;DR (as of 2026-12-08):** tunnels up (5663, 5664, 1443, node socket forwarded to
 `.run/testnet/state-cluster9/bft1.socket`), the dev host's demo configs (`.env.consumer`,
-`.env.gateway`, `gateway.toml`) copied to `.run/configs/`, then:
+`.env.gateway`) copied to `.run/configs/`, then:
 
 ```sh
-flake/heavy/scripts/setup-remote-channels.sh   # opens gateway->merchant and consumer->gateway if missing, null squashes
+flake/heavy/scripts/setup-remote-channels.sh   # opens gateway->merchant and consumer->gateway if missing, consumer null squash
 flake/heavy/scripts/test-l2-remote.sh          # one cln + one bln payment, checked
 ```
 

@@ -55,28 +55,6 @@ impl Default for KnownKey {
     }
 }
 
-/// A channel the rail has: the tag names it, the key says whose known
-/// url to reach it at. An entry whose key is not known is refused at
-/// startup — see `config::Config::verify`.
-///
-/// Seeded from config today. Once this node can see the channels it is
-/// the payer of on chain, an entry is what that view would hand over,
-/// which is why it carries no url of its own.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Entry {
-    pub key: VerifyingKey,
-    pub tag: Tag,
-}
-
-impl Default for Entry {
-    fn default() -> Self {
-        Self {
-            key: KnownKey::default().key,
-            tag: Tag::from(hex::decode("deadbeef").unwrap()),
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// No answer from the peer, or none we could read or send.

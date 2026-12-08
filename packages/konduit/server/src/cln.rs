@@ -9,7 +9,7 @@ pub fn build(config: Option<Config>) -> anyhow::Result<cln_rail::Ctx> {
         },
         outbound: cln_rail::channels::Config {
             known_keys: vec![],
-            channels: vec![],
+            channels: None,
         },
         known_commits: Default::default(),
     });

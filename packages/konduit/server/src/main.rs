@@ -141,11 +141,11 @@ async fn serve(
 
     // ADMIN :: Index
     let index_every = config.admin.every;
-    let index = Arc::new(index::Index::new(
-        cardano.clone(),
-        db.clone(),
-        info.channel_parameters.clone(),
-    ));
+    // Each sync also hands the cln rail its outbound channels, as the chain shows them.
+    let index = Arc::new(
+        index::Index::new(cardano.clone(), db.clone(), info.channel_parameters.clone())
+            .with_outbound(Arc::clone(&cln)),
+    );
     let sync_index = Arc::clone(&index);
 
     actix_web::rt::spawn(async move {

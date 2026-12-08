@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Posts a null (zero) squash on both demo channels, so each server has the first
-# receipt it needs before it will claim. L2 only; run once the channels are open.
+# Posts a null (zero) squash on the consumer's demo channel, so the gateway has the first
+# receipt it needs before it will claim. L2 only; run once the channel is open. The
+# gateway->merchant channel's comes from the gateway server, which adopts it on chain.
 #
 # Client configs come from write-client-config.sh, one dir per party:
 # $RUN_DIR/client (consumer) and $RUN_DIR/client-gateway (gateway), written if missing
@@ -34,4 +35,3 @@ squash() { # role, client dir, tag
 }
 
 squash consumer "$RUN/client" consumer-gateway
-squash gateway "$RUN/client-gateway" gateway-merchant

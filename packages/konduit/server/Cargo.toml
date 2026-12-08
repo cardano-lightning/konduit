@@ -50,6 +50,7 @@ itertools.workspace = true
 konduit-build-info.workspace = true
 
 [dev-dependencies]
+konduit-tx2 = { workspace = true, features = ["serde", "fixtures"] }
 proptest = { workspace = true, default-features = false, features = [
   "std",
   "bit-set",

@@ -23,7 +23,6 @@ const GATEWAY_KEY: [u8; 32] = [2; 32];
 const MERCHANT_KEY: [u8; 32] = [3; 32];
 
 const CONSUMER_GATEWAY_TAG: &[u8] = b"consumer-gateway";
-const GATEWAY_MERCHANT_TAG: &[u8] = b"gateway-merchant";
 
 fn main() -> anyhow::Result<()> {
     let gateway_url =
@@ -39,10 +38,9 @@ fn main() -> anyhow::Result<()> {
     let merchant_vkey = merchant_signer.verifying_key();
 
     let cg_tag = Tag::from(CONSUMER_GATEWAY_TAG.to_vec());
-    let gm_tag = Tag::from(GATEWAY_MERCHANT_TAG.to_vec());
 
     // Where each peer is reached. A known key is a peer that could be
-    // paid; the channel entries below are the ones actually held.
+    // paid; the channels held with them are found on chain.
     let gateway_known = channel::KnownKey {
         key: gateway_vkey,
         base_url: format!("http://{gateway_url}"),
@@ -60,7 +58,7 @@ fn main() -> anyhow::Result<()> {
         signer: cln_rail::signer::Config { key: MERCHANT_KEY },
         outbound: cln_rail::channels::Config {
             known_keys: vec![],
-            channels: vec![],
+            channels: None,
         },
         known_commits: commits_config("merchant"),
     };
@@ -69,11 +67,9 @@ fn main() -> anyhow::Result<()> {
     let gateway = Config {
         signer: cln_rail::signer::Config { key: GATEWAY_KEY },
         outbound: cln_rail::channels::Config {
+            // The gateway->merchant channel, whatever its tag, is found on chain.
             known_keys: vec![merchant_known],
-            channels: vec![channel::Entry {
-                key: merchant_vkey,
-                tag: gm_tag.clone(),
-            }],
+            channels: None,
         },
         known_commits: commits_config("gateway"),
     };
