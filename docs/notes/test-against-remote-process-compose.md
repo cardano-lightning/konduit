@@ -38,7 +38,7 @@ ssh -N -o StreamLocalBindUnlink=yes \
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **5663** gateway konduit-server  | all L2 commands on the consumer channel (`l2 cln`, `l2 bln`, `l2 squash`), `status`, plus `l1 open`'s adaptor lookup                                           |
 | **5664** merchant konduit-server | `l2 cln --payee http://127.0.0.1:5664`: the client fetches the invoice from the merchant directly, not through the gateway; the gateway->merchant channel's L2 |
-| **1443** kupo (UTxO instance)    | L1 commands (`l1 channels` / `open` / `add` / `close` / `step`) and the L1 half of `status`                                                                    |
+| **1443** kupo (UTxO instance)    | L1 commands (`l1 open` / `add` / `close` / `step` / `tx`) and the L1 half of `status`                                                                          |
 | **node socket** (Unix socket)    | the same. The `kupo-node` backend needs it as well as kupo: with kupo up and the socket missing, L1 fails with "failed to connect Kupo + node backend"         |
 
 Without 1443 and the socket, `status` falls back to the cached L1 state (`l1_source: "cache"`)
@@ -87,11 +87,11 @@ magic 42 and the absolute socket path, and `[state]`. It refuses to overwrite wi
 Under `.konduit/` in the client dir (paths in `[state]`; `.json` / `.toml` paths are written in
 that format, anything else CBOR):
 
-| File                              | Holds                                               | If you delete it                               |
-| --------------------------------- | --------------------------------------------------- | ---------------------------------------------- |
-| `cheque-book.cbor` (+ `.journal`) | the cheques we have signed, by lock                 | the client could sign a lock it already signed |
-| `cache.cbor`                      | adaptor infos, one snapshot per channel (L1 and L2) | nothing lost: `sync` and `status` refetch it   |
-| `history.cbor`                    | events (submitted txs, observed stages, payments)   | the record is gone; nothing else depends on it |
+| File                              | Holds                                               | If you delete it                                     |
+| --------------------------------- | --------------------------------------------------- | ---------------------------------------------------- |
+| `cheque-book.cbor` (+ `.journal`) | the cheques we have signed, by lock                 | the client could sign a lock it already signed       |
+| `cache.cbor`                      | adaptor infos, one snapshot per channel (L1 and L2) | nothing lost: `adaptor info` and `status` refetch it |
+| `history.cbor`                    | events (submitted txs, observed stages, payments)   | the record is gone; nothing else depends on it       |
 
 `state dump <cheque-book|cache|history> --to json|toml|cbor` prints one to stdout.
 
@@ -152,7 +152,7 @@ The cache is recoverable, the rest is not:
 
 ```sh
 rm .konduit/cache.cbor
-$K sync          # every named adaptor's /info
+$K adaptor info  # every named adaptor's /info
 $K status        # same channels, stages and squashes as before, from chain and adaptors
 $K state dump history --to json
 ```
@@ -171,7 +171,7 @@ flake/heavy/scripts/test-l2-remote.sh --no-cln
 It pays from `.run/client` (written if missing), on the Opened consumer channel tagged
 `$CONSUMER_TAG` (default `@consumer-gateway`), with that dir's state. It sends a null squash if
 the gateway has none yet, makes a 300 sat invoice with `demo-invoice.sh`, pays both, checks
-`sha256(secret) == lock` against the `Committed` events in `cache log l2`, and checks that the
+`sha256(secret) == lock` against the `Committed` events in the history (`state dump history`), and checks that the
 channel's squash amount (from `status`) moved by at least the expected debit (amount plus each
 hop's `/info` flat fee: cln pays two hops, bln one). It prints `PASS` and exits 0, or prints
 `FAIL: <reason>` and exits non-zero. Each full run spends about 1.0 ADA of the ~10 ADA channel.
@@ -185,8 +185,8 @@ makes the invoice first and builds the client last; by hand, build `bln-client` 
 
 **Checking by hand**
 
-- Each payment prints `{"quote": ..., "outcome": {"Success": "<secret>"}, "squashed": [...]}`.
-  `sha256(secret)` (hex-decoded) equals the lock: `$K cache log l2` lists each `Committed`
+- Each payment prints `{"channel": ..., "ask": ..., "quote": ..., "outcome": {"Success": "<secret>"}, "squash": ...}`.
+  `sha256(secret)` (hex-decoded) equals the lock: `$K state dump history --to json` lists each `Committed`
   event with its `lock`.
 - `status` shows each channel's `l2.squash_amount` and `squash_index`. A cln payment of 1000
   debits 1000 plus both hops' flat fee (1441 each on the devnet now: 3,882) on

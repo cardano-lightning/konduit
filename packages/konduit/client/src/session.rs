@@ -25,7 +25,8 @@
 //! The keyring and the wallet are constructor arguments, and their keys are never recorded.
 
 use crate::{
-    Adaptor, Refused,
+    Adaptor,
+    adaptor::Error as AdaptorError,
     book_keeper::BookKeeper,
     cache::{Cache, Info, L1Snapshot, L2Snapshot, Resolution, Snapshot},
     config::Config,
@@ -423,7 +424,7 @@ where
     /// it states now.
     ///
     /// The terms are asked afresh, whatever is cached: they are fixed on chain.
-    pub async fn open(&mut self, url: &str, keytag: &Keytag, amount: u64) -> Result<Hash<32>> {
+    pub async fn open(&mut self, url: &str, keytag: &Keytag, amount: u64) -> Result<Submission> {
         let (key, tag) = keytag.split();
         let url = Config::normalize(url);
         let info = self.sync_info(&url).await?;
@@ -444,7 +445,7 @@ where
     }
 
     /// Adds funds to the channel.
-    pub async fn add(&mut self, keytag: &Keytag, amount: u64) -> Result<Hash<32>> {
+    pub async fn add(&mut self, keytag: &Keytag, amount: u64) -> Result<Submission> {
         let (key, tag) = keytag.split();
         let url = self.url_of(keytag)?;
         let host_address = self.host_address_for(Some(&url))?;
@@ -460,11 +461,11 @@ where
                 &host_address,
             )
             .await?;
-        Ok(self.submitted(TxKind::Add, submission).txid)
+        Ok(self.submitted(TxKind::Add, submission))
     }
 
     /// Closes the channel.
-    pub async fn close(&mut self, keytag: &Keytag) -> Result<Hash<32>> {
+    pub async fn close(&mut self, keytag: &Keytag) -> Result<Submission> {
         let (key, tag) = keytag.split();
         let url = self.url_of(keytag)?;
         self.execute(
@@ -478,7 +479,7 @@ where
     }
 
     /// Steps `key`'s channels on, settling whatever the chain already allows.
-    pub async fn step(&mut self, key: &VerifyingKey) -> Result<Hash<32>> {
+    pub async fn step(&mut self, key: &VerifyingKey) -> Result<Submission> {
         self.execute(TxKind::Step, None, key, vec![], BTreeMap::new())
             .await
     }
@@ -526,7 +527,7 @@ where
         key: &VerifyingKey,
         opens: Vec<OpenIntent>,
         intents: BTreeMap<Tag, Intent>,
-    ) -> Result<Hash<32>> {
+    ) -> Result<Submission> {
         let host_address = self.host_address_for(url)?;
         let signer = self.keyring.signer(key)?;
         let submission = self
@@ -540,7 +541,7 @@ where
                 &host_address,
             )
             .await?;
-        Ok(self.submitted(kind, submission).txid)
+        Ok(self.submitted(kind, submission))
     }
 
     /// Records a submission.
@@ -623,7 +624,7 @@ where
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(e) => {
-                if let Some(Refused(error)) = e.downcast_ref::<Refused>() {
+                if let Some(AdaptorError::Refused(error)) = AdaptorError::of(&e) {
                     let slug = error.slug.clone();
                     log(
                         &mut self.history,
@@ -686,62 +687,67 @@ where
 
     /// Sends the null squash: what an adaptor needs from us before it takes a quote or a
     /// cheque on the channel. Returns its answer (to act on, as [`Self::apply_squash`]), and
-    /// whether the null squash was accepted: the answer shows it as the latest squash held,
-    /// and the cache showed none before. Accepted, it is logged as [`Event::Squashed`] at
-    /// index 0, amount 0. (Sent again, a null squash changes nothing: the adaptor keeps the
-    /// later squash it holds.)
-    pub async fn null_squash(&mut self, keytag: &Keytag) -> Result<(squash::Response, bool)> {
+    /// what came of it: `Squashed` at index 0, amount 0, if accepted (the answer shows it as
+    /// the latest squash held, and the cache showed none before), logged as
+    /// [`Event::Squashed`]; else `Unchanged` (sent again, a null squash changes nothing: the
+    /// adaptor keeps the later squash it holds).
+    pub async fn null_squash(
+        &mut self,
+        keytag: &Keytag,
+    ) -> Result<(squash::Response, l2::SquashOutcome)> {
         let known = self.knows_l2(keytag);
         let status = self.squash(keytag, SquashBody::default()).await?;
-        let accepted = !known && l2::holds_null_squash(&status);
-        if accepted {
-            log(
-                &mut self.history,
-                Event::Squashed {
-                    keytag: keytag.clone(),
-                    index: 0,
-                    amount: 0,
-                    resolved: 0,
-                },
-            );
+        if known || !l2::holds_null_squash(&status) {
+            return Ok((status, l2::SquashOutcome::Unchanged));
         }
-        Ok((status, accepted))
+        log(
+            &mut self.history,
+            Event::Squashed {
+                keytag: keytag.clone(),
+                index: 0,
+                amount: 0,
+                resolved: 0,
+            },
+        );
+        let outcome = l2::SquashOutcome::Squashed {
+            index: 0,
+            amount: 0,
+            locks: vec![],
+        };
+        Ok((status, outcome))
     }
 
     /// Quotes, as [`Self::quote`], to pay: first sending the null squash unless the cache shows
     /// the adaptor holds a squash from us. If the cache was wrong (the adaptor says it has no
-    /// receipt), sends it then and asks again. Returns the quote, and whether a null squash
-    /// was accepted on the way. Signs nothing the adaptor proposes.
+    /// receipt), sends it then and asks again. Signs nothing the adaptor proposes.
     pub async fn quote_to_pay(
         &mut self,
         keytag: &Keytag,
         rail: &str,
         amount: u64,
         instruction: Vec<u8>,
-    ) -> Result<(quote::Response, bool)> {
+    ) -> Result<quote::Response> {
         let known = self.knows_l2(keytag);
-        let mut accepted = false;
         if !known {
-            accepted = self.null_squash_applied(keytag).await?;
+            self.null_squash_applied(keytag).await?;
         }
-        let quote = match self.quote(keytag, rail, amount, instruction.clone()).await {
+        match self.quote(keytag, rail, amount, instruction.clone()).await {
             Err(e) if known && l2::is_no_receipt(&e) => {
                 if let Some(snapshot) = self.cache.snapshot_mut(keytag) {
                     snapshot.l2 = None;
                 }
-                accepted = self.null_squash_applied(keytag).await?;
-                self.quote(keytag, rail, amount, instruction).await?
+                self.null_squash_applied(keytag).await?;
+                self.quote(keytag, rail, amount, instruction).await
             }
-            quote => quote?,
-        };
-        Ok((quote, accepted))
+            quote => quote,
+        }
     }
 
     /// [`Self::null_squash`], its answer recorded (nothing proposed is signed).
-    async fn null_squash_applied(&mut self, keytag: &Keytag) -> Result<bool> {
-        let (status, accepted) = self.null_squash(keytag).await?;
+    async fn null_squash_applied(&mut self, keytag: &Keytag) -> Result<l2::SquashOutcome> {
+        let (status, outcome) = self.null_squash(keytag).await?;
         self.apply_squash(keytag, status, false).await?;
-        Ok(accepted)
+        Ok(outcome)
     }
 
     /// Does the cache show the adaptor holding a squash from us on `keytag`?
@@ -753,13 +759,13 @@ where
 
     /// Acts on an adaptor's squash `status`. With `and_confirm`, squashes what it
     /// proposes, accepting only unlocked cheques the book shows we signed.
-    /// Returns the locks squashed.
+    /// What was signed: the squash and the unlocked cheques it took in, or nothing.
     pub async fn apply_squash(
         &mut self,
         keytag: &Keytag,
         status: squash::Response,
         and_confirm: bool,
-    ) -> Result<Vec<Lock>> {
+    ) -> Result<l2::SquashOutcome> {
         self.book.gc(l2::now())?;
         self.note_timeouts();
 
@@ -802,7 +808,14 @@ where
                 },
             );
         }
-        Ok(squashed)
+        Ok(match (signed, standing) {
+            (true, Some(standing)) => l2::SquashOutcome::Squashed {
+                index: standing.squash.index(),
+                amount: standing.squash.amount(),
+                locks: squashed,
+            },
+            _ => l2::SquashOutcome::Unchanged,
+        })
     }
 
     /// Asks the adaptor where the channel `keytag` stands, signing and squashing nothing, and
@@ -823,7 +836,7 @@ where
     }
 
     /// Squashes what the adaptor owes us now, unprompted.
-    pub async fn sync(&mut self, keytag: &Keytag) -> Result<Vec<Lock>> {
+    pub async fn sync(&mut self, keytag: &Keytag) -> Result<l2::SquashOutcome> {
         let status = self.squash(keytag, SquashBody::default()).await?;
         self.apply_squash(keytag, status, true).await
     }
@@ -1245,7 +1258,10 @@ mod tests {
             .commit(&keytag(), "konduit", refused, &quote(2), vec![])
             .await
             .unwrap_err();
-        assert_eq!(e.downcast_ref::<Refused>().unwrap().0.slug, "unroutable");
+        let Some(AdaptorError::Refused(error)) = AdaptorError::of(&e) else {
+            panic!("{e:#}")
+        };
+        assert_eq!(error.slug, "unroutable");
 
         let events: Vec<Event> = session
             .drain_history()
@@ -1303,35 +1319,37 @@ mod tests {
         // Nothing known of L2: the null squash goes first, and is accepted.
         fake.squashes.lock().unwrap().push_back(null_held());
         fake.quotes.lock().unwrap().push_back(Ok(quote.clone()));
-        let (quoted, accepted) = session
+        let quoted = session
             .quote_to_pay(&keytag(), "konduit", 993, vec![])
             .await
             .unwrap();
-        assert_eq!((quoted, accepted), (quote.clone(), true));
+        assert_eq!(quoted, quote);
         let l2 = session.cache().snapshot(&keytag()).unwrap().l2.clone();
         assert_eq!(l2.map(|l2| l2.squash), Some(SquashBody::default()));
-        let events: Vec<Event> = session
-            .drain_history()
-            .into_iter()
-            .map(|e| e.event)
-            .collect();
-        assert_eq!(
-            events,
-            [Event::Squashed {
-                keytag: keytag(),
-                index: 0,
-                amount: 0,
-                resolved: 0,
-            }]
-        );
+        let null_accepted = || Event::Squashed {
+            keytag: keytag(),
+            index: 0,
+            amount: 0,
+            resolved: 0,
+        };
+        fn events<C: CardanoConnector, T: Transport, W: Wallet>(
+            session: &mut Session<C, T, W>,
+        ) -> Vec<Event> {
+            session
+                .drain_history()
+                .into_iter()
+                .map(|e| e.event)
+                .collect()
+        }
+        assert_eq!(events(&mut session), [null_accepted()]);
 
         // Known now: straight to the quote (a squash posted would find no answer).
         fake.quotes.lock().unwrap().push_back(Ok(quote.clone()));
-        let (_, accepted) = session
+        session
             .quote_to_pay(&keytag(), "konduit", 993, vec![])
             .await
             .unwrap();
-        assert!(!accepted);
+        assert_eq!(events(&mut session), []);
 
         // The cache was wrong: the adaptor has no receipt. Null squash, then ask again.
         fake.quotes.lock().unwrap().extend([
@@ -1339,17 +1357,17 @@ mod tests {
             Ok(quote.clone()),
         ]);
         fake.squashes.lock().unwrap().push_back(null_held());
-        let (_, accepted) = session
+        session
             .quote_to_pay(&keytag(), "konduit", 993, vec![])
             .await
             .unwrap();
-        assert!(accepted);
+        assert_eq!(events(&mut session), [null_accepted()]);
         assert!(fake.quotes.lock().unwrap().is_empty());
         assert!(fake.squashes.lock().unwrap().is_empty());
 
         // Sent again by hand, with the cache showing one: nothing new accepted.
         fake.squashes.lock().unwrap().push_back(null_held());
-        let (_, accepted) = session.null_squash(&keytag()).await.unwrap();
-        assert!(!accepted);
+        let (_, outcome) = session.null_squash(&keytag()).await.unwrap();
+        assert_eq!(outcome, l2::SquashOutcome::Unchanged);
     }
 }

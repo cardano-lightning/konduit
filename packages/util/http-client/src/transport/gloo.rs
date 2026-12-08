@@ -28,7 +28,7 @@ pub enum GlooTransportError {
     GlooNet(#[from] gloo_net::Error),
     #[error(transparent)]
     Http(#[from] http::Error),
-    #[error("invalid HTTP status code: {0}")]
+    #[error("invalid HTTP status code")]
     InvalidStatus(#[from] http::status::InvalidStatusCode),
 }
 

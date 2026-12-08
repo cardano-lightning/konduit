@@ -36,6 +36,10 @@ wallet_key_file = "secrets/wallet.sk"     # or `wallet_key = "<hex>"`
 cheque_book = ".konduit/cheque-book.cbor" # unrecoverable: back it up
 cache = ".konduit/cache.cbor"             # recoverable: delete any time
 history = ".konduit/history.cbor"         # unrecoverable, not critical
+
+# When a payment goes ahead without asking (`-y`: always).
+[policy]
+# max_fee = 5000                          # lovelace: a quote with a fee up to this is paid
 "#;
 
 /// Writes [`SKELETON`] to `path`, which must not exist.
