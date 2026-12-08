@@ -27,10 +27,13 @@ pub trait Text {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Report {
-    /// The signing keys' verification keys, by name, and the wallet's.
+    /// The signing keys' verification keys, by name, and the wallet's key and address (if the
+    /// config names a network).
     Info {
         keys: BTreeMap<String, String>,
         wallet_key: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wallet_address: Option<String>,
     },
     /// A payment, and the squash that settled it.
     Paid {
@@ -67,12 +70,19 @@ fn locks(squashed: &[Lock]) -> String {
 impl Text for Report {
     fn text(&self) -> String {
         match self {
-            Report::Info { keys, wallet_key } => {
+            Report::Info {
+                keys,
+                wallet_key,
+                wallet_address,
+            } => {
                 let mut lines: Vec<String> = keys
                     .iter()
                     .map(|(name, vk)| format!("key {name}: {vk}"))
                     .collect();
                 lines.push(format!("wallet: {wallet_key}"));
+                if let Some(address) = wallet_address {
+                    lines.push(format!("wallet address: {address}"));
+                }
                 lines.join("\n")
             }
             Report::Paid {
