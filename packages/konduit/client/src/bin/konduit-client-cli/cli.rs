@@ -2,8 +2,8 @@ use crate::prompt;
 use anyhow::{anyhow, bail};
 use cardano_connector::CardanoConnector;
 use cardano_sdk::{
-    Address, Credential, Input, Network, Output, ProtocolParameters, SigningKey, Transaction,
-    address::kind::Shelley, transaction::state::ReadyForSigning,
+    Address, Credential, Hash, Input, Network, NetworkId, Output, ProtocolParameters, SigningKey,
+    Transaction, address::kind::Shelley, transaction::state::ReadyForSigning,
 };
 use cardano_wallet::Embedded;
 use clap::Parser;
@@ -33,7 +33,7 @@ use crate::{
     config::{self, Config},
     edit,
     output::{Format, Report},
-    store,
+    select, store,
 };
 
 type Reqwest = transport::Reqwest;
@@ -250,10 +250,12 @@ pub enum Cmd {
         /// An adaptor's name (or its url, as configured).
         adaptor: Option<String>,
     },
-    /// Choose which named adaptor serves our channel.
+    /// Choose which named adaptor serves a channel.
     Select {
         /// An adaptor's name (or its url, as configured).
         adaptor: String,
+        #[command(flatten)]
+        channel: ChannelArg,
     },
     /// What's been learned, and the activity logs.
     Cache(CacheArgs),
@@ -261,6 +263,15 @@ pub enum Cmd {
     L1(L1Args),
     /// Konduit server L2 actions.
     L2(L2Args),
+}
+
+/// Which of our channels a command acts on.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct ChannelArg {
+    /// The channel's keytag (hex), or enough of its start to tell it apart. Default: the
+    /// only open channel.
+    #[arg(long, value_name = "KEYTAG_PREFIX")]
+    pub channel: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -320,17 +331,31 @@ pub enum L1Cmd {
     /// Scan the chain for our channels and match each to the known adaptor serving it. Where
     /// that isn't exactly one, asks which (or, with `--yes`, says so).
     Channels,
-    /// Open a channel with the (only) named adaptor, on the terms it advertises.
+    /// Open a channel with a named adaptor, on the terms it advertises.
     Open {
+        /// The signing key (by name, under `[keys]`) that owns the channel. Default: the only
+        /// key.
+        #[arg(long)]
+        key: Option<String>,
         /// Names the channel, with the key: hex, or text after `@` (`@demo`).
         #[arg(long)]
         tag: String,
+        /// The adaptor (by name) to open with. Default: the only adaptor.
+        #[arg(long)]
+        adaptor: Option<String>,
         amount: u64,
     },
     /// Add funds to the channel, on top of whatever it already locks.
-    Add { amount: u64 },
+    Add {
+        #[command(flatten)]
+        channel: ChannelArg,
+        amount: u64,
+    },
     /// Close
-    Close,
+    Close {
+        #[command(flatten)]
+        channel: ChannelArg,
+    },
     /// Step the channel on, settling whatever the chain already allows.
     Step,
     /// Interactively stage steps on any channel our keys are party to (as consumer or
@@ -354,20 +379,34 @@ pub struct L2Args {
 
 #[derive(Debug, clap::Subcommand)]
 pub enum L2Cmd {
-    /// Show info about the server
-    Info,
+    /// Show info about the server: the channel's adaptor, or the one given.
+    Info {
+        /// An adaptor, by name. Default: the channel's adaptor; with no channel known, the
+        /// only adaptor.
+        #[arg(long)]
+        adaptor: Option<String>,
+        #[command(flatten)]
+        channel: ChannelArg,
+    },
     /// Get a quote for a CLN invoice JSON object returned by the merchant
     Quote {
         #[arg(long)]
         invoice: String,
+        #[command(flatten)]
+        channel: ChannelArg,
     },
     /// Full workflow: Get quote -> Pay -> Squash using a CLN invoice
     Pay {
         #[arg(long)]
         invoice: String,
+        #[command(flatten)]
+        channel: ChannelArg,
     },
     /// Manually squash using the latest state
-    Squash,
+    Squash {
+        #[command(flatten)]
+        channel: ChannelArg,
+    },
     /// Pay a payee through this konduit's cln rail: ask the payee for a
     /// invoice, then quote and pay with the rail's own instruction.
     #[cfg(feature = "cln")]
@@ -377,6 +416,8 @@ pub enum L2Cmd {
         payee: String,
         #[arg(long)]
         amount: u64,
+        #[command(flatten)]
+        channel: ChannelArg,
     },
     /// Pay a fixed BOLT11 invoice through this konduit's BLN rail.
     #[cfg(feature = "bln")]
@@ -387,7 +428,25 @@ pub enum L2Cmd {
         /// Requested principal in lovelace, before quoted fees.
         #[arg(long)]
         amount: u64,
+        #[command(flatten)]
+        channel: ChannelArg,
     },
+}
+
+impl L2Cmd {
+    /// The channel asked for, if any.
+    fn channel(&self) -> Option<&str> {
+        match self {
+            Self::Info { channel, .. }
+            | Self::Quote { channel, .. }
+            | Self::Pay { channel, .. }
+            | Self::Squash { channel } => channel.channel.as_deref(),
+            #[cfg(feature = "cln")]
+            Self::Cln { channel, .. } => channel.channel.as_deref(),
+            #[cfg(feature = "bln")]
+            Self::Bln { channel, .. } => channel.channel.as_deref(),
+        }
+    }
 }
 
 pub fn transport() -> Reqwest {
@@ -535,37 +594,37 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// The one of `items`, or an error naming them all: `what` is their kind, `hint` what to do
-/// about none.
-fn only<'a, T>(
-    items: impl IntoIterator<Item = (&'a String, T)>,
-    what: &str,
-    hint: &str,
-) -> anyhow::Result<(&'a String, T)> {
-    let mut items: Vec<_> = items.into_iter().collect();
-    match items.len() {
-        0 => Err(anyhow!("no {what} configured: {hint}")),
-        1 => Ok(items.remove(0)),
-        _ => {
-            let names: Vec<&str> = items.iter().map(|(n, _)| n.as_str()).collect();
-            Err(anyhow!(
-                "several {what}s configured ({}), and this command can't choose between them yet",
-                names.join(", ")
-            ))
-        }
-    }
+/// The first few hex digits of a key: enough to recognise it.
+fn vk_prefix(key: &konduit_core::VerifyingKey) -> String {
+    key.to_string().chars().take(8).collect()
 }
 
 /// The cache only saves asking, so one that won't load is dropped, not mourned.
 impl Ctx {
-    /// The one signing key: commands that need one can't choose yet.
-    fn the_key(&self) -> anyhow::Result<(&String, &SigningKey)> {
-        only(&self.keys, "signing key", "add one under `[keys]`")
+    /// The signing key named, or the only one. `flag` chooses (none: the command can't).
+    fn key(
+        &self,
+        given: Option<&str>,
+        flag: Option<&str>,
+    ) -> anyhow::Result<(&String, &SigningKey)> {
+        select::named(
+            &self.keys,
+            given,
+            "signing key",
+            flag,
+            "add one under `[keys]`",
+        )
     }
 
-    /// The one named adaptor: commands that need one can't choose yet.
-    fn the_adaptor(&self) -> anyhow::Result<(&String, &String)> {
-        only(&self.adaptors, "adaptor", ADD_ADAPTOR)
+    /// The adaptor named, or the only one: its name and url.
+    fn adaptor(&self, given: Option<&str>) -> anyhow::Result<(&String, &String)> {
+        select::named(
+            &self.adaptors,
+            given,
+            "adaptor",
+            Some("adaptor"),
+            ADD_ADAPTOR,
+        )
     }
 
     /// The url of a named adaptor; a url is taken too, if it is one of theirs.
@@ -588,46 +647,116 @@ impl Ctx {
             .map(|(n, _)| n.as_str())
     }
 
+    /// The name of one of our keys.
+    fn key_name(&self, key: &konduit_core::VerifyingKey) -> Option<&str> {
+        self.keys
+            .iter()
+            .find(|(_, k)| konduit_core::VerifyingKey::from(k.to_verification_key()) == *key)
+            .map(|(n, _)| n.as_str())
+    }
+
     /// The cached channels of our keys.
-    fn our_channels<C: CardanoConnector>(&self, session: &Sess<C>) -> Vec<Keytag> {
+    fn our_channels<C: CardanoConnector>(&self, session: &Sess<C>) -> Vec<select::Candidate> {
         session
             .cache()
             .snapshots()
-            .map(|(keytag, _)| keytag.clone())
-            .filter(|keytag| session.keyring().has(&keytag.split().0))
+            .filter(|(keytag, _)| session.keyring().has(&keytag.split().0))
+            .map(|(keytag, snapshot)| select::Candidate {
+                keytag: keytag.clone(),
+                key: self.key_name(&keytag.split().0).unwrap_or("?").to_string(),
+                stage: snapshot.l1.as_ref().map(|l1| l1.stage.clone()),
+            })
             .collect()
     }
 
-    /// Our one channel, as the cache knows it: commands that act on one can't choose yet.
-    fn the_channel<C: CardanoConnector>(&self, session: &Sess<C>) -> anyhow::Result<Keytag> {
-        let mut channels = self.our_channels(session);
-        match channels.len() {
-            0 => Err(anyhow!(
-                "no channel known for our keys: open one with `l1 open`, or find them with `l1 channels`"
+    /// The channel asked for (by keytag prefix), or our only open one, as the cache knows
+    /// them.
+    fn channel<C: CardanoConnector>(
+        &self,
+        session: &Sess<C>,
+        given: Option<&str>,
+    ) -> Result<Keytag, select::NoChannel> {
+        select::channel(&self.our_channels(session), given)
+    }
+
+    /// As [`Self::channel`], but if the cache shows none to choose, the chain is asked first.
+    async fn channel_l1<C: CardanoConnector>(
+        &self,
+        session: &mut Sess<C>,
+        given: Option<&str>,
+    ) -> anyhow::Result<Keytag> {
+        match self.channel(session, given) {
+            Err(select::NoChannel::None(_)) => {
+                let sync = session.sync_l1().await?;
+                for (url, why) in &sync.unreachable {
+                    eprintln!("could not reach {url}: {why}");
+                }
+                Ok(self.channel(session, given)?)
+            }
+            other => Ok(other?),
+        }
+    }
+
+    /// The url of the adaptor serving `keytag`, settled in the cache: the key the channel
+    /// names is matched against the `/info` of the named adaptors (asking those not yet heard
+    /// from). A key no named adaptor has is an error saying which.
+    async fn serving<C: CardanoConnector>(
+        &self,
+        session: &mut Sess<C>,
+        keytag: &Keytag,
+    ) -> anyhow::Result<String> {
+        let snapshot = session
+            .cache()
+            .snapshot(keytag)
+            .cloned()
+            .ok_or_else(|| anyhow!("channel {keytag} is not known: run `l1 channels`"))?;
+        if let Some(url) = snapshot.adaptor.as_deref()
+            && session.config().contains(url)
+        {
+            return Ok(url.to_string());
+        }
+        for (name, url) in &self.adaptors {
+            if session.cache().info(url).is_none()
+                && let Err(e) = session.sync_info(url).await
+            {
+                eprintln!("{name} ({url}): {e:#}");
+            }
+        }
+        let resolution = session
+            .cache()
+            .resolve(session.config(), keytag, &snapshot.adaptor_key);
+        match resolution {
+            Resolution::Unique(url) | Resolution::Kept(url) => {
+                session.select(keytag, &url)?;
+                Ok(url)
+            }
+            Resolution::Missing => Err(anyhow!(
+                "channel {keytag} is with adaptor key {}, which no named adaptor has: {ADD_ADAPTOR}",
+                snapshot.adaptor_key
             )),
-            1 => Ok(channels.remove(0)),
-            _ => {
-                let all: Vec<String> = channels.iter().map(ToString::to_string).collect();
+            Resolution::Ambiguous(urls) => {
+                let names: Vec<&str> = urls
+                    .iter()
+                    .map(|u| self.adaptor_name(u).unwrap_or(u))
+                    .collect();
                 Err(anyhow!(
-                    "several channels ({}), and this command can't choose between them yet",
-                    all.join(", ")
+                    "channel {keytag} is with adaptor key {}, which several named adaptors have ({}): choose one with `select <name>`",
+                    snapshot.adaptor_key,
+                    names.join(", ")
                 ))
             }
         }
     }
 
-    /// As [`Self::the_channel`], but if the cache knows none, the chain is asked first.
-    async fn the_channel_l1<C: CardanoConnector>(
-        &self,
-        session: &mut Sess<C>,
-    ) -> anyhow::Result<Keytag> {
-        if self.our_channels(session).is_empty() {
-            let sync = session.sync_l1().await?;
-            for (url, why) in &sync.unreachable {
-                eprintln!("could not reach {url}: {why}");
+    /// How a channel's adaptor reads to a person: its name, else `unknown <key prefix>`.
+    fn adaptor_label(&self, resolution: &Resolution, key: &konduit_core::VerifyingKey) -> String {
+        match resolution {
+            Resolution::Unique(url) | Resolution::Kept(url) => {
+                self.adaptor_name(url).unwrap_or(url).to_string()
             }
+            Resolution::Ambiguous(_) => "ambiguous".to_string(),
+            Resolution::Missing => format!("unknown {}", vk_prefix(key)),
         }
-        self.the_channel(session)
     }
 
     /// Runs the command. What it returns is the one JSON document written to stdout, by `main`, and
@@ -641,10 +770,14 @@ impl Ctx {
                     .map(|(name, key)| (name.clone(), key.to_verification_key().to_string()))
                     .collect(),
                 wallet_key: self.wallet_key.to_verification_key().to_string(),
+                wallet_address: self.wallet_address().map(|a| a.to_string()),
             }),
             Cmd::Init | Cmd::Adaptor(_) => unreachable!("run by `Cli::run`, without a config"),
             Cmd::Sync { adaptor } => self.run_sync(adaptor.as_deref()).await.map(Report::Doc),
-            Cmd::Select { adaptor } => self.run_select(adaptor).await.map(Report::Doc),
+            Cmd::Select { adaptor, channel } => self
+                .run_select(adaptor, channel.channel.as_deref())
+                .await
+                .map(Report::Doc),
             Cmd::Cache(args) => self.run_cache(args).map(Report::Doc),
             Cmd::L1(args) => self.run_l1(args).await,
             Cmd::L2(args) => self.run_l2(args).await,
@@ -731,10 +864,21 @@ impl Ctx {
         Ok(Value::Object(adaptors))
     }
 
-    async fn run_select(&self, adaptor: &str) -> anyhow::Result<Value> {
+    /// The wallet's address, on the network `[cardano]` names (none without it). No network
+    /// access.
+    fn wallet_address(&self) -> Option<Address<Shelley>> {
+        let network = self.cardano.as_ref()?.network()?;
+        let vk = self.wallet_key.to_verification_key();
+        Some(Address::new(
+            NetworkId::from(network),
+            Credential::from_key(Hash::<28>::new(vk)),
+        ))
+    }
+
+    async fn run_select(&self, adaptor: &str, channel: Option<&str>) -> anyhow::Result<Value> {
         let url = self.adaptor_url(adaptor)?;
         let mut session = self.session(Offline)?;
-        let keytag = self.the_channel(&session)?;
+        let keytag = self.channel(&session, channel)?;
         if session.cache().info(&url).is_none() {
             session.sync_info(&url).await?;
         }
@@ -770,6 +914,11 @@ impl Ctx {
     }
 
     async fn run_l1(&self, args: &L1Args) -> anyhow::Result<Report> {
+        // A choice that can't be made fails before the chain is dialled.
+        if let L1Cmd::Open { key, adaptor, .. } = &args.cmd {
+            self.key(key.as_deref(), Some("key"))?;
+            self.adaptor(adaptor.as_deref())?;
+        }
         let cardano = self
             .cardano
             .as_ref()
@@ -788,25 +937,34 @@ impl Ctx {
         let tx = match &args.cmd {
             L1Cmd::Channels => return self.run_channels(&mut session).await.map(Report::Doc),
             L1Cmd::Tx { .. } => unreachable!("handled above"),
-            L1Cmd::Open { tag, amount } => {
+            L1Cmd::Open {
+                key,
+                tag,
+                adaptor,
+                amount,
+            } => {
                 let tag = Tag::from(
                     konduit_config::bytes::parse(tag).map_err(|e| anyhow!("--tag: {e}"))?,
                 );
-                let (_, key) = self.the_key()?;
-                let (_, url) = self.the_adaptor()?;
+                let (_, key) = self.key(key.as_deref(), Some("key"))?;
+                let (_, url) = self.adaptor(adaptor.as_deref())?;
                 let vk = konduit_core::VerifyingKey::from(key.to_verification_key());
                 session.open(url, &Keytag::new(&vk, &tag), *amount).await?
             }
-            L1Cmd::Add { amount } => {
-                let keytag = self.the_channel_l1(&mut session).await?;
+            L1Cmd::Add { channel, amount } => {
+                let keytag = self
+                    .channel_l1(&mut session, channel.channel.as_deref())
+                    .await?;
                 session.add(&keytag, *amount).await?
             }
-            L1Cmd::Close => {
-                let keytag = self.the_channel_l1(&mut session).await?;
+            L1Cmd::Close { channel } => {
+                let keytag = self
+                    .channel_l1(&mut session, channel.channel.as_deref())
+                    .await?;
                 session.close(&keytag).await?
             }
             L1Cmd::Step => {
-                let (_, key) = self.the_key()?;
+                let (_, key) = self.key(None, None)?;
                 session.step(&key.to_verification_key().into()).await?
             }
         };
@@ -880,7 +1038,7 @@ impl Ctx {
             match &status.resolution {
                 Resolution::Unique(_) | Resolution::Kept(_) => {}
                 Resolution::Missing => eprintln!(
-                    "channel {} is with adaptor {:?}, which no named adaptor is: {ADD_ADAPTOR}",
+                    "channel {} is with adaptor key {}, which no named adaptor has: {ADD_ADAPTOR}",
                     status.keytag, status.adaptor_key
                 ),
                 Resolution::Ambiguous(urls) => {
@@ -896,7 +1054,19 @@ impl Ctx {
                 }
             }
         }
-        Ok(serde_json::to_value(&sync.channels)?)
+        // Each as the library reports it, with its adaptor by name (or `unknown <key>`).
+        let mut out = Vec::new();
+        for status in &sync.channels {
+            let mut value = serde_json::to_value(status)?;
+            if let Value::Object(fields) = &mut value {
+                fields.insert(
+                    "adaptor".to_string(),
+                    json!(self.adaptor_label(&status.resolution, &status.adaptor_key)),
+                );
+            }
+            out.push(value);
+        }
+        Ok(Value::Array(out))
     }
 
     /// Squashes what the adaptor now holds for us, asking first if it's not
@@ -924,19 +1094,30 @@ impl Ctx {
     async fn run_l2(&self, args: &L2Args) -> anyhow::Result<Report> {
         let mut session = self.session(Offline)?;
 
-        if let L2Cmd::Info = &args.cmd {
-            let (_, url) = self.the_adaptor()?;
-            let info = session.sync_info(url).await?;
+        let given = args.cmd.channel();
+        if let L2Cmd::Info { adaptor, .. } = &args.cmd {
+            // The adaptor given; else the channel's; with no channel known (and none asked
+            // for), the only adaptor.
+            let url = match (adaptor, self.channel(&session, given)) {
+                (Some(name), _) => self.adaptor(Some(name))?.1.clone(),
+                (None, Ok(keytag)) => self.serving(&mut session, &keytag).await?,
+                (None, Err(select::NoChannel::None(_))) if given.is_none() => {
+                    self.adaptor(None)?.1.clone()
+                }
+                (None, Err(e)) => return Err(e.into()),
+            };
+            let info = session.sync_info(&url).await?;
             return Ok(Report::Doc(serde_json::to_value(&info)?));
         }
-        let tag = &self.the_channel(&session)?;
+        let tag = &self.channel(&session, given)?;
+        self.serving(&mut session, tag).await?;
 
         Ok(match &args.cmd {
-            L2Cmd::Info => unreachable!("handled above"),
+            L2Cmd::Info { .. } => unreachable!("handled above"),
 
             // Paying the adaptor itself: konduit's own reserved name,
             // and no instruction to write.
-            L2Cmd::Quote { invoice } => {
+            L2Cmd::Quote { invoice, .. } => {
                 let invoice: konduit_client::rail::cln::invoice::Response =
                     serde_json::from_str(invoice)?;
                 let quote = session
@@ -945,7 +1126,7 @@ impl Ctx {
                 Report::Doc(serde_json::to_value(&quote)?)
             }
 
-            L2Cmd::Pay { invoice } => {
+            L2Cmd::Pay { invoice, .. } => {
                 let invoice: konduit_client::rail::cln::invoice::Response =
                     serde_json::from_str(invoice)?;
                 let quote = session
@@ -970,7 +1151,7 @@ impl Ctx {
                 }
             }
 
-            L2Cmd::Squash => {
+            L2Cmd::Squash { .. } => {
                 let res = session.squash(tag, SquashBody::default()).await?;
                 let and_confirm = prompt_if_incomplete(&res, self.yes)?;
                 let squashed = session.apply_squash(tag, res, and_confirm).await?;
@@ -978,7 +1159,7 @@ impl Ctx {
             }
 
             #[cfg(feature = "cln")]
-            L2Cmd::Cln { payee, amount } => {
+            L2Cmd::Cln { payee, amount, .. } => {
                 use konduit_client::rail::cln;
 
                 // The invoice comes from the payee, not from the konduit
@@ -1009,7 +1190,9 @@ impl Ctx {
             }
 
             #[cfg(feature = "bln")]
-            L2Cmd::Bln { invoice, amount } => {
+            L2Cmd::Bln {
+                invoice, amount, ..
+            } => {
                 use konduit_client::rail::bln;
                 use std::str::FromStr;
 

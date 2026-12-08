@@ -7,7 +7,7 @@ use anyhow::Context;
 use cardano_connector::CardanoConnector;
 use cardano_connector_direct::Blockfrost;
 use cardano_sdk::{
-    Credential, Input, Network, Output, ProtocolParameters, Transaction,
+    Credential, Input, Network, Output, ProtocolParameters, PublicNetwork, Transaction,
     transaction::state::ReadyForSigning,
 };
 use serde::Deserialize;
@@ -47,6 +47,21 @@ fn default_kupo_uri() -> String {
 }
 
 impl Config {
+    /// The network, as the config says, without connecting. `None` for a blockfrost project
+    /// id that names no network.
+    pub fn network(&self) -> Option<Network> {
+        match self {
+            Self::Blockfrost { project_id } => project_id
+                .get(0..7)
+                .and_then(|prefix| PublicNetwork::try_from(prefix).ok())
+                .map(Network::from),
+            #[cfg(feature = "node")]
+            Self::Node { network_magic, .. } | Self::KupoNode { network_magic, .. } => {
+                Some(Network::from(*network_magic))
+            }
+        }
+    }
+
     /// Connects, then health-checks: a dead socket should fail here, naming it, rather than
     /// inside whatever L1 query runs first.
     pub async fn connect(&self) -> anyhow::Result<Connector> {
@@ -155,5 +170,33 @@ impl CardanoConnector for Connector {
             #[cfg(feature = "node")]
             Self::KupoNode(c) => c.submit(transaction).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_network_is_known_without_connecting() {
+        let blockfrost = |id: &str| Config::Blockfrost {
+            project_id: id.to_string(),
+        };
+        assert_eq!(
+            blockfrost("preprodABC123").network(),
+            Some(Network::PREPROD)
+        );
+        assert_eq!(blockfrost("nonsense").network(), None);
+        assert_eq!(blockfrost("pre").network(), None);
+        #[cfg(feature = "node")]
+        assert_eq!(
+            Config::KupoNode {
+                socket: "x".into(),
+                network_magic: 42,
+                kupo_uri: default_kupo_uri(),
+            }
+            .network(),
+            Some(Network::from(42))
+        );
     }
 }

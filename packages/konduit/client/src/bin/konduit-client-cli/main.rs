@@ -4,6 +4,7 @@ mod connector;
 mod edit;
 mod output;
 mod prompt;
+mod select;
 mod store;
 
 use clap::Parser;
