@@ -228,24 +228,6 @@ where
         &self.config
     }
 
-    pub fn add_adaptor(&mut self, url: &str) -> Result<()> {
-        let url = Config::normalize(url);
-        if url.is_empty() {
-            bail!("an adaptor needs a url");
-        }
-        self.config.add(&url);
-        Ok(())
-    }
-
-    /// Forgets an adaptor, and everything cached of it, including any channel's choice of it.
-    pub fn del_adaptor(&mut self, url: &str) -> Result<()> {
-        let url = Config::normalize(url);
-        self.config.del(&url);
-        self.adaptors.retain(|(u, _)| *u != url);
-        self.cache.forget(&url);
-        Ok(())
-    }
-
     // ---- cache ----------------------------------------------------------
 
     pub fn cache(&self) -> &Cache {
@@ -267,17 +249,6 @@ where
     /// Drops history entries older than `before`; returns how many went.
     pub fn prune_history(&mut self, before: Duration) -> usize {
         self.history.prune(before)
-    }
-
-    /// Keeps only the latest `n` history entries; returns how many went.
-    pub fn prune_history_to(&mut self, n: usize) -> usize {
-        self.history.prune_to(n)
-    }
-
-    /// Whoever waited on `txid` (a `waiter::Waiter`, say) gave up on it:
-    /// record it dead.
-    pub fn give_up(&mut self, txid: Hash<32>) {
-        log(&mut self.history, Event::Dead { txid });
     }
 
     /// Records the cheques the book has dropped without our seeing them resolved.
@@ -671,10 +642,10 @@ where
 
     /// A queue over every channel one of our keys is party to, as consumer or adaptor, paid
     /// for by the wallet. What can be staged on each follows from which of its keys we hold
-    /// (see [`konduit_tx2::Channel::can`]). Stage on it, pick, then [`Session::submit`].
+    /// (see [`konduit_tx2::Channel::can`]).
     ///
     /// The validator is looked for at the host address, or at `url`'s if none is set.
-    pub async fn stage(&self, url: Option<&str>) -> Result<Queue> {
+    async fn stage(&self, url: Option<&str>) -> Result<Queue> {
         let host_address = self.host_address_for(url)?;
         let mut queue = self
             .l1()
@@ -691,7 +662,7 @@ where
     /// Builds what `queue` has picked, signs with the wallet and every keyring key it needs,
     /// and submits through the wallet. Fails, submitting nothing, if a key that must sign is
     /// not on the keyring. Returns the tx id and the channels it touches.
-    pub async fn submit(&mut self, mut queue: Queue) -> Result<Submission> {
+    async fn submit(&mut self, mut queue: Queue) -> Result<Submission> {
         let signers = queue.picked_signers();
         let (mut tx, wallet_vk) = self.l1().build(&mut queue, &self.wallet).await?;
         for signer in signers.into_iter().filter(|s| s != &wallet_vk) {
@@ -960,12 +931,6 @@ where
             });
         }
         Ok(standing)
-    }
-
-    /// Squashes what the adaptor owes us now, unprompted.
-    pub async fn sync(&mut self, keytag: &Keytag) -> Result<l2::SquashOutcome> {
-        let status = self.squash(keytag, SquashBody::default()).await?;
-        self.apply_squash(keytag, status, true).await
     }
 }
 
@@ -1410,7 +1375,8 @@ mod tests {
         let drained = session.drain_history();
         assert_eq!(drained.iter().map(|e| e.seq).collect::<Vec<_>>(), [0, 1, 2]);
         assert!(session.history().is_empty());
-        session.give_up(ours);
+        on_chain(&chain, 9, 9_000_000);
+        session.sync_l1().await.unwrap();
         assert_eq!(session.history().entries()[0].seq, 3);
     }
 
@@ -1431,7 +1397,11 @@ mod tests {
             }),
             squash::Response::Complete,
         ]);
-        session.sync(&keytag()).await.unwrap();
+        let status = session
+            .squash(&keytag(), SquashBody::default())
+            .await
+            .unwrap();
+        session.apply_squash(&keytag(), status, true).await.unwrap();
         assert!(fake.squashes.lock().unwrap().is_empty(), "both answered");
 
         let snapshot = session.cache().snapshot(&keytag()).unwrap().clone();

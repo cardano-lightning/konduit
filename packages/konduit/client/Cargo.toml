@@ -40,8 +40,6 @@ cli = [
   "cln",
   # ... and where a chain backend gets named.
   "node",
-  # Interactive staging (`l1 tx`): native only.
-  "dep:inquire",
   "dep:hex",
   # Explicit config edits (`init`, `adaptor add|del`), comments kept.
   "dep:toml_edit",
@@ -88,7 +86,6 @@ clap = { workspace = true, features = ["derive"], optional = true }
 konduit-config = { workspace = true, features = ["clap"], optional = true }
 konduit-build-info = { workspace = true, optional = true, features = ["clap"] }
 konduit-telemetry = { workspace = true, optional = true }
-inquire = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 toml_edit = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }

@@ -92,7 +92,7 @@ pub enum AdaptorCmd {
 }
 
 /// L1: each step command queues one step on one channel, and signs and submits nothing;
-/// `l1 submit` builds, signs and submits what's queued. `l1 tx` does it interactively.
+/// `l1 submit` builds, signs and submits what's queued.
 #[derive(Debug, clap::Subcommand)]
 pub enum L1Cmd {
     /// Queue opening a channel with a named adaptor, on the terms it advertises now.
@@ -149,17 +149,6 @@ pub enum L1Cmd {
     /// Build, sign and submit what's queued and can go in a tx now; the rest stays queued.
     /// Asks first, unless `-y`.
     Submit,
-    /// Interactively stage steps on any channel our keys are party to (as consumer or
-    /// adaptor), opens too; then build, sign and submit. What is offered follows from the
-    /// keys held.
-    Tx {
-        /// JSON file of `keytag (hex) -> receipt`: what an adaptor claims with.
-        #[arg(long)]
-        receipts: Option<std::path::PathBuf>,
-        /// JSON file of `label -> key (hex)`, to show keys by name.
-        #[arg(long)]
-        labels: Option<std::path::PathBuf>,
-    },
 }
 
 #[derive(Debug, clap::Subcommand)]

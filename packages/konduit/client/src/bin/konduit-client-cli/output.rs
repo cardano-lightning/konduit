@@ -179,27 +179,15 @@ impl Display for Preview {
     }
 }
 
-/// How an L1 tx was put together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    /// `l1 submit`: from the queue.
-    Submit,
-    /// `l1 tx`: staged by hand.
-    Staged,
-}
-
-/// Any L1 tx, submitted (not yet landed).
+/// `l1 submit`: the tx submitted (not yet landed).
 #[derive(Debug, Serialize)]
 pub struct Submitted {
-    pub action: Action,
     pub txid: String,
     /// Ours it touches.
     pub channels: Vec<ChannelRef>,
-    /// What it carried from the queue (`l1 submit`).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// What it carried from the queue.
     pub carried: Vec<QueueEntry>,
-    /// What stays queued, and why (`l1 submit`).
+    /// What stays queued, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<Held>,
 }
@@ -548,27 +536,16 @@ impl Display for Output {
             }
             Output::Submitted(s) => {
                 let what = format!("submitted, tx {}", s.txid);
-                match s.action {
-                    Action::Submit => {
-                        for e in &s.carried {
-                            writeln!(f, "{}", e.channel)?;
-                            line(
-                                f,
-                                e.step,
-                                format!(
-                                    "{}{what}",
-                                    e.amount.map(|a| format!("{} ", ada(a))).unwrap_or_default()
-                                ),
-                            )?;
-                        }
-                    }
-                    Action::Staged if s.channels.is_empty() => writeln!(f, "tx {what}")?,
-                    Action::Staged => {
-                        for channel in &s.channels {
-                            writeln!(f, "{channel}")?;
-                            line(f, "tx", &what)?;
-                        }
-                    }
+                for e in &s.carried {
+                    writeln!(f, "{}", e.channel)?;
+                    line(
+                        f,
+                        e.step,
+                        format!(
+                            "{}{what}",
+                            e.amount.map(|a| format!("{} ", ada(a))).unwrap_or_default()
+                        ),
+                    )?;
                 }
                 held_text(f, &s.kept)
             }
@@ -858,7 +835,6 @@ mod tests {
             amount: Some(10_000_000),
         };
         let out = Output::Submitted(Submitted {
-            action: Action::Submit,
             txid: "aa".repeat(32),
             channels: vec![channel()],
             carried: vec![open],
@@ -877,7 +853,6 @@ mod tests {
             )
         );
         let v = json(&out);
-        assert_eq!(v["action"], "submit");
         assert_eq!(v["carried"][0]["step"], "open");
         assert_eq!(v["carried"][0]["amount"], 10_000_000);
         assert_eq!(v["kept"][0]["step"], "elapse");

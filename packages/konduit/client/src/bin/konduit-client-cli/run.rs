@@ -9,9 +9,9 @@ use crate::{
     errors::{Cause, Error},
     kept::{Kept, Offline, Snapshot, client_json},
     output::{
-        self, Action, AdaptorInfo, AdaptorList, Added, Ask, InFlightTx, Info, Infos, Output, Paid,
-        Preview, Pruned, QueueEntry, QueueView, Quoted, Removed, Selected, Squashed, Submitted,
-        Unqueued, Wrote,
+        self, AdaptorInfo, AdaptorList, Added, Ask, InFlightTx, Info, Infos, Output, Paid, Preview,
+        Pruned, QueueEntry, QueueView, Quoted, Removed, Selected, Squashed, Submitted, Unqueued,
+        Wrote,
     },
     policy::{Policy, Verdict},
     prompt,
@@ -30,7 +30,7 @@ use konduit_client::{
     config::Config as AdaptorUrls,
     history::History,
     keyring::Keyring,
-    l1::{Intent, StageError, Submission},
+    l1::{Intent, StageError},
     l2::{self, SquashOutcome},
     queue::{Open, Queued},
     session::Session,
@@ -43,9 +43,6 @@ use serde::de::DeserializeOwned;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 type Result<T> = std::result::Result<T, Error>;
-
-/// The cheque book's path before `[state]`: refused rather than silently left behind.
-const LEGACY_CHEQUE_BOOK: &str = ".konduit-cheque-book.cbor";
 
 impl Cli {
     /// Runs the command. The config-writing ones (and `adaptor list`) run on the file alone
@@ -205,13 +202,6 @@ impl Ctx {
         // The queue is the user's intent: one that won't decode is refused, not dropped.
         let (queued, queue_file) = Snapshot::load::<Queued>(&self.state.queue, false)?;
         let book_path = &self.state.cheque_book;
-        if !book_path.exists() && std::path::Path::new(LEGACY_CHEQUE_BOOK).exists() {
-            return Err(anyhow!(
-                "found a cheque book at {LEGACY_CHEQUE_BOOK}, but `state.cheque_book` is {}",
-                book_path.display()
-            )
-            .into());
-        }
         let (book, append_book) =
             store::open(book_path.clone(), ChequeBook::default, ChequeBook::apply)?;
         let mut keeper = BookKeeper::new(book);
@@ -476,22 +466,6 @@ impl Ctx {
                 return Ok(Output::QueueView(self.queue_view(&s)));
             }
             L1Cmd::Submit => return self.submit(&mut s).await.map(Output::Submitted),
-            L1Cmd::Tx { receipts, labels } => {
-                let submission = self
-                    .tx(&mut s, receipts.as_deref(), labels.as_deref())
-                    .await?;
-                return Ok(Output::Submitted(Submitted {
-                    action: Action::Staged,
-                    txid: submission.txid.to_string(),
-                    channels: submission
-                        .keytags
-                        .iter()
-                        .map(|keytag| self.channel_ref(&s, keytag))
-                        .collect(),
-                    carried: vec![],
-                    kept: vec![],
-                }));
-            }
             L1Cmd::Unqueue { .. } => unreachable!("run above, offline"),
         };
         let keytag = self.channel_l1(&mut s, channel.channel.as_ref()).await?;
@@ -657,7 +631,6 @@ impl Ctx {
         }
         let submission = s.submit_queued(picked).await?;
         Ok(Submitted {
-            action: Action::Submit,
             txid: submission.txid.to_string(),
             channels: submission
                 .keytags
@@ -688,55 +661,6 @@ impl Ctx {
             }
             _ => Error::from(e),
         }
-    }
-
-    /// `l1 tx`: stage interactively, pick, show, confirm, submit.
-    async fn tx<C: CardanoConnector>(
-        &self,
-        s: &mut Kept<C>,
-        receipts: Option<&std::path::Path>,
-        labels: Option<&std::path::Path>,
-    ) -> Result<Submission> {
-        // Where the validator is, if not configured, an adaptor's info says.
-        if self.ref_script_host.is_none() && s.cache().infos().next().is_none() {
-            for url in self.names.adaptors.values() {
-                // One that can't be asked is left out; the build says if none could be.
-                let _ = s.sync_info(url).await;
-            }
-        }
-        let mut queue = s.stage(None).await?;
-
-        let mut names = prompt::Labels::default();
-        for (url, info) in s.cache().infos() {
-            names.insert(
-                self.names.adaptor_or_url(url).to_string(),
-                info.adaptor_key(),
-            );
-        }
-        names.insert("wallet", self.wallet_key.to_verification_key().into());
-        for (name, key) in &self.names.keys {
-            names.insert(name.clone(), key.to_verification_key().into());
-        }
-        if let Some(path) = labels {
-            names.load(path)?;
-        }
-        let receipts = match receipts {
-            Some(path) => prompt::load_receipts(path)?,
-            None => Default::default(),
-        };
-
-        prompt::stage(&mut queue, &names, &receipts, |key| s.keyring().has(key))?;
-        if !queue.has_staged() {
-            return Err(Error::Declined("submitted"));
-        }
-        queue
-            .pick(konduit_client::l1::window(s.l1_tuning().window))
-            .map_err(anyhow::Error::from)?;
-        prompt::preview(&queue, &names);
-        if !self.yes && !prompt::confirm_submit()? {
-            return Err(Error::Declined("submitted"));
-        }
-        Ok(s.submit(queue).await?)
     }
 
     // ---- L2 ---------------------------------------------------------------

@@ -5,8 +5,6 @@ pub mod history;
 pub mod keyring;
 pub mod session;
 pub mod signer;
-#[cfg(feature = "cli")]
-pub mod waiter;
 pub use adaptor::Adaptor;
 pub mod adaptor;
 
