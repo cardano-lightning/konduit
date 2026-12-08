@@ -27,8 +27,7 @@ and per-idea detail in `docs/notes/subbit-port-scope.md`.
   new CLI. Tests 37 + 46 + 11 pass, clippy and workspace check clean; scripts `bash -n` only.
 - Wave 5: T14 demo run passed live on pc's devnet (Verification).
 - Next: wave 6 (proposal "Wave 6"): null squash sent before paying (T15), sent/received
-  messages (T16) and errors (T18) rationalized after approval, client timestamps as `*_ms` in
-  json/toml (T17), live re-run (T19).
+  messages (T16) and errors (T18) rationalized after approval, live re-run (T19).
 
 ## Summary
 
@@ -102,10 +101,12 @@ Earlier, at `2dcdb7f`:
 
 ## Remaining work
 
-- Next: client demo wave 6 (`proposal-client-demo.md`, "Wave 6", T15–T19).
+- Next: client demo wave 6 (`proposal-client-demo.md`, "Wave 6": T15, T16, T18, T19).
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
 - Backlog: replace `l1 step` with explicit per-step commands plus helpers on top (scope doc
   "Backlog"). `Session::give_up` (records `Dead`) has no caller until something uses `Waiter`.
+- Backlog: times as plain integer ms in json/toml at the `Duration` type, no `_ms` suffix (a
+  time number is ms unless stated); undo T10's `_ms` rename then (scope doc "Backlog").
 - Re-read protocol parameters mid-lifecycle (claimer; scope doc "Backlog"). Until then a
   cost-model change on chain needs a server restart.
 - Live: a claim tx that dies (needs a second node socket to race through, or isn't worth

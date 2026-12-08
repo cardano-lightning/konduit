@@ -378,6 +378,15 @@ Client here over the tunnels; servers on pc. Every step passed except as noted.
 
 ## 6. Backlog
 
+- **Times as plain ms in json** (2026-12-08, user: the `{secs, nanos}` quirk was a
+  mistake; not fixing now). `core::Duration`'s serde writes `{secs, nanos}` (std's derive), so
+  `close_period`, `time_margin` and every other `Duration` reach json/toml that way: server
+  `/info` (via `l2-dto`), the client's cached `/info`, history `at`, snapshot `seen_at`.
+  Convention: a time number is ms unless stated otherwise, so a `Duration` serializes as a
+  plain integer ms with **no** `_ms` suffix. Fix at the type (one serde impl, CBOR is already
+  ms), not per field; it changes the server wire (ask then). Undo the half-baked T10 rename in
+  `konduit-client-cli` `output.rs` (`<name>_ms`, `relative_timeout_ms`) at the same time; a
+  `_ms` name may still make sense at some boundary, decide then.
 - **amaru-uplc ≥ 0.6 for conformance** (2026-12-07). Stay on 0.3.0. Bump once amaru-uplc builds on
   stable, e.g. if amaru puts bumpalo's `allocator_api` behind a feature. Until then conformance can't
   check the ed25519 edge cases (see "Progress", A).
