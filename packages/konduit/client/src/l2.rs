@@ -330,6 +330,17 @@ pub struct Standing {
 }
 
 impl Standing {
+    /// Where an adaptor's squash status shows the channel standing, unchecked: the squash we
+    /// hold, and what the adaptor holds beyond it. A bare `Complete` shows nothing.
+    pub fn from_status(status: &squash::Response) -> Option<Self> {
+        match status {
+            squash::Response::Complete => None,
+            squash::Response::Incomplete(st) | squash::Response::Stale(st) => {
+                Some(Self::of(st.current.body(), st))
+            }
+        }
+    }
+
     fn of(squash: &SquashBody, status: &squash::Proposal) -> Self {
         let locked: u64 = status.lockeds.iter().map(|l| l.body().amount()).sum();
         let unlocked: u64 = status

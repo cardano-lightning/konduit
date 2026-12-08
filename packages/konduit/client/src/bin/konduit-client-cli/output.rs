@@ -52,11 +52,18 @@ pub enum Report {
     Tx {
         tx_id: String,
     },
+    /// `status`: see [`crate::status`] for the contract.
+    Status(Box<crate::status::Status>),
     /// Anything else, as it is serialised.
     Doc(Value),
     /// Bytes written as they are, whatever the format (`state dump`).
     #[serde(skip)]
     Raw(Vec<u8>),
+}
+
+/// Lovelace as ada, to the lovelace: `8.994677 ada` (D7: text shows ada; json keeps lovelace).
+pub fn ada(lovelace: u64) -> String {
+    format!("{}.{:06} ada", lovelace / 1_000_000, lovelace % 1_000_000)
 }
 
 fn pretty(v: &impl Serialize) -> String {
@@ -107,6 +114,7 @@ impl Text for Report {
             ),
             Report::Squashed { squashed } => locks(squashed),
             Report::Tx { tx_id } => format!("submitted {tx_id}"),
+            Report::Status(status) => status.text(),
             Report::Doc(v) => pretty(v),
             Report::Raw(bytes) => String::from_utf8_lossy(bytes).into_owned(),
         }

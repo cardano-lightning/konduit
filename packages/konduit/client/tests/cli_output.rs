@@ -33,6 +33,7 @@ fn offline_commands_print_one_json_document() {
         &["cache", "show"],
         &["cache", "log", "l2"],
         &["cache", "gc"],
+        &["status"],
     ] {
         let out = run(args);
         assert!(out.status.success(), "{args:?}: {out:?}");
@@ -47,6 +48,43 @@ fn info_names_the_keys_and_the_wallet() {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(v["keys"]["me"].as_str().is_some_and(|k| k.len() == 64));
     assert_eq!(v["keys"]["me"], v["wallet_key"]);
+}
+
+/// Without a chain or adaptors, `status` still answers: from the cache, saying so. (The full
+/// shape is pinned in `status.rs`.)
+#[test]
+fn status_without_a_chain_reports_the_cache() {
+    let out = run(&["status"]);
+    assert!(out.status.success(), "{out:?}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["l1_source"], "cache");
+    assert!(
+        v["l1_error"]
+            .as_str()
+            .is_some_and(|e| e.contains("cardano"))
+    );
+    assert_eq!(v["channels"], serde_json::json!([]));
+    assert_eq!(v["adaptors"], serde_json::json!({}));
+    assert!(v["wallet"].get("lovelace").is_none(), "{v}");
+
+    let out = run(&["--fmt", "text", "status"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("no channels for our keys"), "{text}");
+}
+
+#[test]
+fn a_channel_by_tag_names_the_tag_when_none_matches() {
+    let out = run(&["l2", "squash", "--channel", "tag:@nope"]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("no channel has tag @nope"), "{err}");
+
+    let out = run(&["l2", "squash", "--channel", "tag:zz"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("not a tag"), "{err}");
 }
 
 #[test]
