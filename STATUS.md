@@ -43,6 +43,11 @@ and per-idea detail in `docs/notes/subbit-port-scope.md`.
   live yet.
 - T19 passed live (Verification). Follow-ups: pc's gateway config must name `@gateway-merchant-2`;
   L1 txs step other channels implicitly; relayed rail errors untidy.
+- Wave 8, T21 (`4d1f680`, first cut, not run live): L1 steps are queued, not submitted.
+  `l1 open|add|close|elapse|end|expire` each queue one step on one channel (checked against
+  its stage), `l1 submit` sends what can go in a tx now and nothing else (no channel stepped
+  unasked), `l1 queue` / `l1 unqueue`; `l1 step` gone. Queue in `[state] queue`; a submitted tx
+  stays in flight until a sync sees it land. Tests 53 + 51 + 11, clippy and workspace check clean.
 
 ## Summary
 
@@ -133,7 +138,7 @@ Earlier, at `2dcdb7f`:
 ## Remaining work
 
 - Next: T19 follow-ups (proposal "T19 run"): point pc's `gateway.toml` at `@gateway-merchant-2`;
-  decide on L1 txs stepping other channels unasked.
+  rerun cln and the queued L1 flow live (T21).
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
 - Backlog: replace `l1 step` with explicit per-step commands plus helpers on top (scope doc
   "Backlog"). `Session::give_up` (records `Dead`) has no caller until something uses `Waiter`.

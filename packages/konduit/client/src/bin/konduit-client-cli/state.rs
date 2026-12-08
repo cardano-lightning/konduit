@@ -1,4 +1,4 @@
-//! The state files (`[state] cheque_book`, `cache`, `history`) and their formats.
+//! The state files (`[state] cheque_book`, `cache`, `history`, `queue`) and their formats.
 //!
 //! A file's format follows its path's extension: `.json` and `.toml` are JSON and TOML (with
 //! the `human` feature; without it they are refused, never misread), anything else is CBOR, as
@@ -6,7 +6,7 @@
 
 use crate::{config, store};
 use anyhow::{Context, Result, bail};
-use konduit_client::{book_keeper::ChequeBook, cache::Cache, history::History};
+use konduit_client::{book_keeper::ChequeBook, cache::Cache, history::History, queue::Queued};
 use minicbor::{Decode, Encode};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{fmt, path::Path};
@@ -152,6 +152,7 @@ pub enum Which {
     ChequeBook,
     Cache,
     History,
+    Queue,
 }
 
 /// `state dump`: the bytes for stdout.
@@ -174,6 +175,7 @@ fn dump(state: &config::State, which: Which, to: Format) -> Result<Vec<u8>> {
         ),
         Which::Cache => encode(to, &read::<Cache>(&state.cache)?),
         Which::History => encode(to, &read::<History>(&state.history)?),
+        Which::Queue => encode(to, &read::<Queued>(&state.queue)?),
     }
 }
 
@@ -285,6 +287,38 @@ mod tests {
 
         fn cbor<T: Stored>(value: &T) -> Vec<u8> {
             minicbor::to_vec(value).unwrap()
+        }
+
+        fn queued() -> Queued {
+            use konduit_client::{
+                l1::Intent,
+                queue::{InFlight, Open},
+            };
+            let open = Open {
+                adaptor: "http://adaptor".into(),
+                adaptor_key: konduit_core::SigningKey::from([2; 32]).verifying_key(),
+                close_period_ms: 3_600_000,
+                amount: 5_000_000,
+            };
+            Queued {
+                steps: [(keytag(1), Intent::Close), (keytag(2), Intent::Add(7))].into(),
+                opens: [(keytag(3), open.clone())].into(),
+                in_flight: vec![InFlight {
+                    txid: Hash::from([5; 32]),
+                    steps: [(keytag(4), Intent::Elapse)].into(),
+                    opens: [(keytag(5), open)].into(),
+                }],
+            }
+        }
+
+        #[test]
+        fn the_queue_round_trips_in_each_format() {
+            let q = queued();
+            for format in [Format::Json, Format::Toml, Format::Cbor] {
+                let back: Queued = decode(format, &encode(format, &q).unwrap())
+                    .unwrap_or_else(|e| panic!("{format}: {e:#}"));
+                assert_eq!(back, q, "{format}");
+            }
         }
 
         #[test]

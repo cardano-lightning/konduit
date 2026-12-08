@@ -1,6 +1,6 @@
 //! `status`: the wallet, the named adaptors, and each of our channels on both layers, in one
 //! report. What it is made of is gathered by `Ctx::run_status`; this is its shape, its text,
-//! and when `l1 step` will work on a closed channel.
+//! and when a closed channel can take its next step.
 //!
 //! The JSON is a contract (amounts in lovelace, times in ms since the unix epoch):
 //!
@@ -128,7 +128,7 @@ pub enum L2Status {
     Failed,
 }
 
-/// What `l1 step` will do to a closed channel, and when.
+/// The step a closed channel can take next (`l1 elapse`, `end`, `expire`), and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Step {
     pub action: StepAction,
@@ -155,7 +155,7 @@ pub enum StepAction {
     Expire,
 }
 
-/// When `l1 step` will work on a channel in `stage`, as of `now`, building txs valid
+/// When the next step can be taken on a channel in `stage`, as of `now`, building txs valid
 /// `window` either side of now (`l1::Tuning::window`). `None` for an open channel.
 ///
 /// A tx's validity starts `window` before it is built, and the validator wants that start
@@ -214,7 +214,7 @@ pub fn spendable(stage: &Stage, amount: u64, l2: &L2Snapshot) -> Option<u64> {
 }
 
 /// `ms` (since the unix epoch) as a UTC time, and how far off it is from `now_ms`.
-fn when(ms: u64, now_ms: u64) -> String {
+pub fn when(ms: u64, now_ms: u64) -> String {
     let clock = utc(ms);
     if ms > now_ms {
         format!("{clock}, in {}", span_secs((ms - now_ms).div_ceil(1000)))
@@ -325,12 +325,12 @@ fn step_text(step: &Step, now_ms: u64) -> String {
     let est = if step.estimate { " (estimate)" } else { "" };
     let after = step.after_ms.map(|ms| when(ms, now_ms));
     match (step.action, step.ready, after) {
-        (StepAction::End, _, _) => "`l1 step` ends it now".to_string(),
+        (StepAction::End, _, _) => "can end now".to_string(),
         (StepAction::Elapse, true, _) => {
-            format!("`l1 step` elapses it now{est}, unless the adaptor responds first")
+            format!("can elapse now{est}, unless the adaptor responds first")
         }
         (StepAction::Elapse, false, after) => format!(
-            "`l1 step` elapses it from {}{est}, unless the adaptor responds first",
+            "can elapse from {}{est}, unless the adaptor responds first",
             after.unwrap_or_default()
         ),
         (StepAction::Expire, ready, after) => {
@@ -342,7 +342,7 @@ fn step_text(step: &Step, now_ms: u64) -> String {
             let end = step.end_after_ms.map_or(String::new(), |ms| {
                 format!("; ends from {}", when(ms, now_ms))
             });
-            format!("`l1 step` expires pending cheques {from}{est}{end}")
+            format!("can expire pending cheques {from}{est}{end}")
         }
     }
 }
@@ -541,7 +541,7 @@ mod tests {
             "  L1     Closed 8.994677 ada",
             "squash 1.005323 ada at index 2, held 0.000000 ada, spendable 7.989354 ada",
             "adaptor sees it",
-            "elapses it from 2025-12-08 10:35:20 UTC, in 2m (estimate)",
+            "can elapse from 2025-12-08 10:35:20 UTC, in 2m (estimate)",
             "channel ff00 (key consumer, adaptor merchant)",
             "  L2     adaptor unreachable",
         ] {

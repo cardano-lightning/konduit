@@ -98,7 +98,8 @@ ensure() { # role, client dir, tag, adaptor name
     echo "already open"
   else
     cli "$dir" l1 open --key "$role" --tag "$tag" --adaptor "$adaptor" "$CHANNEL_LOVELACE" \
-      || fail "$tag: open failed"
+      || fail "$tag: queueing the open failed"
+    cli "$dir" l1 submit || fail "$tag: open failed"
     for _ in $(seq 60); do
       ch=$(channel "$dir" "$role" "$hex")
       [ -n "$ch" ] && break

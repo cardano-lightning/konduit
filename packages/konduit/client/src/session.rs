@@ -35,6 +35,7 @@ use crate::{
     keyring::Keyring,
     l1::{self, Intent, OpenIntent, Submission},
     l2,
+    queue::{InFlight, Open, Queued},
     signer::Signer,
 };
 use anyhow::{Result, anyhow, bail};
@@ -43,11 +44,48 @@ use cardano_wallet::Wallet;
 use http_client::{Transport, codec};
 use konduit_core::VerifyingKey;
 use konduit_l2_dto::{commit, info, quote, squash};
-use konduit_tx2::Queue;
+use konduit_tx2::{Interval, Queue};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How to reach an adaptor, given its url.
 type Http<T> = Box<dyn Fn(&str) -> http_client::Client<T, codec::Json>>;
+
+/// What's queued, picked into a tx ([`Session::pick_queued`]): not yet built or signed.
+pub struct Picked {
+    queue: Queue,
+    /// The steps that go in.
+    pub steps: BTreeMap<Keytag, Intent>,
+    /// The opens that go in.
+    pub opens: BTreeMap<Keytag, Open>,
+    /// What stays queued, and why.
+    pub kept: Vec<Held>,
+}
+
+/// Something queued that can't go in a tx now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub keytag: Keytag,
+    /// `open`, or the step's label.
+    pub what: &'static str,
+    pub why: String,
+}
+
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}: {}", self.what, self.keytag, self.why)
+    }
+}
+
+/// Why `intent`, staged on `keytag` in `queue`, wasn't picked under `interval`: what the step
+/// itself says, else (it would go) that the tx had no room for it.
+fn not_now(queue: &Queue, keytag: &Keytag, intent: Intent, interval: &Interval) -> String {
+    let channel = queue.channels().values().find(|c| &c.keytag() == keytag);
+    match channel.map(|c| c.resolve(intent.want(), interval)) {
+        Some(Err(e)) => e.to_string(),
+        Some(Ok(_)) => "no room in this tx".to_string(),
+        None => "not on chain".to_string(),
+    }
+}
 
 /// What [`Session::sync_l1`] made of one channel.
 #[derive(Debug, Clone)]
@@ -82,6 +120,8 @@ pub struct Session<C: CardanoConnector, T: Transport, W: Wallet> {
     cache: Cache,
     /// Only a convenience: mutated directly, and saved by the caller whenever it likes.
     history: History,
+    /// What's queued for L1. The user's intent: saved by the caller, not rebuilt from the chain.
+    queued: Queued,
     /// The cheques we've signed, kept by its own guard.
     book: BookKeeper,
     /// The keys we sign with, and so which channels are ours: held, never recorded.
@@ -120,6 +160,7 @@ where
             config,
             cache,
             history: History::default(),
+            queued: Queued::default(),
             book,
             keyring,
             wallet,
@@ -155,6 +196,16 @@ where
     pub fn with_history(mut self, history: History) -> Self {
         self.history = history;
         self
+    }
+
+    /// What's queued for L1, as last saved. Default: nothing.
+    pub fn with_queued(mut self, queued: Queued) -> Self {
+        self.queued = queued;
+        self
+    }
+
+    pub fn queued(&self) -> &Queued {
+        &self.queued
     }
 
     pub fn keyring(&self) -> &Keyring {
@@ -400,6 +451,19 @@ where
             self.cache.remove_snapshot(&keytag);
         }
 
+        // A queued tx has landed once every channel it touches is in a utxo it made, or gone
+        // (an elapse or end makes none).
+        let cache = &self.cache;
+        self.queued.settle(|tx| {
+            tx.keytags().all(|k| match cache.snapshot(k) {
+                None => true,
+                Some(s) => {
+                    s.l1.as_ref()
+                        .is_some_and(|l1| l1.out_ref.transaction_id() == tx.txid)
+                }
+            })
+        });
+
         Ok(L1Sync {
             channels: statuses,
             unreachable,
@@ -420,68 +484,188 @@ where
         Address::try_from(cached.response.tx_help.host_address.as_str())
     }
 
-    /// Opens the channel `keytag` (so, with its key) with the adaptor at `url`, on the terms
-    /// it states now.
-    ///
-    /// The terms are asked afresh, whatever is cached: they are fixed on chain.
-    pub async fn open(&mut self, url: &str, keytag: &Keytag, amount: u64) -> Result<Submission> {
-        let (key, tag) = keytag.split();
+    // ---- l1 queue ---------------------------------------------------------
+
+    /// Queues opening the channel `keytag` (so, with its key) with the adaptor at `url`, on the
+    /// terms it states now: asked afresh, whatever is cached, and kept with the open, so what
+    /// is submitted is what was queued. Signs and submits nothing.
+    pub async fn queue_open(&mut self, url: &str, keytag: &Keytag, amount: u64) -> Result<Open> {
         let url = Config::normalize(url);
+        if self.queued.opens.contains_key(keytag) {
+            bail!("channel {keytag} is already queued to open");
+        }
+        if self.cache.snapshot(keytag).is_some_and(|s| s.l1.is_some()) {
+            bail!("channel {keytag} is already on chain");
+        }
         let info = self.sync_info(&url).await?;
         let params = &info.channel_parameters;
-        let open = OpenIntent {
-            tag,
-            sub_vkey: params.adaptor_key,
-            close_period: params.close_period,
+        let open = Open {
+            adaptor: url,
+            adaptor_key: params.adaptor_key,
+            close_period_ms: u64::from(params.close_period),
             amount,
         };
-
-        let tx = self
-            .execute(TxKind::Open, Some(&url), &key, vec![open], BTreeMap::new())
-            .await?;
-        // It will be on chain: remember who serves it, until a scan shows it.
-        self.select(keytag, &url)?;
-        Ok(tx)
+        self.queued.opens.insert(keytag.clone(), open.clone());
+        Ok(open)
     }
 
-    /// Adds funds to the channel.
-    pub async fn add(&mut self, keytag: &Keytag, amount: u64) -> Result<Submission> {
+    /// Queues `intent` on our channel `keytag`, if the chain shows a stage that can take it
+    /// (a time bound waits for the submit). Replaces a step queued for it before. Signs and
+    /// submits nothing.
+    pub async fn queue_step(&mut self, keytag: &Keytag, intent: Intent) -> Result<()> {
         let (key, tag) = keytag.split();
         let url = self.url_of(keytag)?;
-        let host_address = self.host_address_for(Some(&url))?;
-        let signer = self.keyring.signer(&key)?;
-        let submission = self
-            .l1()
-            .add(
-                &signer,
-                &self.wallet,
-                self.stake_credential.as_ref(),
-                &tag,
-                amount,
-                &host_address,
-            )
-            .await?;
-        Ok(self.submitted(TxKind::Add, submission))
+        let mut queue = self.stage(Some(&url)).await?;
+        l1::stage(&mut queue, &key, vec![], &BTreeMap::from([(tag, intent)]))?;
+        self.queued.steps.insert(keytag.clone(), intent);
+        Ok(())
     }
 
-    /// Closes the channel.
-    pub async fn close(&mut self, keytag: &Keytag) -> Result<Submission> {
-        let (key, tag) = keytag.split();
-        let url = self.url_of(keytag)?;
-        self.execute(
-            TxKind::Close,
-            Some(&url),
-            &key,
-            vec![],
-            BTreeMap::from([(tag, Intent::Close)]),
-        )
-        .await
+    /// Drops what's queued for `keytag`; true if there was something.
+    pub fn unqueue(&mut self, keytag: &Keytag) -> bool {
+        self.queued.drop_channel(keytag)
     }
 
-    /// Steps `key`'s channels on, settling whatever the chain already allows.
-    pub async fn step(&mut self, key: &VerifyingKey) -> Result<Submission> {
-        self.execute(TxKind::Step, None, key, vec![], BTreeMap::new())
-            .await
+    /// Drops everything queued, and forgets every in-flight tx. Returns what it was.
+    pub fn unqueue_all(&mut self) -> Queued {
+        std::mem::take(&mut self.queued)
+    }
+
+    /// Forgets the in-flight tx `txid` (it won't land: its channels may be picked again).
+    pub fn forget(&mut self, txid: &Hash<32>) -> bool {
+        self.queued.forget(txid)
+    }
+
+    /// Picks what's queued into a tx, as of now: what goes in, and what stays queued and why
+    /// (a tx of ours in flight on it, a stage that changed, a time bound not met). Fails if
+    /// nothing can go in. Build, sign and submit it with [`Session::submit_queued`].
+    pub async fn pick_queued(&self) -> Result<Picked> {
+        if self.queued.is_empty() {
+            bail!("nothing is queued");
+        }
+        let url = self
+            .queued
+            .steps
+            .keys()
+            .find_map(|k| self.url_of(k).ok())
+            .or_else(|| self.queued.opens.values().next().map(|o| o.adaptor.clone()));
+        let mut queue = self.stage(url.as_deref()).await?;
+
+        let mut kept = Vec::new();
+        let mut staged = BTreeMap::new();
+        for (keytag, intent) in &self.queued.steps {
+            if let Some(tx) = self.queued.busy(keytag) {
+                kept.push(Held {
+                    keytag: keytag.clone(),
+                    what: intent.label(),
+                    why: format!("tx {} is in flight on it", tx.txid),
+                });
+                continue;
+            }
+            let (key, tag) = keytag.split();
+            match l1::stage(&mut queue, &key, vec![], &BTreeMap::from([(tag, *intent)])) {
+                Ok(()) => {
+                    staged.insert(keytag.clone(), *intent);
+                }
+                Err(e) => kept.push(Held {
+                    keytag: keytag.clone(),
+                    what: intent.label(),
+                    why: e.to_string(),
+                }),
+            }
+        }
+        for (keytag, open) in &self.queued.opens {
+            if let Some(tx) = self.queued.busy(keytag) {
+                kept.push(Held {
+                    keytag: keytag.clone(),
+                    what: "open",
+                    why: format!("tx {} is in flight on it", tx.txid),
+                });
+                continue;
+            }
+            let (key, tag) = keytag.split();
+            let intent = OpenIntent {
+                tag,
+                sub_vkey: open.adaptor_key,
+                close_period: Duration::from_millis(open.close_period_ms),
+                amount: open.amount,
+            };
+            l1::stage(&mut queue, &key, vec![intent], &BTreeMap::new())?;
+        }
+
+        let interval = l1::window(self.l1_tuning.window);
+        match queue.pick(interval.clone()) {
+            Ok(()) => {}
+            Err(konduit_tx2::queue::BuildError::Empty) => {
+                // Why each staged step can't go in now: its time bound, as the step says.
+                for (keytag, intent) in &staged {
+                    kept.push(Held {
+                        keytag: keytag.clone(),
+                        what: intent.label(),
+                        why: not_now(&queue, keytag, *intent, &interval),
+                    });
+                }
+                let why: Vec<String> = kept.iter().map(Held::to_string).collect();
+                bail!("nothing queued can go in a tx now: {}", why.join("; "));
+            }
+            Err(e) => return Err(e.into()),
+        }
+
+        let picked_steps: BTreeSet<Keytag> = queue
+            .picked_wills()
+            .keys()
+            .filter_map(|input| Some(queue.channels().get(input)?.keytag()))
+            .collect();
+        let mut steps = BTreeMap::new();
+        for (keytag, intent) in staged {
+            if picked_steps.contains(&keytag) {
+                steps.insert(keytag, intent);
+            } else {
+                kept.push(Held {
+                    why: not_now(&queue, &keytag, intent, &interval),
+                    keytag,
+                    what: intent.label(),
+                });
+            }
+        }
+        let opens = queue
+            .picked_opens()
+            .keys()
+            .filter_map(|k| Some((k.clone(), self.queued.opens.get(k)?.clone())))
+            .collect();
+        Ok(Picked {
+            queue,
+            steps,
+            opens,
+            kept,
+        })
+    }
+
+    /// Builds what `picked` holds, signs it (wallet, and every keyring key it needs) and
+    /// submits it. What it carried leaves the queue and is in flight until a scan of the chain
+    /// shows it landed; an open's adaptor is chosen for the channel.
+    pub async fn submit_queued(&mut self, picked: Picked) -> Result<Submission> {
+        let Picked {
+            queue,
+            steps,
+            opens,
+            ..
+        } = picked;
+        let submission = self.submit(queue).await?;
+        for keytag in steps.keys() {
+            self.queued.steps.remove(keytag);
+        }
+        for (keytag, open) in &opens {
+            self.queued.opens.remove(keytag);
+            // It will be on chain: remember who serves it, until a scan shows it.
+            self.select(keytag, &open.adaptor)?;
+        }
+        self.queued.in_flight.push(InFlight {
+            txid: submission.txid,
+            steps,
+            opens,
+        });
+        Ok(submission)
     }
 
     /// A queue over every channel one of our keys is party to, as consumer or adaptor, paid
@@ -517,31 +701,6 @@ where
         let keytags = l1::touched(&queue, &tx.id());
         let txid = self.wallet.submit(&tx).await?;
         Ok(self.submitted(TxKind::Staged, Submission { txid, keytags }))
-    }
-
-    /// Submits a transaction whose channels are `key`'s, paid for by the wallet.
-    async fn execute(
-        &mut self,
-        kind: TxKind,
-        url: Option<&str>,
-        key: &VerifyingKey,
-        opens: Vec<OpenIntent>,
-        intents: BTreeMap<Tag, Intent>,
-    ) -> Result<Submission> {
-        let host_address = self.host_address_for(url)?;
-        let signer = self.keyring.signer(key)?;
-        let submission = self
-            .l1()
-            .execute(
-                &signer,
-                &self.wallet,
-                self.stake_credential.as_ref(),
-                opens,
-                intents,
-                &host_address,
-            )
-            .await?;
-        Ok(self.submitted(kind, submission))
     }
 
     /// Records a submission.
@@ -1064,6 +1223,94 @@ mod tests {
                 txid: fixtures::input(8, 0).transaction_id()
             }
         );
+    }
+
+    #[tokio::test]
+    async fn queueing_a_step_submits_nothing_and_checks_the_stage() {
+        let (mut session, chain, _) = session();
+        on_chain(&chain, 7, 10_000_000);
+        session.sync_l1().await.unwrap();
+
+        session.queue_step(&keytag(), Intent::Close).await.unwrap();
+        assert_eq!(
+            session.queued().steps,
+            BTreeMap::from([(keytag(), Intent::Close)])
+        );
+        // Another step on the channel replaces it.
+        session
+            .queue_step(&keytag(), Intent::Add(1_000_000))
+            .await
+            .unwrap();
+        assert_eq!(session.queued().steps[&keytag()], Intent::Add(1_000_000));
+        assert!(
+            !session
+                .history()
+                .entries()
+                .iter()
+                .any(|e| matches!(e.event, Event::Submitted { .. })),
+            "nothing submitted"
+        );
+
+        // An opened channel can't elapse: refused, typed, with what it can do.
+        let err = session
+            .queue_step(&keytag(), Intent::Elapse)
+            .await
+            .unwrap_err();
+        let Some(l1::StageError::Refused { stage, .. }) = err.downcast_ref() else {
+            panic!("{err:#}");
+        };
+        assert_eq!(stage, "Opened");
+        assert_eq!(session.queued().steps[&keytag()], Intent::Add(1_000_000));
+
+        assert!(session.unqueue(&keytag()));
+        assert!(session.queued().is_empty());
+        assert!(!session.unqueue(&keytag()));
+    }
+
+    #[tokio::test]
+    async fn an_in_flight_tx_settles_when_the_chain_shows_it() {
+        let (session, chain, _) = session();
+        let ours = fixtures::input(8, 0).transaction_id();
+        let queued = Queued {
+            in_flight: vec![InFlight {
+                txid: ours,
+                steps: BTreeMap::from([(keytag(), Intent::Add(2_000_000))]),
+                opens: BTreeMap::new(),
+            }],
+            ..Default::default()
+        };
+        let mut session = session.with_queued(queued);
+
+        // Still the utxo before ours: in flight, and the channel is busy.
+        on_chain(&chain, 7, 10_000_000);
+        session.sync_l1().await.unwrap();
+        assert_eq!(session.queued().in_flight.len(), 1);
+        assert!(session.queued().busy(&keytag()).is_some());
+
+        // The utxo our tx made: landed.
+        on_chain(&chain, 8, 12_000_000);
+        session.sync_l1().await.unwrap();
+        assert!(session.queued().in_flight.is_empty());
+
+        // An end makes no utxo: gone from the chain is landed too.
+        let mut session = session.with_queued(Queued {
+            in_flight: vec![InFlight {
+                txid: Hash::from([9; 32]),
+                steps: BTreeMap::from([(keytag(), Intent::End)]),
+                opens: BTreeMap::new(),
+            }],
+            ..Default::default()
+        });
+        chain.set(BTreeMap::new());
+        session.sync_l1().await.unwrap();
+        assert!(session.queued().in_flight.is_empty());
+    }
+
+    #[tokio::test]
+    async fn nothing_queued_is_nothing_to_pick() {
+        let (session, _, _) = session();
+        let err = session.pick_queued().await.err().unwrap();
+        assert_eq!(err.to_string(), "nothing is queued");
     }
 
     #[tokio::test]

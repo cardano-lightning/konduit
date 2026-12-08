@@ -1,4 +1,4 @@
-# Testing konduit-client against a remote process-compose-dev-env
+| L1 commands (`l1 open` / `add` / `close` / `elapse` / `end` / `expire` / `queue` / `submit` / `tx`) and the L1 half of `status` |# Testing konduit-client against a remote process-compose-dev-env
 
 Run `process-compose-dev-env` on one machine (the dev host) and `konduit-client-cli` on another,
 over SSH tunnels. Nothing from the dev env needs to run on the client machine.
@@ -121,29 +121,36 @@ cd .run/client
 ```
 
 Then, from `.run/client` (add `--fmt text` to any command for a person; json is the default;
-without `-y` each tx and payment asks to confirm):
+without `-y` each submit and payment asks to confirm):
 
 ```sh
 $K info                                                    # key names, verification keys, wallet address
 $K status                                                  # wallet balance, adaptors, our channels (none yet)
-$K l1 open --key consumer --tag @demo --adaptor gateway 10000000
+$K l1 open --key consumer --tag @demo --adaptor gateway 10000000   # queues the open: nothing signed yet
+$K l1 queue                                                # what's queued
+$K l1 submit                                               # build, show, ask, sign, submit what's queued
 $K status       # repeat until the channel shows l1.stage "Opened" and l2_status no_squash or fetched
                 # (not_seen: the gateway's indexer hasn't seen it yet, ~10 s)
 $K l2 cln --payee http://127.0.0.1:5664 --amount 1000     # pay the merchant through the gateway
 $K l2 bln --invoice "$($INVOICE 300)" --amount 1000000    # pay a 300 sat Lightning invoice
 $K status                                                  # squash amount and spendable moved
-$K l1 close
-$K status       # step.action / step.ready / step.after_ms: when `l1 step` will work (an estimate)
-$K l1 step
+$K l1 close --channel tag:@demo && $K l1 submit
+$K status       # step.action / step.ready / step.after_ms: which step comes next, and when (an estimate)
+$K l1 end --channel tag:@demo && $K l1 submit           # Responded: end; Closed: `l1 elapse` once the period is up
 ```
 
 - `l2 bln --amount` is the principal in lovelace before fees, and is required: too little is
   unroutable, too much overpays the gateway. 1000000 for a 300 sat invoice worked at the
   devnet's FX (2026-12-08); use the invoice's value at the gateway's rate plus a little
   headroom.
+- L1 is two-phase: `l1 open|add|close|elapse|end|expire` each queue one step on one channel
+  (checked against its stage on chain, signing nothing); `l1 submit` puts what can go in a tx now
+  into one, and nothing else: no other channel is stepped. What can't go in yet (a close period not
+  up, a tx of ours still in flight on it) stays queued and is listed. `l1 queue` shows the queue and
+  the submitted txs not yet seen landing; `l1 unqueue --channel|--all|--txid` drops from it.
+  The queue is `[state] queue` (`.konduit/queue.cbor`).
 - The gateway responds to a close at once (seen live: `Responded` right after `l1 close`), so
-  `l1 step` usually ends the channel rather than elapsing it. `l1 step` takes no `--channel`:
-  it uses the only key (unverified how it picks with several stepable channels).
+  the next step is usually `l1 end`, not `l1 elapse`.
 - More than one open channel (say `@consumer-gateway` from a full setup run) means L2 commands
   and `l1 close` need `--channel tag:@demo`, or `--channel <keytag prefix>`. `tag:` matches
   closed channels too, so a second demo on the same key wants a new tag (`@demo2`).

@@ -4,6 +4,7 @@
 //! flattened where a command takes them, and resolved in one place, [`crate::resolve`].
 
 use crate::{output::Format, state};
+use cardano_sdk::Hash;
 use konduit_core::Tag;
 
 #[derive(Debug, clap::Parser)]
@@ -46,7 +47,7 @@ pub enum Cmd {
     /// Where everything stands: wallet, adaptors, and each of our channels.
     ///
     /// The wallet's address and balance, the named adaptors, and each of our channels (all
-    /// keys) on L1 and L2, with whether its adaptor knows it and, once closed, when `l1 step`
+    /// keys) on L1 and L2, with whether its adaptor knows it and, once closed, when its next step
     /// will work (an estimate). Syncs with the chain and the adaptors first; what can't be
     /// reached is reported, not fatal (without a chain, L1 is as cached). Signs nothing.
     Status,
@@ -90,9 +91,11 @@ pub enum AdaptorCmd {
     },
 }
 
+/// L1: each step command queues one step on one channel, and signs and submits nothing;
+/// `l1 submit` builds, signs and submits what's queued. `l1 tx` does it interactively.
 #[derive(Debug, clap::Subcommand)]
 pub enum L1Cmd {
-    /// Open a channel with a named adaptor, on the terms it advertises.
+    /// Queue opening a channel with a named adaptor, on the terms it advertises now.
     Open {
         #[command(flatten)]
         key: KeyArg,
@@ -104,20 +107,48 @@ pub enum L1Cmd {
         /// Lovelace.
         amount: u64,
     },
-    /// Add funds to a channel, on top of whatever it already locks.
+    /// Queue adding funds to an opened channel, on top of whatever it already locks.
     Add {
         #[command(flatten)]
         channel: ChannelArg,
         /// Lovelace.
         amount: u64,
     },
-    /// Close a channel.
+    /// Queue closing an opened channel.
     Close {
         #[command(flatten)]
         channel: ChannelArg,
     },
-    /// Step our channels on, settling whatever the chain already allows (the only key's).
-    Step,
+    /// Queue taking a closed channel's funds back, once its close period is up.
+    Elapse {
+        #[command(flatten)]
+        channel: ChannelArg,
+    },
+    /// Queue ending a responded channel with nothing pending: take the rest.
+    End {
+        #[command(flatten)]
+        channel: ChannelArg,
+    },
+    /// Queue expiring a responded channel's timed-out pending cheques.
+    Expire {
+        #[command(flatten)]
+        channel: ChannelArg,
+    },
+    /// What's queued, and the txs submitted from it not yet seen landing.
+    Queue,
+    /// Drop what's queued for a channel, or everything (`--all`, in-flight txs forgotten too),
+    /// or forget one in-flight tx (`--txid`).
+    Unqueue {
+        #[command(flatten)]
+        channel: ChannelArg,
+        #[arg(long, conflicts_with_all = ["channel", "txid"])]
+        all: bool,
+        #[arg(long, value_parser = parse_txid, conflicts_with = "channel")]
+        txid: Option<Hash<32>>,
+    },
+    /// Build, sign and submit what's queued and can go in a tx now; the rest stays queued.
+    /// Asks first, unless `-y`.
+    Submit,
     /// Interactively stage steps on any channel our keys are party to (as consumer or
     /// adaptor), opens too; then build, sign and submit. What is offered follows from the
     /// keys held.
@@ -248,6 +279,14 @@ fn parse_bolt11(s: &str) -> Result<Box<Bolt11>, String> {
         text: s.to_string(),
         parsed,
     }))
+}
+
+fn parse_txid(s: &str) -> Result<Hash<32>, String> {
+    let bytes: [u8; 32] = hex::decode(s)
+        .map_err(|e| e.to_string())?
+        .try_into()
+        .map_err(|_| "a txid is 32 bytes of hex".to_string())?;
+    Ok(Hash::from(bytes))
 }
 
 #[cfg(test)]

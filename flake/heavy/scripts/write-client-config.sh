@@ -117,6 +117,7 @@ network_magic = 42
 cheque_book = ".konduit/cheque-book.cbor" # unrecoverable: back it up
 cache = ".konduit/cache.cbor"             # recoverable: delete any time
 history = ".konduit/history.cbor"         # unrecoverable, not critical
+queue = ".konduit/queue.cbor"             # what `l1 submit` sends: your intent
 EOF
 
 echo "wrote $TOML and $KEY"
