@@ -25,7 +25,8 @@ and per-idea detail in `docs/notes/subbit-port-scope.md`.
   integers. Scripts and the remote how-to on the new config; `write-client-config.sh` takes a
   role (`consumer`|`gateway`); `setup-remote-channels.sh` opens `@gateway-merchant` with the
   new CLI. Tests 37 + 46 + 11 pass, clippy and workspace check clean; scripts `bash -n` only.
-- Next: wave 5 (T14 live demo run).
+- Wave 5: T14 demo run passed live on pc's devnet (Verification). Next: the T14 findings
+  (proposal, "T14 run").
 
 ## Summary
 
@@ -55,6 +56,17 @@ All of it passed a live run on pc's devnet at `f1b0da0`, server claims and `l1 t
   `telemetry.listen`, counters derived from event names (C, part).
 
 ## Verification
+
+2026-12-08, T14 demo run of the merged client (`e9c5a72`, `--features bln`) on pc's devnet,
+from `.run/client`, `--fmt text`: `l1 step` ended `@smoke`; `info`, `status`; `l1 open --key
+consumer --tag @demo --adaptor gateway 10000000` (status: "adaptor sees it, but has no squash
+from us yet"); `l2 cln` to merchant, 1000 (0.003882 ada, fee 0.002882; needed `l2 squash`
+first, see proposal "T14 run"); `l2 bln` 300 sat via `demo-invoice.sh`, `--amount 1000000`
+(1.001441 ada, fee 0.001441); `status` (squash 1.005323 at index 2, the gateway's sub already
+on L1: 8.994677); `l1 close` (Responded at once, "`l1 step` ends it now"); `l1 step` (ended).
+Cache deleted, `sync`, `status` json identical; `state dump history --to json`: 30 entries,
+all txs and payments of both runs. Channel-selection errors are one line with our channels
+listed; the cln "No channel" hint still not seen live (needs `@gateway-merchant` gone).
 
 2026-12-08, smoke run of the merged client (`e01de63`) on pc's devnet, from `.run/client`:
 `write-client-config.sh`, `info`, `l1 open --tag @smoke --adaptor gateway 10000000`, `l2 bln`
@@ -88,7 +100,8 @@ Earlier, at `2dcdb7f`:
 
 ## Remaining work
 
-- Next: the client demo (`proposal-client-demo.md`, wave 5: T14 live).
+- Next: client demo follow-ups from T14 (`proposal-client-demo.md`, "T14 run"): cln on a
+  fresh channel needs a null squash first, and a few errors lack hints.
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
 - Backlog: replace `l1 step` with explicit per-step commands plus helpers on top (scope doc
   "Backlog"). `Session::give_up` (records `Dead`) has no caller until something uses `Waiter`.
@@ -106,7 +119,7 @@ Earlier, at `2dcdb7f`:
 
 ## Concerns
 
-- **Devnet on pc** (2026-12-08): consumer `@smoke` Responded (not stepped); gateway→merchant
+- **Devnet on pc** (2026-12-08, after T14): no consumer channels (`@smoke`, `@demo` ended); gateway→merchant
   `@gateway-merchant` Opened (cln works); a stray gateway→merchant `@gw` Opened, which the
   server ignores (scope doc backlog "Server uses one configured channel per rail").
 - **Saved state:** the wasm `Lockeds` format changed (now a `ChequeBook`); books saved by older
