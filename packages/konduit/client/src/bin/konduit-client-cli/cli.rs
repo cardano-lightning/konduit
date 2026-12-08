@@ -1346,6 +1346,10 @@ impl Ctx {
                         Err(e) if format!("{e:#}").contains("No channel") => {
                             status::L2Status::NotSeen
                         }
+                        // ... and for one it knows, but holds no squash of yet.
+                        Err(e) if format!("{e:#}").contains("no receipt") => {
+                            status::L2Status::NoSquash
+                        }
                         Err(e) => {
                             l2_error = Some(format!("{e:#}"));
                             status::L2Status::Failed

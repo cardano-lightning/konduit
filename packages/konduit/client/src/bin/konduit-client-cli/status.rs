@@ -26,7 +26,8 @@
 //! `l1`, `l2`, `spendable`, `l2_error`, `step` (open channels), `step.after_ms`,
 //! `step.end_after_ms`. `l1_source` is `chain` (synced now) or `cache` (the chain couldn't be
 //! asked: `l1_error` says why). `l2_status` is `fetched` (asked now; `l2` is the adaptor's
-//! answer), `not_seen` (the adaptor doesn't know the channel yet), `adaptor_unknown` (no named
+//! answer), `not_seen` (the adaptor doesn't know the channel yet), `no_squash` (it knows it,
+//! but has no squash from us yet: `l2 squash` sends a null one), `adaptor_unknown` (no named
 //! adaptor has its key), `adaptor_ambiguous`, `adaptor_unreachable`, or `failed` (`l2_error`).
 //! Without `fetched`, `l2` is what the cache last had.
 
@@ -117,6 +118,7 @@ pub struct L2 {
 pub enum L2Status {
     Fetched,
     NotSeen,
+    NoSquash,
     AdaptorUnknown,
     AdaptorAmbiguous,
     AdaptorUnreachable,
@@ -299,6 +301,10 @@ impl Status {
             let seen = match c.l2_status {
                 L2Status::Fetched => "adaptor sees it".to_string(),
                 L2Status::NotSeen => "adaptor doesn't see it yet".to_string(),
+                L2Status::NoSquash => {
+                    "adaptor sees it, but has no squash from us yet: `l2 squash` sends one"
+                        .to_string()
+                }
                 L2Status::AdaptorUnknown => {
                     "adaptor unknown: add it with `adaptor add <name> <url>`".to_string()
                 }
