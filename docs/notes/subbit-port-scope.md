@@ -87,7 +87,7 @@ Paths prefixed `subbit:` are in that repo. Unprefixed paths are in konduit, bran
 | K   | Claim out of process: `admin/service.rs` becomes a binary that drives `Lifecycle`                                                                                                                | M    | I, J                           |
 | L   | One client engine: `konduit-client` `Session` as the only logic; CLI and wasm as skins. Consumer and adaptor alike: what's offered follows from the keys held. Retire `konduit-cli` once covered | L    | H, I, J, Q4                    |
 | M   | Server write buffer with explicit durability on redb                                                                                                                                             | M    | none (measure first)           |
-| N   | Canary-style lifecycle harness: add close/settle/end to the remote scripts (STATUS.md lists `l1 close`/`l1 step` as unverified)                                                                  | M    | I helps, not required          |
+| N   | Canary-style lifecycle harness: add close/settle/end to the remote scripts (done by hand live in Wave 8; not scripted)                                                                           | M    | I helps, not required          |
 
 **Constraints (2026-12-07).** `tx2` is sans-io: no clock, no chain, no network; callers pass
 `now` (as an `Interval`) and what they saw. The io loop (`drive`) is not in the wallet (subbit's
@@ -427,21 +427,10 @@ Client here over the tunnels; servers on pc. Every step passed except as noted.
   `devnet.script_published`, `devnet.cost_model_enacted`, `devnet.tx_submitted`) and the
   design doc's table; (4) `kupo-indexer` to Info, its JSON left alone; (5) later, code: the
   indexer as a daemon (`index --every`) on `konduit-telemetry` with `index.*` events.
-- **Replace the esoteric `l1 step`** (2026-12-08). `konduit-client-cli l1 step` (and
-  `Session::step`) "settles whatever the chain already allows" on every channel of one key:
-  the user can't see or choose what it will do, it takes no `--key`/`--channel` (errors with
-  several keys), and `l1 open|add|close` also step everything else as a side effect. Instead:
-  explicit commands, one per step the consumer can take (e.g. after `close`, the step that
-  takes funds back once the close period ends), each on `--channel`, doing only that; then
-  ergonomic helpers on top (e.g. a `settle`/"do what's due" that lists what it will run, or a
-  `status` hint naming the next command). Decide whether open/add/close keep the piggy-back
-  stepping. Name the commands after the protocol steps in `konduit_tx2::Channel` (not
-  invented here); CLI surface needs the user's sign-off.
-- **Server uses one configured channel per rail** (2026-12-08, seen live). The gateway's cln
-  rail pays the merchant only over the channel whose tag is in its config
-  (`tag = "gateway-merchant"`). Any other channel the gateway's key holds at that adaptor (a
-  wrong tag, a second channel) is ignored: never paid from, topped up, closed or reported, so
-  its funds sit idle until someone closes it by hand with the client. Seen with a stray `@gw`
-  channel on pc's devnet (still open). Fix: the server finds its channels at the payee's
-  adaptor by key, picks one with room, and reports (or closes) the rest; or at least logs
-  channels it ignores. Server behaviour: needs the user's sign-off.
+- **Replace the esoteric `l1 step`**: done (client demo Wave 8, T21, `4d1f680`). Each step the
+  consumer can take is its own command (`l1 open|add|close|elapse|end|expire`, on `--channel`),
+  which queues it; `l1 submit` sends; nothing else is stepped. The interactive flow on top is
+  Wave 9 (`proposal-client-demo.md`).
+- **Server uses one configured channel per rail**: done (`6c562eb`). The cln rail finds its
+  outbound channels on chain (the richest Opened channel from its key to each known peer) and
+  drops one that ended; `outbound.channels` is gone.

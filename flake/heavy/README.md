@@ -107,10 +107,11 @@ or, inside a running deployment, `process-compose process start smoke-dual-rail`
 (log in `.run/smoke-dual-rail.log`). Amounts are tunable with
 `SMOKE_CLN_AMOUNT`, `SMOKE_BLN_INVOICE_MSAT`, and `SMOKE_BLN_INBOUND_LOVELACE`.
 
-To make a single CLN payment by hand instead:
+To make a single CLN payment by hand instead, from the consumer's client
+directory (below):
 
 ```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'cargo run -q -p konduit-client -- --config "$CLN_DEMO_CONFIG_DIR/konduit-client.toml" -y l2 cln --payee "http://127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT" --amount 1000'
+cd .run/client && konduit-client-cli -y l2 cln --payee "http://127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT" --amount 1000
 ```
 
 ## Reproduce the CLN-backed channel lifecycle
@@ -124,43 +125,34 @@ parameters (this also funds, if needed):
 nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'eval "$(flake/heavy/scripts/fund-cln-wallets.sh)"'
 ```
 
-Open the consumer-to-gateway and gateway-to-merchant channels with
-`konduit-client`:
+The rest runs inside the heavy shell, with `"$KONDUIT_CONFIGS_DIR/cln-channels.env"`
+sourced and `konduit-client-cli` built (`cargo build -p konduit-client --features bln`,
+binary in `target/debug`). The client runs from one directory per party, each
+with a config written by [`write-client-config.sh`](scripts/write-client-config.sh):
+`write-client-config.sh consumer` writes `.run/client`, `write-client-config.sh gateway`
+writes `.run/client-gateway`.
+
+Open the two channels. `l1 open` only queues; `l1 submit` signs and submits
+(it asks first, unless `-y`):
 
 ```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_CLIENT_SIGNING_KEY="$KONDUIT_CONSUMER_WALLET" KONDUIT_CLIENT_TAG="$KONDUIT_CONSUMER_GATEWAY_TAG" KONDUIT_CLIENT_SERVER_URL="$KONDUIT_GATEWAY_URL" cargo run -q -p konduit-client -- -y l1 open 10000000'
+(cd .run/client && konduit-client-cli l1 open --key consumer --tag "$KONDUIT_CONSUMER_GATEWAY_TAG" --adaptor gateway 10000000 && konduit-client-cli -y l1 submit)
+(cd .run/client-gateway && konduit-client-cli l1 open --key gateway --tag "$KONDUIT_GATEWAY_MERCHANT_TAG" --adaptor merchant 10000000 && konduit-client-cli -y l1 submit)
 ```
+
+The gateway server adopts gateway-to-merchant from the chain. Pay the merchant
+over cln; `-y` lets it send the null squash the gateway needs first (without
+`-y` it stops with `squash required`):
 
 ```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_CLIENT_SIGNING_KEY="$KONDUIT_GATEWAY_WALLET" KONDUIT_CLIENT_TAG="$KONDUIT_GATEWAY_MERCHANT_TAG" KONDUIT_CLIENT_SERVER_URL="$KONDUIT_MERCHANT_URL" cargo run -q -p konduit-client -- -y l1 open 10000000'
+(cd .run/client && konduit-client-cli -y l2 cln --payee "http://127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT" --amount 1000)
 ```
 
-Wait 15 seconds for the indexer to catch up, then submit the initial null
-squashes required by the servers and make one CLN-rail payment from consumer to
-merchant through the gateway:
-
-```sh
-sleep 15
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command flake/heavy/scripts/submit-null-squash.sh
-```
-
-```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'cargo run -q -p konduit-client -- --config "$CLN_DEMO_CONFIG_DIR/konduit-client.toml" -y l2 cln --payee "http://127.0.0.1:$KONDUIT_SERVER_MERCHANT_PORT" --amount 1000'
-```
-
-Close and end both channels: `l1 close`, then `l1 step` once the close period
-is up (`l1 channels` shows each channel's stage). For consumer-to-gateway:
-
-```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_CLIENT_SIGNING_KEY="$KONDUIT_CONSUMER_WALLET" KONDUIT_CLIENT_TAG="$KONDUIT_CONSUMER_GATEWAY_TAG" KONDUIT_CLIENT_SERVER_URL="$KONDUIT_GATEWAY_URL" cargo run -q -p konduit-client -- -y l1 close'
-```
-
-```sh
-nix --extra-experimental-features 'nix-command flakes fetch-closure' --accept-flake-config develop path:./flake/heavy --command bash -c 'source "$KONDUIT_CONFIGS_DIR/cln-channels.env"; KONDUIT_CLIENT_SIGNING_KEY="$KONDUIT_CONSUMER_WALLET" KONDUIT_CLIENT_TAG="$KONDUIT_CONSUMER_GATEWAY_TAG" KONDUIT_CLIENT_SERVER_URL="$KONDUIT_GATEWAY_URL" cargo run -q -p konduit-client -- -y l1 step'
-```
-
-and likewise gateway-to-merchant, with the gateway's wallet, tag and the
-merchant's URL.
+Close and end each channel from its party's directory: `l1 close` and
+`l1 submit`; then, once `status` shows the next step can run, `l1 elapse`,
+`l1 end` or `l1 expire`, and `l1 submit`. A step the channel can't take yet
+fails in one line naming what it can do (`can: …`). `l1 queue` shows what is
+queued and in flight.
 
 The demo environment remains running until stopped with:
 
@@ -174,8 +166,8 @@ The helpers in [`scripts/`](scripts/): run by process-compose,
 [`smoke-dual-rail.sh`](scripts/smoke-dual-rail.sh) (which uses
 [`fund-cln-wallets.sh`](scripts/fund-cln-wallets.sh) and
 [`submit-null-squash.sh`](scripts/submit-null-squash.sh)); against a remote
-devnet, [`setup-remote-channels.sh`](scripts/setup-remote-channels.sh) and
-[`test-l2-remote.sh`](scripts/test-l2-remote.sh).
+devnet, [`setup-remote-channels.sh`](scripts/setup-remote-channels.sh),
+[`test-l2-remote.sh`](scripts/test-l2-remote.sh); for the client, [`write-client-config.sh`](scripts/write-client-config.sh) and [`demo-invoice.sh`](scripts/demo-invoice.sh) (a bln invoice from the payee node).
 
 For details on the preprod guest, see
 [`nixos/README.md`](nixos/README.md).

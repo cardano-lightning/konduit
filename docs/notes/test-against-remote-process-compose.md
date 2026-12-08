@@ -1,4 +1,4 @@
-| L1 commands (`l1 open` / `add` / `close` / `elapse` / `end` / `expire` / `queue` / `submit` / `tx`) and the L1 half of `status` |# Testing konduit-client against a remote process-compose-dev-env
+# Testing konduit-client against a remote process-compose-dev-env
 
 Run `process-compose-dev-env` on one machine (the dev host) and `konduit-client-cli` on another,
 over SSH tunnels. Nothing from the dev env needs to run on the client machine.
@@ -38,7 +38,7 @@ ssh -N -o StreamLocalBindUnlink=yes \
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **5663** gateway konduit-server  | all L2 commands on the consumer channel (`l2 cln`, `l2 bln`, `l2 squash`), `status`, plus `l1 open`'s adaptor lookup                                           |
 | **5664** merchant konduit-server | `l2 cln --payee http://127.0.0.1:5664`: the client fetches the invoice from the merchant directly, not through the gateway; the gateway->merchant channel's L2 |
-| **1443** kupo (UTxO instance)    | L1 commands (`l1 open` / `add` / `close` / `step` / `tx`) and the L1 half of `status`                                                                          |
+| **1443** kupo (UTxO instance)    | L1 commands (`l1 open` / `add` / `close` / `elapse` / `end` / `expire` / `queue` / `submit` / `tx`) and the L1 half of `status`                                |
 | **node socket** (Unix socket)    | the same. The `kupo-node` backend needs it as well as kupo: with kupo up and the socket missing, L1 fails with "failed to connect Kupo + node backend"         |
 
 Without 1443 and the socket, `status` falls back to the cached L1 state (`l1_source: "cache"`)
@@ -92,8 +92,9 @@ that format, anything else CBOR):
 | `cheque-book.cbor` (+ `.journal`) | the cheques we have signed, by lock                 | the client could sign a lock it already signed       |
 | `cache.cbor`                      | adaptor infos, one snapshot per channel (L1 and L2) | nothing lost: `adaptor info` and `status` refetch it |
 | `history.cbor`                    | events (submitted txs, observed stages, payments)   | the record is gone; nothing else depends on it       |
+| `queue.cbor`                      | queued L1 steps and opens, and txs in flight        | what was queued and not submitted is lost            |
 
-`state dump <cheque-book|cache|history> --to json|toml|cbor` prints one to stdout.
+`state dump <cheque-book|cache|history|queue> --to json|toml|cbor` prints one to stdout.
 
 **Recreating the devnet** changes adaptor keys, the host address and which channels exist.
 Delete the cache before the next run.
@@ -252,121 +253,10 @@ makes the invoice first and builds the client last; by hand, build `bln-client` 
 
 ### Last checked
 
-A dated log, kept as written: entries before 2026-12-08 use the old client config (`KONDUIT_*`
-env, `.konduit-*.cbor` in the working dir, `.run/cln-demo/`), which is gone.
+2026-12-08, the Wave 8 run at `6393100`: the whole demo by hand with the CLI (open, `l2 cln`,
+`l2 bln`, close, end, each L1 step queued and sent with `l1 submit`). Detail and the devnet's
+state afterwards: `STATUS.md`, "Verification" and "Concerns". Earlier runs used the old
+`KONDUIT_*` env config and are not kept here (see git history).
 
-On 2026-11-23, from the machine the Claude Code session runs on:
-
-- Reachable: gateway `127.0.0.1:5663` (rails `bln` and `cln`, flat fee 10000, close period 30 s),
-  merchant `127.0.0.1:5664` (rail `cln`), kupo `127.0.0.1:1443`.
-- Working against those live adaptors: `config add`, `sync`, `select`, `cache show`.
-- **Blocked, L1:** `/tmp/konduit-node.socket` does not exist, so `l1 channels` fails to connect
-  kupo + node.
-- **Blocked, L2 payments:** no consumer key and tag for an open channel are available on this
-  machine (no `.run/` directory here, and no `KONDUIT_*` variables set).
-- **The repo's `.env*` files are not for this devnet.** `.env` is a preprod konduit-server setup
-  (`KONDUIT_NETWORK=preprod`, a Blockfrost project id, LND test nodes, a preprod
-  `KONDUIT_HOST_ADDRESS`), and `.env.consumer` holds a different key with tag `abcd`. Asked
-  with that key and tag, the live gateway answers `No channel`, and its `/info` host address
-  differs from the one in `.env`. `cln-channels.env` is not on this machine at all (it lives in
-  `.run/` on the dev host).
-- **2026-11-23, later:** `consumer.env` and `cln-channels.env` are now at the repo root (untracked).
-  With them: the gateway answers `No channel` for the demo consumer key and tag; kupo shows no
-  unspent outputs at the validator (`6e972cef…`) and none at `KONDUIT_CONSUMER_ADDRESS`; the node
-  socket is still missing. So no channel is open yet, and this machine can't open one without the
-  node socket.
-- **What is still needed:** the channel opened and given its first null squash (run
-  `flake/heavy/scripts/smoke-dual-rail.sh` on the dev host), or the node-socket forward so
-  `l1 open` can be run from here. The host address is not needed: the gateway's `/info` supplies it.
-- **`.run/` here is config only.** It now holds `cln-channels.env`, `cln-demo/` (`consumer.env`,
-  `.env.{consumer,gateway,merchant}`, `gateway.toml`, `merchant.toml`, an empty
-  `commits.gateway.json`) and `cargo-target-cln-demo/`. There is no `.run/testnet/` (the node's
-  state, and so no `bft1.socket`): the chain itself runs on the dev host. The gateway still
-  answers `No channel` and kupo still shows nothing at the validator.
-- **2026-11-23, tested end to end (L2 only):** both channels were open by then. `submit-null-squash.sh`
-  ran clean from here (it only needs `.run/cln-demo/` and ports 5663/5664). `l2 cln --payee
-http://127.0.0.1:5664 --amount 1000` first got a `404` on `POST /pay/cln/pay`: the running servers
-  serve `POST /pay/{rail}/commit`, and `/pay/{rail}/pay` is gone. The checkout now uses
-  `/commit` (client, server, the cln rail's outbound call, and the plan docs). Retried:
-  `Success`, consumer→gateway 2,031,000 → 2,052,000 (index 3), gateway→merchant 11,000 → 22,000
-  (index 2). L1 (open, close, balances, teardown) remains untested from here: no node socket,
-  no `cardano-cli`, no faucet key.
-- **2026-11-23, later: full L2 run, both rails.** After the smoke run had funded and opened both
-  channels: `l2 bln` for 1,000,000 lovelace (invoice of 300,000 msat from the `.env` LND node;
-  quote fee 10,000, max debit 1,010,000) returned `Success`, and then three rounds of one cln
-  (1000) plus one bln (1,000,000) payment each, six in all, every one `Success` with
-  `sha256(secret)` equal to its lock. consumer→gateway ended at 6,155,000 (index 10) and
-  gateway→merchant at 55,000 (index 5), matching the debits above. Not confirmed: that the LND
-  node shows the invoices as settled. Still untested from here: L1 (open, close, balances,
-  teardown), for want of the node socket, `cardano-cli` and the faucet key.
-- **2026-11-24: `test-l2-remote.sh` written and passing.** Three runs; the last one was a full
-  PASS (cln + bln, both locks matched). consumer→gateway went 3,146,000 → 4,177,000, so about 4.18 ADA of the ~10 ADA is used and about 5.8 ADA
-  remains, which is about five more runs. L1 still untested: no node socket.
-
-- **2026-12-06: L1 driven from the client machine, then full PASS.** The dev host had enacted
-  a new PlutusV3 cost model (`enact-plutusv3-cost-model.sh`) on a fresh chain, so there were no
-  channels. The demo wallets were already funded (50 ADA each). From here: `l1 open` 10 ADA on
-  both channels, null squash on both, `test-l2-remote.sh` PASS (cln and bln), then
-  **`l1 add 1000000` succeeded** (consumer→gateway 10 → 11 ADA). That is the first validator
-  run on this devnet, so the cost-model blocker below is resolved. Those steps are now
-  `setup-remote-channels.sh`. Configs now come from `.run/configs/` (keys unchanged from
-  `.run/cln-demo/`, which the scripts fall back to). Still untested from here: `l1 close` and
-  `l1 step`.
-
-- **2026-12-07: everything after `2dcdb7f` live, at `f1b0da0`.** setup + `test-l2-remote.sh`
-  PASS. Server subs failed until the servers were restarted: they had cached the genesis
-  cost model (251 entries) from before `enact-plutusv3-cost-model` finished; the devnet now
-  starts them after it. Then subs, respond after `l1 close`, `l1 step`, `l1 add` and `l1 tx`
-  (Open, Close, Elapse) all landed. `l1 tx` is driven under a pty (`script -qec`), with
-  keystrokes timed; both key prompts list the known keys first. Both demo channels were
-  ended afterwards: run setup again. Detail: `docs/notes/subbit-port-scope.md`, "Progress".
-
-### L1 `add` from the client machine: blocked on the devnet's cost model (2026-11-24). RESOLVED 2026-12-06, see above
-
-Goal was `l1 add` on consumer→gateway and gateway→merchant, built the tx2 way (`StagedTx` +
-`Want::Add`, no interactive prompt). **Not achieved; nothing was submitted, no funds moved.**
-
-Setup that works, for next time:
-
-- The tunnel's Unix socket must be somewhere the Claude Code session can see. Its `/tmp` is
-  private, so a socket in the user's `/tmp` is invisible. The forward landed at
-  `.run/testnet/state-cluster9/bft1.socket` in the repo, which works:
-  `KONDUIT_NODE_SOCKET=$PWD/.run/testnet/state-cluster9/bft1.socket`.
-- With `KONDUIT_CARDANO_BACKEND=kupo-node`, `KONDUIT_NETWORK=42`, `l1 channels` works (consumer
-  channel Opened, 10 ADA).
-- Run from a scratch directory, not the repo root: the repo's `.env` is preprod and sets a stale
-  `KONDUIT_HOST_ADDRESS` ("no konduit reference script at addr_test1vrq0…").
-- Build with `--features node,bln`.
-
-What blocks it, in order of discovery:
-
-1. `uplc 1.1.22` could not decode the validator (`Default Function not found - 99`; builtin 99 is
-   `UnValueData`). Fixed by bumping `uplc` to 1.1.24 (workspace `Cargo.toml`) and `bitvec` to
-   1.1.1 (`Cargo.lock`).
-2. The node rejected a 5-minute validity window with `PastHorizon` (devnet horizon is about a
-   minute ahead of the tip). Fixed: `l1::window()` is now ±30 s.
-3. **Open.** The node rejects the script as overspending its budget. The devnet's PlutusV3 cost
-   model has **251 entries**; `uplc` expects 350, and the extra ones price the newer builtins.
-   The node's own error shows a next-step cost near `i64::MAX`, which looks like the "no price"
-   placeholder. With the node's real cost model, local evaluation reproduces this
-   (`OutOfExError`). So the validator, which uses builtin 99, cannot run on this devnet. This is
-   inferred, not confirmed on the node.
-
-To unblock, either (a) give the devnet a Conway genesis (or protocol version) whose PlutusV3
-cost model includes the newer builtins (that config is not in this repo's `flake`; it is made on
-the dev host), or (b) recompile the validator without that builtin and redeploy the devnet.
-Then rerun `l1 add 5000000` (consumer key, `--server-url http://127.0.0.1:5663`) and the same
-with the gateway key and tag `gateway-merchant` against :5664.
-
-Uncommitted changes from this attempt (all build with `--features node,bln`; the whole workspace,
-including wasm, was not rebuilt after the `uplc` bump):
-
-- `packages/konduit/client/src/l1.rs`: new `Client::add` (tx2-based) and `window()`;
-  `session.rs` `add` calls it; `konduit-tx2` added to the client's `Cargo.toml`.
-- `packages/cardano/sdk/src/cardano/transaction/builder.rs`: a locally failing script now fails
-  the build with its error and traces (it was ignored), and evaluation uses the node's PlutusV3
-  cost model instead of the evaluator's default.
-- `Cargo.toml` / `Cargo.lock`: `uplc` 1.1.24, `bitvec` 1.1.1.
-- Also noted: `tx2`'s `StagedTx::build` maps every builder error to `BuildError::Balancing`
-  and drops the cause; worth keeping the cause so errors like the above show up. Fixed
-  2026-12-06: now `BuildError::Build(String)` with the full chain, script traces included.
+The node socket forward must land somewhere the Claude Code session can see: its `/tmp` is
+private. `.run/testnet/state-cluster9/bft1.socket` in the repo works.

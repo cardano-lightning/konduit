@@ -182,17 +182,10 @@ consumer show tip
 adaptor show tip
 ```
 
-To pay through the CLN network, request an invoice from the merchant and pass its
-JSON response to the consumer client. The merchant endpoint is
-`POST /ch/x/cln/invoice` with `{"amount": <lovelace>}`. The consumer client then
-uses the invoice's payee, lock and timeout when quoting and submitting its cheque.
-
-```sh
-invoice=$(curl -fsS -H 'content-type: application/json' \
-  -d '{"amount": 1000000}' http://merchant:5663/ch/x/cln/invoice)
-konduit-client-cli --server-url http://adaptor:5663 l2 quote --invoice "$invoice"
-konduit-client-cli --server-url http://adaptor:5663 l2 pay --invoice "$invoice"
-```
+Paying through the CLN network is `konduit-client`'s job, not this CLI's:
+`konduit-client-cli -y l2 cln --payee <merchant url> --amount <lovelace>` asks the merchant
+for an invoice (`POST /ch/x/cln/invoice`), then quotes, pays and squashes. See
+`docs/notes/test-against-remote-process-compose.md`.
 
 Adaptor verify consumer squash:
 
