@@ -155,15 +155,29 @@ where
         and_confirm: bool,
         book: &ChequeBook,
     ) -> anyhow::Result<Vec<Lock>> {
+        Ok(self.sync_tracked(squash, and_confirm, book).await?.squashed)
+    }
+
+    /// [`Self::sync`], also saying where the channel stands after it, as far as the
+    /// exchange showed.
+    pub async fn sync_tracked(
+        &self,
+        squash: squash::Response,
+        and_confirm: bool,
+        book: &ChequeBook,
+    ) -> anyhow::Result<Synced> {
         let tag = self.adaptor.tag().ok_or(anyhow!("no tag set on adaptor"))?;
         match squash {
             squash::Response::Complete => {
                 tracing::debug!("l2.squash_none");
-                Ok(vec![])
+                Ok(Synced::default())
             }
-            squash::Response::Incomplete(_) if !needs_squash(&squash) => {
+            squash::Response::Incomplete(ref st) if !needs_squash(&squash) => {
                 tracing::debug!("l2.squash_none");
-                Ok(vec![])
+                Ok(Synced {
+                    squashed: vec![],
+                    standing: Some(Standing::of(st.current.body(), st)),
+                })
             }
             squash::Response::Incomplete(st) if and_confirm => {
                 tracing::debug!("l2.squash_verifying");
@@ -173,6 +187,9 @@ where
                 let now = Duration::from_millis(
                     SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
                 );
+
+                // Where we stand once the proposal is signed, unless a further round says more.
+                let standing = Standing::of(&st.proposal, &st);
 
                 // 1. Verify the current squash
                 let Ok(current) = st.current.try_verify(&verifying_key, tag) else {
@@ -266,17 +283,59 @@ where
 
                 // Synchronize again with the adaptor, in case there are now  more squashes to do.
                 // In most cases, this should simply hit the Complete case.
-                let extra_squashes = Box::pin(self.sync(res, and_confirm, book)).await?;
+                let extra = Box::pin(self.sync_tracked(res, and_confirm, book)).await?;
 
-                Ok(squashed_unlockeds
-                    .into_iter()
-                    .chain(extra_squashes)
-                    .collect())
+                Ok(Synced {
+                    squashed: squashed_unlockeds
+                        .into_iter()
+                        .chain(extra.squashed)
+                        .collect(),
+                    standing: extra.standing.or(Some(standing)),
+                })
             }
-            squash::Response::Stale(_) | squash::Response::Incomplete(_) => {
+            squash::Response::Stale(st) | squash::Response::Incomplete(st) => {
                 tracing::debug!("l2.squash_stale");
-                Ok(vec![])
+                Ok(Synced {
+                    squashed: vec![],
+                    standing: Some(Standing::of(st.current.body(), &st)),
+                })
             }
+        }
+    }
+}
+
+/// What [`Client::sync_tracked`] did, and where it left the channel.
+#[derive(Debug, Clone, Default)]
+pub struct Synced {
+    /// The unlocked cheques squashed.
+    pub squashed: Vec<Lock>,
+    /// Where the channel stands, if the exchange showed it (a bare `Complete` doesn't).
+    pub standing: Option<Standing>,
+}
+
+/// Where a channel stands on L2, as an adaptor's squash status shows it. Not checked: a view
+/// to show, not a basis for deciding anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    /// The latest squash: the one we hold, or the one we just signed.
+    pub squash: SquashBody,
+    /// What the adaptor holds beyond it: locked cheques, and unlocked ones the squash
+    /// doesn't cover.
+    pub held: u64,
+}
+
+impl Standing {
+    fn of(squash: &SquashBody, status: &squash::Proposal) -> Self {
+        let locked: u64 = status.lockeds.iter().map(|l| l.body().amount()).sum();
+        let unlocked: u64 = status
+            .unlockeds
+            .iter()
+            .filter(|u| !squash.is_index_squashed(u.index()))
+            .map(|u| u.amount())
+            .sum();
+        Self {
+            squash: squash.clone(),
+            held: locked + unlocked,
         }
     }
 }

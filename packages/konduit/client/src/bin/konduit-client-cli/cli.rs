@@ -10,8 +10,9 @@ use clap::Parser;
 use http_client::{codec, transport};
 use konduit_client::{
     book_keeper::{BookKeeper, ChequeBook},
-    cache::{Cache, L1Entry, L2Entry, Resolution},
+    cache::{Cache, Resolution},
     config::Config as AdaptorConfig,
+    history::{History, L1Entry, L2Entry},
     keyring::Keyring,
     session::Session,
 };
@@ -220,7 +221,7 @@ pub enum LogKind {
 
 #[derive(Debug, clap::Subcommand)]
 pub enum CacheCmd {
-    /// Everything cached: adaptor info, channels, and both logs.
+    /// Everything cached: adaptor info, and a snapshot per channel.
     Show,
     /// An activity log, oldest first.
     Log {
@@ -414,6 +415,7 @@ struct Kept<C: CardanoConnector> {
     session: Session<Arc<C>, Reqwest, Embedded<C>>,
     config: Snapshot,
     cache: Snapshot,
+    history: Snapshot,
 }
 
 impl<C: CardanoConnector> std::ops::Deref for Kept<C> {
@@ -443,6 +445,13 @@ impl<C: CardanoConnector> Drop for Kept<C> {
                 path = %self.cache.path.display(),
                 error = %format_args!("{e:#}"),
                 "store.cache_save_failed"
+            );
+        }
+        if let Err(e) = self.history.save(self.session.history()) {
+            tracing::warn!(
+                path = %self.history.path.display(),
+                error = %format_args!("{e:#}"),
+                "store.history_save_failed"
             );
         }
     }
@@ -494,6 +503,9 @@ impl Ctx {
         keyring.add(self.signing_key.clone());
         let (config, config_file) = Snapshot::load::<AdaptorConfig>(&self.config, false)?;
         let (cache, cache_file) = Snapshot::load::<Cache>(&self.cache, true)?;
+        // Beside the cache until the config names it.
+        let history_path = self.cache.with_extension("history.cbor");
+        let (history, history_file) = Snapshot::load::<History>(&history_path, true)?;
         let (book, append_book) = store::open(
             self.cheque_book.clone(),
             ChequeBook::default,
@@ -516,12 +528,14 @@ impl Ctx {
 
         let mut session = Session::new(config, cache, keeper, keyring, wallet, connector, |url| {
             client_json(url.to_string())
-        });
+        })
+        .with_history(history);
         session.set_l1_tuning(self.l1_tuning.clone());
         Ok(Kept {
             session,
             config: config_file,
             cache: cache_file,
+            history: history_file,
         })
     }
 
@@ -602,11 +616,11 @@ impl Ctx {
                 }
                 match which {
                     LogKind::L1 => {
-                        let log: &[L1Entry] = session.cache().l1_log();
+                        let log: &[L1Entry] = session.history().l1_log();
                         serde_json::to_value(last(log, limit))?
                     }
                     LogKind::L2 => {
-                        let log: &[L2Entry] = session.cache().l2_log();
+                        let log: &[L2Entry] = session.history().l2_log();
                         serde_json::to_value(last(log, limit))?
                     }
                 }
@@ -614,7 +628,7 @@ impl Ctx {
             CacheCmd::Gc { older_than_days } => {
                 let before = Duration::from_millis(now_ms())
                     .saturating_sub(Duration::from_secs(older_than_days * 24 * 60 * 60));
-                json!({ "dropped": session.gc_cache(before) })
+                json!({ "dropped": session.gc_history(before) })
             }
         })
     }

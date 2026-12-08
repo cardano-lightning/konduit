@@ -4,16 +4,19 @@
 //! asked of it afresh before anything irreversible, and the chain is the
 //! authority on channels. What the cache saves is asking, and what it keeps
 //! that couldn't be asked again is the user's choices (which adaptor serves
-//! an ambiguous channel) and the activity logs, which are only for people to read.
+//! an ambiguous channel). Activity logs are not here: they are the
+//! [`History`](crate::history::History).
+//!
+//! It holds adaptor infos, and one [`Snapshot`] per channel, overwritten in place.
 //!
 //! So a lost or damaged cache costs a refetch, and a platform should drop it
 //! rather than refuse to start. It needs no journal either: it is plain data,
-//! mutated directly, and a platform saves a snapshot of it
+//! mutated directly, and a platform saves a copy of it
 //! (`minicbor::to_vec(&cache)`) whenever suits: at the end of a run, say.
 
 use crate::{
     config::Config,
-    core::{Duration, Keytag, Lock},
+    core::{Duration, Input, Keytag, SquashBody},
 };
 use konduit_core::VerifyingKey;
 use konduit_l2_dto::info;
@@ -35,103 +38,77 @@ impl Info {
     }
 }
 
-/// A channel the chain showed us, and which adaptor serves it.
+/// A channel as the chain last showed it.
 #[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct ChannelEntry {
-    /// The key of the adaptor the channel is with, as the chain says (its `sub_vkey`).
+pub struct L1Snapshot {
     #[n(0)]
-    pub adaptor_key: VerifyingKey,
-    #[n(1)]
     pub stage: String,
-    #[n(2)]
+    #[n(1)]
     pub amount: u64,
+    /// The utxo the channel is in.
+    #[n(2)]
+    pub out_ref: Input,
     #[n(3)]
     pub seen_at: Duration,
-    /// The url of the adaptor chosen to serve it, if one has been.
-    #[n(4)]
-    pub adaptor: Option<String>,
 }
 
+/// A channel as its adaptor last showed it.
 #[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub enum L1Event {
-    /// We submitted a transaction.
+pub struct L2Snapshot {
+    /// The latest squash we know we signed.
     #[n(0)]
-    Submitted {
-        #[n(0)]
-        kind: String,
-        #[n(1)]
-        tx: String,
-    },
-    /// A scan showed a channel in a new stage, or with a new amount.
+    pub squash: SquashBody,
+    /// Cheques out beyond the squash: locked ones the adaptor holds, unlocked ones not yet
+    /// squashed, and ones we committed since.
     #[n(1)]
-    Observed {
-        #[n(0)]
-        keytag: Keytag,
-        #[n(1)]
-        stage: String,
-        #[n(2)]
-        amount: u64,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub enum L2Event {
-    #[n(0)]
-    Info {
-        #[n(0)]
-        url: String,
-    },
-    #[n(1)]
-    Quote {
-        #[n(0)]
-        keytag: Keytag,
-        #[n(1)]
-        rail: String,
-        #[n(2)]
-        amount: u64,
-        #[n(3)]
-        fee: u64,
-    },
-    /// We signed a cheque, and handed it over.
+    pub held: u64,
     #[n(2)]
-    Commit {
-        #[n(0)]
-        keytag: Keytag,
-        #[n(1)]
-        rail: String,
-        #[n(2)]
-        lock: Lock,
-        #[n(3)]
-        amount: u64,
-    },
+    pub seen_at: Duration,
+}
+
+/// What we know of one channel, overwritten in place: which adaptor serves it, and how it
+/// stands on L1 and on L2.
+#[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Snapshot {
+    /// The key of the adaptor the channel is with, as the chain says (its `sub_vkey`), or,
+    /// before the chain shows it, as the chosen adaptor says.
+    #[n(0)]
+    pub adaptor_key: VerifyingKey,
+    /// The url of the adaptor chosen to serve it, if one has been.
+    #[n(1)]
+    pub adaptor: Option<String>,
+    /// Not until a scan of the chain shows it.
+    #[n(2)]
+    pub l1: Option<L1Snapshot>,
+    /// Not until a squash exchange with its adaptor.
     #[n(3)]
-    Squash {
-        #[n(0)]
-        keytag: Keytag,
-        #[n(1)]
-        squashed: u64,
-    },
+    pub l2: Option<L2Snapshot>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct L1Entry {
-    #[n(0)]
-    pub at: Duration,
-    #[n(1)]
-    pub event: L1Event,
-}
+impl Snapshot {
+    /// A channel known only by its adaptor's key: neither chain nor adaptor has shown it yet.
+    pub fn new(adaptor_key: VerifyingKey) -> Self {
+        Self {
+            adaptor_key,
+            adaptor: None,
+            l1: None,
+            l2: None,
+        }
+    }
 
-#[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct L2Entry {
-    #[n(0)]
-    pub at: Duration,
-    #[n(1)]
-    pub event: L2Event,
+    /// What is left to pay with: the amount on chain, less the latest squash and the cheques
+    /// held beyond it. Only once both chain and adaptor have been seen.
+    pub fn spendable(&self) -> Option<u64> {
+        let (l1, l2) = (self.l1.as_ref()?, self.l2.as_ref()?);
+        Some(
+            l1.amount
+                .saturating_sub(l2.squash.amount())
+                .saturating_sub(l2.held),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Default, minicbor::Encode, minicbor::Decode)]
@@ -141,11 +118,7 @@ pub struct Cache {
     #[n(0)]
     infos: BTreeMap<String, Info>,
     #[n(1)]
-    channels: BTreeMap<Keytag, ChannelEntry>,
-    #[n(2)]
-    l1: Vec<L1Entry>,
-    #[n(3)]
-    l2: Vec<L2Entry>,
+    snapshots: BTreeMap<Keytag, Snapshot>,
 }
 
 /// Which adaptor serves a channel, once the known adaptors with its key are counted.
@@ -193,12 +166,16 @@ impl Cache {
         self.infos.iter()
     }
 
-    pub fn channel(&self, keytag: &Keytag) -> Option<&ChannelEntry> {
-        self.channels.get(keytag)
+    pub fn snapshot(&self, keytag: &Keytag) -> Option<&Snapshot> {
+        self.snapshots.get(keytag)
     }
 
-    pub fn channels(&self) -> impl Iterator<Item = (&Keytag, &ChannelEntry)> {
-        self.channels.iter()
+    pub fn snapshot_mut(&mut self, keytag: &Keytag) -> Option<&mut Snapshot> {
+        self.snapshots.get_mut(keytag)
+    }
+
+    pub fn snapshots(&self) -> impl Iterator<Item = (&Keytag, &Snapshot)> {
+        self.snapshots.iter()
     }
 
     /// The known adaptors (in `config`) whose cached info has this key.
@@ -217,64 +194,41 @@ impl Cache {
     /// choice of an adaptor that has been removed is no choice at all.
     pub fn resolve(&self, config: &Config, keytag: &Keytag, key: &VerifyingKey) -> Resolution {
         let previous = self
-            .channel(keytag)
-            .and_then(|entry| entry.adaptor.as_deref())
+            .snapshot(keytag)
+            .and_then(|snapshot| snapshot.adaptor.as_deref())
             .filter(|url| config.contains(url));
         resolve(self.providers(config, key), previous)
-    }
-
-    pub fn l1_log(&self) -> &[L1Entry] {
-        &self.l1
-    }
-
-    pub fn l2_log(&self) -> &[L2Entry] {
-        &self.l2
     }
 
     pub fn insert_info(&mut self, url: &str, info: Info) {
         self.infos.insert(Config::normalize(url), info);
     }
 
-    pub fn insert_channel(&mut self, keytag: Keytag, entry: ChannelEntry) {
-        self.channels.insert(keytag, entry);
+    pub fn insert_snapshot(&mut self, keytag: Keytag, snapshot: Snapshot) {
+        self.snapshots.insert(keytag, snapshot);
     }
 
     /// The channel is gone from the chain.
-    pub fn remove_channel(&mut self, keytag: &Keytag) {
-        self.channels.remove(keytag);
+    pub fn remove_snapshot(&mut self, keytag: &Keytag) {
+        self.snapshots.remove(keytag);
     }
 
     /// The adaptor at `url` is no longer known: forget its info, and any choice of it.
     pub fn forget(&mut self, url: &str) {
         let url = Config::normalize(url);
         self.infos.remove(&url);
-        for entry in self.channels.values_mut() {
-            if entry.adaptor.as_deref() == Some(url.as_str()) {
-                entry.adaptor = None;
+        for snapshot in self.snapshots.values_mut() {
+            if snapshot.adaptor.as_deref() == Some(url.as_str()) {
+                snapshot.adaptor = None;
             }
         }
-    }
-
-    pub fn push_l1(&mut self, entry: L1Entry) {
-        self.l1.push(entry);
-    }
-
-    pub fn push_l2(&mut self, entry: L2Entry) {
-        self.l2.push(entry);
-    }
-
-    /// Drops log entries older than `before`; returns how many went.
-    pub fn gc(&mut self, before: Duration) -> usize {
-        let was = self.l1.len() + self.l2.len();
-        self.l1.retain(|e| e.at >= before);
-        self.l2.retain(|e| e.at >= before);
-        was - self.l1.len() - self.l2.len()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::Hash;
     use konduit_l2_dto::{AdaptorChannelParameters, info::TosInfo, info::TxHelp};
 
     fn key(n: u8) -> VerifyingKey {
@@ -304,13 +258,16 @@ mod tests {
             },
         }
     }
-    fn entry(adaptor_key: u8, adaptor: Option<&str>) -> ChannelEntry {
-        ChannelEntry {
-            adaptor_key: key(adaptor_key),
-            stage: "opened".into(),
-            amount: 5,
-            seen_at: Duration::from_millis(1),
+    fn snapshot(adaptor_key: u8, adaptor: Option<&str>) -> Snapshot {
+        Snapshot {
             adaptor: adaptor.map(str::to_string),
+            l1: Some(L1Snapshot {
+                stage: "opened".into(),
+                amount: 5,
+                out_ref: Input::new(Hash::from([3; 32]), 1),
+                seen_at: Duration::from_millis(1),
+            }),
+            ..Snapshot::new(key(adaptor_key))
         }
     }
     fn config(urls: &[&str]) -> Config {
@@ -372,7 +329,7 @@ mod tests {
         let mut cache = Cache::default();
         cache.insert_info("http://a", info_of(7));
         cache.insert_info("http://b", info_of(7));
-        cache.insert_channel(keytag(1), entry(7, Some("http://b")));
+        cache.insert_snapshot(keytag(1), snapshot(7, Some("http://b")));
 
         // Both known, and the choice stands.
         let both = config(&["http://a", "http://b"]);
@@ -394,7 +351,7 @@ mod tests {
         for url in ["http://a", "http://b", "http://c"] {
             cache.insert_info(url, info_of(7));
         }
-        cache.insert_channel(keytag(1), entry(7, Some("http://c")));
+        cache.insert_snapshot(keytag(1), snapshot(7, Some("http://c")));
         assert!(matches!(
             cache.resolve(&config(&["http://a", "http://b"]), &keytag(1), &key(7)),
             Resolution::Ambiguous(_)
@@ -405,51 +362,43 @@ mod tests {
     fn forgetting_an_adaptor_clears_its_info_and_choices() {
         let mut cache = Cache::default();
         cache.insert_info("http://a", info_of(7));
-        cache.insert_channel(keytag(1), entry(7, Some("http://a")));
+        cache.insert_snapshot(keytag(1), snapshot(7, Some("http://a")));
         cache.forget("http://a/");
         assert!(cache.info("http://a").is_none());
-        assert_eq!(cache.channel(&keytag(1)).unwrap().adaptor, None);
+        assert_eq!(cache.snapshot(&keytag(1)).unwrap().adaptor, None);
     }
 
     #[test]
-    fn gc_drops_only_old_log_entries_and_counts_them() {
-        let mut cache = Cache::default();
-        for at in [1, 5, 9] {
-            cache.push_l1(L1Entry {
-                at: Duration::from_millis(at),
-                event: L1Event::Submitted {
-                    kind: "open".into(),
-                    tx: "t".into(),
-                },
-            });
-            cache.push_l2(L2Entry {
-                at: Duration::from_millis(at),
-                event: L2Event::Info { url: "u".into() },
-            });
-        }
-        assert_eq!(cache.gc(Duration::from_millis(6)), 4);
-        assert_eq!(cache.l1_log().len(), 1);
-        assert_eq!(cache.l2_log().len(), 1);
-        assert_eq!(cache.gc(Duration::from_millis(6)), 0);
+    fn spendable_needs_both_layers() {
+        let mut s = snapshot(7, None);
+        assert_eq!(s.spendable(), None);
+        s.l2 = Some(L2Snapshot {
+            squash: SquashBody::new(2, 1, Default::default()).unwrap(),
+            held: 1,
+            seen_at: Duration::from_millis(2),
+        });
+        assert_eq!(s.spendable(), Some(2));
+        s.l2.as_mut().unwrap().held = 9;
+        assert_eq!(s.spendable(), Some(0));
+        s.l1 = None;
+        assert_eq!(s.spendable(), None);
     }
 
     #[test]
     fn a_cache_round_trips_through_cbor() {
         let mut cache = Cache::default();
         cache.insert_info("http://a", info_of(7));
-        cache.insert_channel(keytag(1), entry(7, Some("http://a")));
-        cache.push_l2(L2Entry {
-            at: Duration::from_millis(3),
-            event: L2Event::Commit {
-                keytag: keytag(1),
-                rail: "konduit".into(),
-                lock: Lock([2; 32]),
-                amount: 9,
-            },
+        let mut s = snapshot(7, Some("http://a"));
+        s.l2 = Some(L2Snapshot {
+            squash: SquashBody::new(2, 1, Default::default()).unwrap(),
+            held: 1,
+            seen_at: Duration::from_millis(2),
         });
+        cache.insert_snapshot(keytag(1), s.clone());
         let bytes = minicbor::to_vec(&cache).unwrap();
         let back: Cache = minicbor::decode(&bytes).unwrap();
         assert_eq!(minicbor::to_vec(&back).unwrap(), bytes);
         assert_eq!(back.info("http://a").unwrap().adaptor_key(), key(7));
+        assert_eq!(back.snapshot(&keytag(1)), Some(&s));
     }
 }

@@ -2663,6 +2663,7 @@ dependencies = [
  "cln-dto",
  "cln-rail",
  "hex",
+ "http 1.4.2",
  "http-client",
  "inquire",
  "konduit-build-info",

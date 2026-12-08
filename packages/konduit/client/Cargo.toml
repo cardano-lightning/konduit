@@ -20,7 +20,7 @@ required-features = ["cli"]
 
 [features]
 # Serialisable cheque book, for callers that persist it.
-serde = ["dep:serde", "konduit-core/serde"]
+serde = ["dep:serde", "konduit-core/serde", "cardano-sdk/serde"]
 default = ["cli"]
 cli = [
   "serde",
@@ -104,6 +104,11 @@ bln-sdk = { workspace = true, optional = true }
 # doesn't compile.
 proptest = { workspace = true, features = ["std", "bit-set"] }
 proptest-derive.workspace = true
+# Session tests: a fake chain and a fake adaptor.
+http.workspace = true
+konduit-tx2 = { workspace = true, features = ["fixtures"] }
+serde_json.workspace = true
+tokio.workspace = true
 
 [build-dependencies]
 konduit-build-info.workspace = true
