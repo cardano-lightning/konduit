@@ -102,7 +102,7 @@ pay() { # $1 = label, rest = args to l2
 [ $DO_BLN = 1 ] && pay bln bln --invoice "$INV" --amount "$BLN_AMOUNT"
 
 step "verify sha256(secret) == lock"
-LOCKS=$(client cache log l2 | jq -r '.[] | .event.Committed // empty | .lock')
+LOCKS=$(client state dump history --to json | jq -r '.entries[] | .event.Committed // empty | .lock')
 for s in "${SECRETS[@]}"; do
   h=$(printf %s "$s" | xxd -r -p | sha256sum | cut -c1-64)
   grep -qx "$h" <<<"$LOCKS" || fail "secret $s hashes to $h, not a committed lock"
