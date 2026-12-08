@@ -1,9 +1,28 @@
 use crate::core::{Keytag, Locked, Tag};
 use anyhow::anyhow;
-use http_client::{HeaderPolicy, Transport, codec, header_policy};
+use http_client::{ClientError, Decoder, HeaderPolicy, Transport, codec, header_policy};
 use konduit_l2_dto::{commit, info, quote, receipt, squash};
 
 const HEADER_NAME_KEYTAG: &str = "KONDUIT";
+
+/// The adaptor answered, and said no: its error body, `slug` and all. Downcast an
+/// `anyhow::Error` to it to tell a refusal from a failure to ask.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{}: {}", .0.slug, .0.detail)]
+pub struct Refused(pub konduit_l2_dto::Error);
+
+/// A refusal as [`Refused`], when the body is the adaptor's error; anything else as it is.
+fn refusal<T, E, D>(e: ClientError<T, E, D>) -> anyhow::Error
+where
+    ClientError<T, E, D>: std::error::Error + Send + Sync + 'static,
+{
+    if let ClientError::Status(_, Some(body)) = &e
+        && let Ok(error) = Decoder::<konduit_l2_dto::Error>::decode(&codec::Json, body.as_bytes())
+    {
+        return Refused(error).into();
+    }
+    anyhow!(e)
+}
 
 pub type Client<T> = http_client::Client<T, codec::Json>;
 
@@ -95,7 +114,8 @@ impl<T: Transport> Adaptor<T> {
             .map_err(|e| anyhow!(e))
     }
 
-    /// Submit the commit stage of a pay flow to `/pay/{rail}/commit`.
+    /// Submit the commit stage of a pay flow to `/pay/{rail}/commit`. A refusal comes back as
+    /// [`Refused`].
     pub async fn commit(
         &self,
         rail: &str,
@@ -113,7 +133,7 @@ impl<T: Transport> Adaptor<T> {
                 self.with_keytag_header(),
             )
             .await
-            .map_err(|e| anyhow!(e))
+            .map_err(refusal)
     }
 
     /// Where the inbound leg stands: what konduit expects signed next,

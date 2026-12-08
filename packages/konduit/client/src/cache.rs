@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 
 /// An adaptor's `/info`, and when we asked.
 #[derive(Debug, Clone, minicbor::Encode, minicbor::Decode)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Info {
     #[n(0)]
     pub fetched_at: Duration,
@@ -40,7 +40,7 @@ impl Info {
 
 /// A channel as the chain last showed it.
 #[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct L1Snapshot {
     #[n(0)]
     pub stage: String,
@@ -55,7 +55,7 @@ pub struct L1Snapshot {
 
 /// A channel as its adaptor last showed it.
 #[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct L2Snapshot {
     /// The latest squash we know we signed.
     #[n(0)]
@@ -71,7 +71,7 @@ pub struct L2Snapshot {
 /// What we know of one channel, overwritten in place: which adaptor serves it, and how it
 /// stands on L1 and on L2.
 #[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Snapshot {
     /// The key of the adaptor the channel is with, as the chain says (its `sub_vkey`), or,
     /// before the chain shows it, as the chosen adaptor says.
@@ -79,12 +79,24 @@ pub struct Snapshot {
     pub adaptor_key: VerifyingKey,
     /// The url of the adaptor chosen to serve it, if one has been.
     #[n(1)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub adaptor: Option<String>,
     /// Not until a scan of the chain shows it.
     #[n(2)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub l1: Option<L1Snapshot>,
     /// Not until a squash exchange with its adaptor.
     #[n(3)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub l2: Option<L2Snapshot>,
 }
 
@@ -112,7 +124,7 @@ impl Snapshot {
 }
 
 #[derive(Debug, Clone, Default, minicbor::Encode, minicbor::Decode)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Cache {
     /// By adaptor url.
     #[n(0)]
@@ -400,5 +412,53 @@ mod tests {
         assert_eq!(minicbor::to_vec(&back).unwrap(), bytes);
         assert_eq!(back.info("http://a").unwrap().adaptor_key(), key(7));
         assert_eq!(back.snapshot(&keytag(1)), Some(&s));
+    }
+
+    /// Adaptor infos, a snapshot with both layers, and one with neither (all `None`).
+    #[cfg(feature = "serde")]
+    fn full_and_bare() -> Cache {
+        let mut cache = Cache::default();
+        cache.insert_info("http://a", info_of(7));
+        cache.insert_info("http://b", info_of(8));
+        let mut s = snapshot(7, Some("http://a"));
+        s.l2 = Some(L2Snapshot {
+            squash: SquashBody::new(2, 1, Default::default()).unwrap(),
+            held: 1,
+            seen_at: Duration::from_millis(2),
+        });
+        cache.insert_snapshot(keytag(1), s);
+        cache.insert_snapshot(keytag(2), Snapshot::new(key(8)));
+        cache
+    }
+
+    /// The same cache, as far as its CBOR goes (`Info` has no `PartialEq`).
+    #[cfg(feature = "serde")]
+    fn assert_same(back: &Cache, cache: &Cache) {
+        assert_eq!(
+            minicbor::to_vec(back).unwrap(),
+            minicbor::to_vec(cache).unwrap()
+        );
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_cache_round_trips_through_json() {
+        let cache = full_and_bare();
+        let json = serde_json::to_string(&cache).unwrap();
+        assert_same(&serde_json::from_str(&json).unwrap(), &cache);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_cache_round_trips_through_toml() {
+        let cache = full_and_bare();
+        // TOML has no null: a `None` must be left out, or this fails.
+        let text = toml::to_string(&cache).unwrap();
+        assert_eq!(text.matches("adaptor = ").count(), 1, "{text}");
+        assert_same(&toml::from_str(&text).unwrap(), &cache);
+
+        let empty = Cache::default();
+        let text = toml::to_string(&empty).unwrap();
+        assert_same(&toml::from_str(&text).unwrap(), &empty);
     }
 }

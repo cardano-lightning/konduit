@@ -259,6 +259,7 @@ impl Konduit {
                 &self.script_deployment_address,
             )
             .await?
+            .txid
             .into();
 
         Ok(open_tx)
@@ -288,6 +289,7 @@ impl Konduit {
                 &self.script_deployment_address.clone(),
             )
             .await?
+            .txid
             .into();
 
         Ok(add_tx)
@@ -367,6 +369,7 @@ impl Konduit {
                 &self.script_deployment_address.clone(),
             )
             .await?
+            .txid
             .into();
 
         Ok(close_tx)
