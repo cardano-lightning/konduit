@@ -79,8 +79,12 @@ impl Default for Entry {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// No answer from the peer, or none we could read or send.
     #[error("transport: {0}")]
     Transport(String),
+    /// The peer answered no.
+    #[error("peer answered {status}: {body}")]
+    Peer { status: String, body: String },
     #[error("receipt: {0}")]
     Receipt(#[from] receipt::Error),
 }
@@ -98,7 +102,12 @@ where
             Encode(e) => format!("encode: {e}"),
             Decode(e) => format!("decode: {e}"),
             Http(e) => format!("http (request build): {e}"),
-            Status(code, msg) => format!("status {code}: {msg:?}"),
+            Status(code, msg) => {
+                return Self::Peer {
+                    status: code.to_string(),
+                    body: msg.clone().unwrap_or_default(),
+                };
+            }
             BuilderCorrupted => "builder corrupted".to_string(),
         };
         Self::Transport(detail)

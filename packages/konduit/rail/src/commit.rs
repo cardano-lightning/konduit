@@ -43,6 +43,14 @@ pub enum AfterError {
 }
 
 impl BeforeError {
+    /// The message alone, without the slug.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Quote(error) => error.detail(),
+            Self::InsufficientMargin(s) => s.clone(),
+        }
+    }
+
     pub fn slug(&self) -> &'static str {
         match self {
             Self::Quote(error) => error.slug(),
@@ -59,6 +67,13 @@ impl BeforeError {
 }
 
 impl AfterError {
+    /// The message alone, without the slug.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::OutboundRejected(s) | Self::OutboundTimeout(s) => s.clone(),
+        }
+    }
+
     pub fn slug(&self) -> &'static str {
         match self {
             Self::OutboundRejected(_) => "outbound-rejected",
@@ -75,6 +90,14 @@ impl AfterError {
 }
 
 impl Error {
+    /// The message alone, without the slug.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Before(error) => error.detail(),
+            Self::After(error) => error.detail(),
+        }
+    }
+
     pub fn slug(&self) -> &'static str {
         match self {
             Self::Before(error) => error.slug(),

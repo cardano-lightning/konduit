@@ -43,6 +43,23 @@ impl Error {
         }
     }
 
+    /// What a person reads after the slug: the message alone, or the variant's words if it
+    /// carries none (`rail unavailable`).
+    pub fn detail(&self) -> String {
+        let inner = match self {
+            Self::BadInstruction(s)
+            | Self::Unroutable(s)
+            | Self::AmountOutOfRange(s)
+            | Self::RailUnavailable(s)
+            | Self::FxUnavailable(s) => s,
+        };
+        if inner.is_empty() {
+            self.to_string().trim_end_matches(": ").to_string()
+        } else {
+            inner.clone()
+        }
+    }
+
     pub fn status(&self) -> u16 {
         match self {
             Self::BadInstruction(_) => 400,
