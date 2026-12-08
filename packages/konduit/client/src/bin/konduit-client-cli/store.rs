@@ -7,7 +7,13 @@
 //!
 //! Generic over the state `S` and its changes `C`, so the same store keeps the
 //! session state and the cheque book.
+//!
+//! The snapshot is in the format its path's extension names ([`state::Format`]). The journal
+//! is CBOR whatever the snapshot's format: it is internal and append-only, and folded into the
+//! snapshot on the next open. So `cheque-book.json` sits beside a `cheque-book.json.journal`
+//! of CBOR, and the JSON lags the journal until then; [`read`] replays it without writing.
 
+use crate::state::{self, Stored};
 use anyhow::{Context, Result, anyhow};
 use minicbor::{Decode, Encode};
 use std::{
@@ -25,36 +31,19 @@ pub fn open<S, C>(
     apply: fn(&mut S, &C),
 ) -> Result<(S, impl FnMut(&C) -> Result<()> + 'static)>
 where
-    S: Encode<()> + for<'b> Decode<'b, ()>,
+    S: Stored,
     C: Encode<()> + for<'b> Decode<'b, ()>,
 {
+    let format = state::Format::of(&path)?;
     ensure_parent(&path)?;
-    let journal_path = {
-        let mut p = path.clone().into_os_string();
-        p.push(".journal");
-        PathBuf::from(p)
-    };
-
-    let mut state = match fs::read(&path) {
-        Ok(bytes) => minicbor::decode::<S>(&bytes)
-            .map_err(|e| anyhow!("{} is unreadable: {e}", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => init(),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
-
-    let changes = read_journal::<C>(&journal_path)?;
-    for change in &changes {
-        apply(&mut state, change);
-    }
+    let journal_path = journal_of(&path);
+    let (state, changes) = load(&path, &journal_path, format, init, apply)?;
 
     // Fold the journal into the snapshot, then start it afresh. Snapshot first:
     // if we die between the two, replaying the old journal over the new
     // snapshot must change nothing (changes are idempotent).
     if !changes.is_empty() {
-        write_atomic(
-            &path,
-            &minicbor::to_vec(&state).map_err(|e| anyhow!("{e}"))?,
-        )?;
+        write_atomic(&path, &state::encode(format, &state)?)?;
         fs::write(&journal_path, [])
             .with_context(|| format!("truncating {}", journal_path.display()))?;
     }
@@ -71,6 +60,49 @@ where
         Ok(())
     };
     Ok((state, append))
+}
+
+/// The state at `path` with its journal replayed, as [`open`] would load it, but changing
+/// nothing on disk.
+pub fn read<S, C>(path: &Path, init: impl FnOnce() -> S, apply: fn(&mut S, &C)) -> Result<S>
+where
+    S: Stored,
+    C: for<'b> Decode<'b, ()>,
+{
+    let format = state::Format::of(path)?;
+    Ok(load(path, &journal_of(path), format, init, apply)?.0)
+}
+
+/// `<path>.journal`.
+fn journal_of(path: &Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".journal");
+    PathBuf::from(p)
+}
+
+/// The snapshot (or `init()`) with the journal's changes applied; and those changes.
+fn load<S, C>(
+    path: &Path,
+    journal_path: &Path,
+    format: state::Format,
+    init: impl FnOnce() -> S,
+    apply: fn(&mut S, &C),
+) -> Result<(S, Vec<C>)>
+where
+    S: Stored,
+    C: for<'b> Decode<'b, ()>,
+{
+    let mut state = match fs::read(path) {
+        Ok(bytes) => state::decode::<S>(format, &bytes)
+            .with_context(|| format!("{} is unreadable", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => init(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let changes = read_journal::<C>(journal_path)?;
+    for change in &changes {
+        apply(&mut state, change);
+    }
+    Ok((state, changes))
 }
 
 /// A journal is a CBOR sequence: the changes, one after another.
@@ -120,7 +152,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[derive(Debug, Default, PartialEq, Encode, Decode)]
+    #[derive(Debug, Default, PartialEq, Encode, Decode, serde::Serialize, serde::Deserialize)]
     struct Total(#[n(0)] u64);
 
     #[derive(Debug, Encode, Decode)]

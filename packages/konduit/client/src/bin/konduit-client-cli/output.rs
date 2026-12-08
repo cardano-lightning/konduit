@@ -22,6 +22,11 @@ pub enum Format {
 /// How a thing reads to a person.
 pub trait Text {
     fn text(&self) -> String;
+
+    /// Bytes to write as they are, in place of any format.
+    fn raw(&self) -> Option<&[u8]> {
+        None
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -49,6 +54,9 @@ pub enum Report {
     },
     /// Anything else, as it is serialised.
     Doc(Value),
+    /// Bytes written as they are, whatever the format (`state dump`).
+    #[serde(skip)]
+    Raw(Vec<u8>),
 }
 
 fn pretty(v: &impl Serialize) -> String {
@@ -100,13 +108,30 @@ impl Text for Report {
             Report::Squashed { squashed } => locks(squashed),
             Report::Tx { tx_id } => format!("submitted {tx_id}"),
             Report::Doc(v) => pretty(v),
+            Report::Raw(bytes) => String::from_utf8_lossy(bytes).into_owned(),
         }
     }
+
+    fn raw(&self) -> Option<&[u8]> {
+        match self {
+            Report::Raw(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+}
+
+/// Is stdout a terminal (so no place for binary)?
+pub fn stdout_is_terminal() -> bool {
+    std::io::IsTerminal::is_terminal(&std::io::stdout())
 }
 
 /// The one write to stdout.
 pub fn render<T: Serialize + Text>(fmt: Format, x: &T) -> anyhow::Result<()> {
     let mut out = std::io::stdout().lock();
+    if let Some(bytes) = x.raw() {
+        out.write_all(bytes)?;
+        return Ok(out.flush()?);
+    }
     match fmt {
         Format::Json => serde_json::to_writer_pretty(&mut out, x)?,
         Format::Text => write!(out, "{}", x.text())?,

@@ -5,6 +5,7 @@ mod edit;
 mod output;
 mod prompt;
 mod select;
+mod state;
 mod store;
 
 use clap::Parser;
