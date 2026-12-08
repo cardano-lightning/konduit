@@ -21,7 +21,9 @@ required-features = ["cli"]
 [features]
 # Serialisable cheque book, for callers that persist it.
 serde = ["dep:serde", "konduit-core/serde", "cardano-sdk/serde"]
-default = ["cli"]
+default = ["cli", "human"]
+# JSON and TOML state files (by extension) beside CBOR, in the executable.
+human = ["serde", "serde_json", "dep:toml"]
 cli = [
   "serde",
   "dep:clap",
@@ -89,6 +91,7 @@ konduit-telemetry = { workspace = true, optional = true }
 inquire = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 toml_edit = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }

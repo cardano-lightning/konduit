@@ -77,7 +77,8 @@ pub struct AdaptorsOnly {
     pub adaptors: BTreeMap<String, Adaptor>,
 }
 
-/// What's kept on disk, relative to the working directory.
+/// What's kept on disk, relative to the working directory. Each file's format follows its
+/// extension: `.json`, `.toml` (the `human` feature), else CBOR ([`crate::state::Format`]).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct State {

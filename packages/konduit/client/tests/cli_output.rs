@@ -183,3 +183,53 @@ fn init_writes_once() {
             .success()
     );
 }
+
+/// State files in JSON and TOML, by extension: loaded, and dumped in any format.
+#[cfg(feature = "human")]
+#[test]
+fn state_files_by_extension() {
+    let toml = format!(
+        "wallet_key = \"{KEY}\"\n[keys]\nme = \"{KEY}\"\n[state]\ncheque_book = \"s/book.toml\"\ncache = \"s/cache.json\"\nhistory = \"s/history.toml\"\n"
+    );
+    let dir = fresh("state", Some(&toml));
+    let out = run_in(&dir, &["cache", "show"]);
+    assert!(out.status.success(), "{out:?}");
+    // The cheque book was opened: its journal sits beside it, whatever the book's format.
+    assert!(dir.join("s/book.toml.journal").exists());
+
+    let out = run_in(&dir, &["state", "dump", "history", "--to", "toml"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("next_seq = 0"), "{text}");
+    let out = run_in(&dir, &["state", "dump", "cheque-book", "--to", "json"]);
+    assert!(out.status.success(), "{out:?}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["stubs"].is_object(), "{v}");
+    // CBOR goes out as bytes (stdout is a pipe here, not a terminal): a struct is an array.
+    let out = run_in(&dir, &["state", "dump", "cache", "--to", "cbor"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(matches!(out.stdout.first(), Some(0x80..=0x9f)), "{out:?}");
+}
+
+/// Without `human`, a JSON or TOML state path is refused, not misread as CBOR.
+#[cfg(not(feature = "human"))]
+#[test]
+fn json_state_is_refused_without_human() {
+    let toml = format!("wallet_key = \"{KEY}\"\n[state]\nhistory = \"s/history.json\"\n");
+    let dir = fresh("no-human", Some(&toml));
+    for args in [
+        &["cache", "show"][..],
+        &["state", "dump", "history", "--to", "cbor"],
+    ] {
+        let out = run_in(&dir, args);
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("`human` feature"), "{args:?}: {err}");
+        assert!(err.contains("s/history.json"), "{args:?}: {err}");
+    }
+    // Nor dumped to JSON.
+    let dir = fresh("no-human-dump", Some(&format!("wallet_key = \"{KEY}\"\n")));
+    let out = run_in(&dir, &["state", "dump", "history", "--to", "json"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("`human` feature"));
+}

@@ -33,7 +33,7 @@ use crate::{
     config::{self, Config},
     edit,
     output::{Format, Report},
-    select, store,
+    select, state, store,
 };
 
 type Reqwest = transport::Reqwest;
@@ -259,6 +259,8 @@ pub enum Cmd {
     },
     /// What's been learned, and the activity logs.
     Cache(CacheArgs),
+    /// The state files (`[state]`), in any format.
+    State(state::StateArgs),
     /// Cardano L1 actions (channel lifecycle on-chain).
     L1(L1Args),
     /// Konduit server L2 actions.
@@ -495,6 +497,7 @@ impl CardanoConnector for Offline {
 /// rewritten).
 struct Snapshot {
     path: PathBuf,
+    format: state::Format,
     loaded: Vec<u8>,
 }
 
@@ -503,21 +506,23 @@ impl Snapshot {
     /// is dropped if `forgiving` (it only saves asking), else refused (it's the user's).
     fn load<T>(path: &std::path::Path, forgiving: bool) -> anyhow::Result<(T, Self)>
     where
-        T: Default + minicbor::Encode<()> + for<'b> minicbor::Decode<'b, ()>,
+        T: Default + state::Stored,
     {
+        // A format this build lacks is refused, forgiving or not: never misread, never lost.
+        let format = state::Format::of(path)?;
         let empty = || {
             let value = T::default();
-            let loaded = minicbor::to_vec(&value).unwrap_or_default();
+            let loaded = state::encode(format, &value).unwrap_or_default();
             (value, loaded)
         };
         let (value, loaded) = match std::fs::read(path) {
-            Ok(bytes) => match minicbor::decode::<T>(&bytes) {
+            Ok(bytes) => match state::decode::<T>(format, &bytes) {
                 Ok(value) => (value, bytes),
                 Err(e) if forgiving => {
-                    tracing::warn!(path = %path.display(), error = %e, "store.discarded");
+                    tracing::warn!(path = %path.display(), error = %format_args!("{e:#}"), "store.discarded");
                     empty()
                 }
-                Err(e) => return Err(anyhow!("{} is unreadable: {e}", path.display())),
+                Err(e) => return Err(anyhow!("{} is unreadable: {e:#}", path.display())),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => empty(),
             Err(e) if forgiving => {
@@ -530,13 +535,14 @@ impl Snapshot {
             value,
             Self {
                 path: path.to_path_buf(),
+                format,
                 loaded,
             },
         ))
     }
 
-    fn save<T: minicbor::Encode<()>>(&self, value: &T) -> anyhow::Result<()> {
-        let bytes = minicbor::to_vec(value).map_err(|e| anyhow!("{e}"))?;
+    fn save<T: state::Stored>(&self, value: &T) -> anyhow::Result<()> {
+        let bytes = state::encode(self.format, value)?;
         if bytes == self.loaded {
             return Ok(());
         }
@@ -779,6 +785,7 @@ impl Ctx {
                 .await
                 .map(Report::Doc),
             Cmd::Cache(args) => self.run_cache(args).map(Report::Doc),
+            Cmd::State(args) => state::run(args, &self.state).map(Report::Raw),
             Cmd::L1(args) => self.run_l1(args).await,
             Cmd::L2(args) => self.run_l2(args).await,
         }
