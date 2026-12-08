@@ -4,7 +4,7 @@ Updated: 2026-12-08, branch `subbitify`. Focus now: a demo-ready `konduit-client
 progress and decisions in `proposal-client-demo.md`, untracked). Porting subbit's ideas: plan
 and per-idea detail in `docs/notes/subbit-port-scope.md`.
 
-**Client demo, waves 1–4 and T15 merged:**
+**Client demo, waves 1–4, T15 and T20 merged:**
 
 - Wave 1 (`14505da`): channel out-ref kept; cache split into per-channel snapshots +
   `History`; client TOML is `[keys]`, required `wallet_key`, `[adaptors.<name>]`, `[state]`
@@ -30,9 +30,18 @@ and per-idea detail in `docs/notes/subbit-port-scope.md`.
   the adaptor has none from us; `l2 squash` says "null squash accepted"; "no receipt" gets a
   hint. Tests 40 + 48 + 11 pass, clippy and workspace check clean; not run live. T16/T18
   became an audit (inventories in the proposal), not schemes.
-- Next: wave 7 (proposal "Wave 7: the CLI as an API"): T20, design the CLI as an API (typed
-  inputs and outputs, one parse, one render, one error path, no ad hoc output), gate on the
-  user's approval, implement; then T19 live.
+- Wave 7 (merge `64bd0a5` T20, design in the proposal "T20 design"): the CLI as an API.
+  Commands are typed endpoints (clap fields hold parsed values; `--key`/`--adaptor`/
+  `--channel` resolved in `resolve.rs`), one `Output` per command rendered by
+  `render(fmt, &out)` (json = `Serialize`, text = `Display`), one `thiserror` `Error`
+  written as one line, exit 1. Gone: `sync` and `l2 info` (→ `adaptor info [name]`), the
+  `cache` group (→ `state dump` / `state prune`), `l1 channels` (→ `status`), `l2 pay`,
+  `Report::Doc`, ad hoc stderr, error hints. Lib: typed `adaptor::Error` (bare-text 400s
+  classified once), `SquashOutcome` (no null-squash case), L1 calls return `Submission`;
+  http-client stops repeating the reqwest cause. Prompts behind `[policy] max_fee`. Tests
+  45 + 48 + 11 pass, clippy (all features and default) and workspace check clean; not run
+  live yet.
+- Next: T19 live on pc's devnet.
 
 ## Summary
 
@@ -106,7 +115,7 @@ Earlier, at `2dcdb7f`:
 
 ## Remaining work
 
-- Next: client demo wave 7 (`proposal-client-demo.md`, "Wave 7": T20 CLI as an API, then T19).
+- Next: T19, live re-run of the demo on the new CLI (`proposal-client-demo.md`, "Wave 6").
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
 - Backlog: replace `l1 step` with explicit per-step commands plus helpers on top (scope doc
   "Backlog"). `Session::give_up` (records `Dead`) has no caller until something uses `Waiter`.
