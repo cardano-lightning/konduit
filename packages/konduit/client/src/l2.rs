@@ -176,6 +176,7 @@ where
                 tracing::debug!("l2.squash_none");
                 Ok(Synced {
                     squashed: vec![],
+                    signed: false,
                     standing: Some(Standing::of(st.current.body(), st)),
                 })
             }
@@ -290,6 +291,7 @@ where
                         .into_iter()
                         .chain(extra.squashed)
                         .collect(),
+                    signed: true,
                     standing: extra.standing.or(Some(standing)),
                 })
             }
@@ -297,6 +299,7 @@ where
                 tracing::debug!("l2.squash_stale");
                 Ok(Synced {
                     squashed: vec![],
+                    signed: false,
                     standing: Some(Standing::of(st.current.body(), &st)),
                 })
             }
@@ -309,6 +312,8 @@ where
 pub struct Synced {
     /// The unlocked cheques squashed.
     pub squashed: Vec<Lock>,
+    /// Whether we signed a squash.
+    pub signed: bool,
     /// Where the channel stands, if the exchange showed it (a bare `Complete` doesn't).
     pub standing: Option<Standing>,
 }

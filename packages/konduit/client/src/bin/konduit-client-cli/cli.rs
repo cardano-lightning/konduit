@@ -12,7 +12,7 @@ use konduit_client::{
     book_keeper::{BookKeeper, ChequeBook},
     cache::{Cache, Resolution},
     config::Config as AdaptorConfig,
-    history::{History, L1Entry, L2Entry},
+    history::{Entry, History},
     keyring::Keyring,
     session::Session,
 };
@@ -750,21 +750,19 @@ impl Ctx {
                 fn last<'a, E>(log: &'a [E], limit: &Option<usize>) -> &'a [E] {
                     &log[limit.map_or(0, |n| log.len().saturating_sub(n))..]
                 }
-                match which {
-                    LogKind::L1 => {
-                        let log: &[L1Entry] = session.history().l1_log();
-                        serde_json::to_value(last(log, limit))?
-                    }
-                    LogKind::L2 => {
-                        let log: &[L2Entry] = session.history().l2_log();
-                        serde_json::to_value(last(log, limit))?
-                    }
-                }
+                let l1 = matches!(which, LogKind::L1);
+                let log: Vec<&Entry> = session
+                    .history()
+                    .entries()
+                    .iter()
+                    .filter(|e| e.event.is_l1() == l1)
+                    .collect();
+                serde_json::to_value(last(&log, limit))?
             }
             CacheCmd::Gc { older_than_days } => {
                 let before = Duration::from_millis(now_ms())
                     .saturating_sub(Duration::from_secs(older_than_days * 24 * 60 * 60));
-                json!({ "dropped": session.gc_history(before) })
+                json!({ "dropped": session.prune_history(before) })
             }
         })
     }
@@ -861,7 +859,7 @@ impl Ctx {
         if !self.yes && !prompt::confirm_submit()? {
             return Err(declined());
         }
-        let tx = session.submit(queue).await?;
+        let tx = session.submit(queue).await?.txid;
         Ok(Report::Tx {
             tx_id: tx.to_string(),
         })

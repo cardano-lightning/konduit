@@ -8,7 +8,7 @@ pub mod session;
 pub mod signer;
 #[cfg(feature = "cli")]
 pub mod waiter;
-pub use adaptor::Adaptor;
+pub use adaptor::{Adaptor, Refused};
 
 /// Rail-specific client integrations. Each rail is enabled by its own
 /// feature flag.

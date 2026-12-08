@@ -5,8 +5,8 @@
 
 use crate::{
     core::{
-        Address, Channel, Credential, Hash, Input, KONDUIT_VALIDATOR, NetworkId, NetworkParameters,
-        Output, Tag, address::kind,
+        Address, Channel, Credential, Hash, Input, KONDUIT_VALIDATOR, Keytag, NetworkId,
+        NetworkParameters, Output, Tag, address::kind,
     },
     signer::Signer,
 };
@@ -34,6 +34,30 @@ pub struct OpenIntent {
 pub enum Intent {
     Add(u64),
     Close,
+}
+
+/// A submitted transaction, and the channels it touches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Submission {
+    pub txid: Hash<32>,
+    /// The channels picked into it: stepped, and opened.
+    pub keytags: Vec<Keytag>,
+}
+
+/// The channels the batch built as `txid` touches: stepped, and opened. Empty if `queue` has
+/// no such batch in flight.
+pub fn touched(queue: &Queue, txid: &Hash<32>) -> Vec<Keytag> {
+    let Some((_, batch)) = queue.in_flight().find(|(id, _)| *id == txid) else {
+        return vec![];
+    };
+    let stepped = batch.wants().keys().filter_map(|r| {
+        let input = queue.resolve(r)?;
+        Some(queue.channels().get(&input)?.keytag())
+    });
+    let mut keytags: Vec<Keytag> = stepped.chain(batch.opens().keys().cloned()).collect();
+    keytags.sort();
+    keytags.dedup();
+    keytags
 }
 
 /// How L1 txs are made. Defaults suit the devnet and public networks alike.
@@ -105,7 +129,7 @@ where
         opens: Vec<OpenIntent>,
         intents: BTreeMap<Tag, Intent>,
         script_deployment_address: &Address<kind::Shelley>,
-    ) -> anyhow::Result<Hash<32>> {
+    ) -> anyhow::Result<Submission> {
         let consumer_key = consumer.verifying_key();
         let mut queue = self
             .queue(wallet, stake_credential, script_deployment_address)
@@ -149,7 +173,7 @@ where
         tag: &Tag,
         amount: u64,
         script_deployment_address: &Address<kind::Shelley>,
-    ) -> anyhow::Result<Hash<32>> {
+    ) -> anyhow::Result<Submission> {
         let consumer_key = consumer.verifying_key();
         let matching = self
             .channels(|key| key == &consumer_key, stake_credential)
@@ -220,7 +244,7 @@ where
         mut queue: Queue,
         consumer: &impl Signer,
         wallet: &impl Wallet,
-    ) -> anyhow::Result<Hash<32>> {
+    ) -> anyhow::Result<Submission> {
         if !queue.has_staged() {
             return Err(anyhow!("nothing to do"));
         }
@@ -239,7 +263,9 @@ where
             let signature = consumer.sign(tx.id().as_ref()).await?;
             tx.add_witness(consumer_vk, cardano_sdk::Signature::from(signature));
         }
-        Ok(wallet.submit(&tx).await?)
+        let keytags = touched(&queue, &tx.id());
+        let txid = wallet.submit(&tx).await?;
+        Ok(Submission { txid, keytags })
     }
 
     /// Builds what `queue` has picked, paid for by `wallet`, which adds its witness; returns the

@@ -118,7 +118,8 @@ impl Cmd {
                 intents,
                 &config.host_address,
             )
-            .await?;
+            .await?
+            .txid;
 
         if self.output_json {
             let dto = output::TxOutput::from_id(id.to_string());

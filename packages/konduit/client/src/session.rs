@@ -25,14 +25,14 @@
 //! The keyring and the wallet are constructor arguments, and their keys are never recorded.
 
 use crate::{
-    Adaptor,
+    Adaptor, Refused,
     book_keeper::BookKeeper,
     cache::{Cache, Info, L1Snapshot, L2Snapshot, Resolution, Snapshot},
     config::Config,
     core::{Address, Credential, Duration, Hash, Keytag, Lock, SquashBody, Tag, address::kind},
-    history::{History, L1Entry, L1Event, L2Entry, L2Event},
+    history::{Entry, Event, History, StageKind, TxKind, Via},
     keyring::Keyring,
-    l1::{self, Intent, OpenIntent},
+    l1::{self, Intent, OpenIntent, Submission},
     l2,
     signer::Signer,
 };
@@ -203,9 +203,33 @@ where
         &self.history
     }
 
-    /// Drops log entries older than `before`; returns how many went.
-    pub fn gc_history(&mut self, before: Duration) -> usize {
-        self.history.gc(before)
+    /// Hands over every history entry, oldest first, and keeps none: for callers that store
+    /// them their own way. Numbering carries on.
+    pub fn drain_history(&mut self) -> Vec<Entry> {
+        self.history.drain()
+    }
+
+    /// Drops history entries older than `before`; returns how many went.
+    pub fn prune_history(&mut self, before: Duration) -> usize {
+        self.history.prune(before)
+    }
+
+    /// Keeps only the latest `n` history entries; returns how many went.
+    pub fn prune_history_to(&mut self, n: usize) -> usize {
+        self.history.prune_to(n)
+    }
+
+    /// Whoever waited on `txid` (a `waiter::Waiter`, say) gave up on it:
+    /// record it dead.
+    pub fn give_up(&mut self, txid: Hash<32>) {
+        log(&mut self.history, Event::Dead { txid });
+    }
+
+    /// Records the cheques the book has dropped without our seeing them resolved.
+    fn note_timeouts(&mut self) {
+        let book = &self.book;
+        self.history
+            .time_out(l2::now(), |lock| book.get(lock).is_some());
     }
 
     /// Asks the adaptor at `url` (which must be in the config) who it is and on what terms,
@@ -225,7 +249,6 @@ where
                 response: info.clone(),
             },
         );
-        log_l2(&mut self.history, L2Event::Info { url: url.clone() });
 
         self.adaptors.retain(|(u, _)| *u != url);
         self.adaptors.push((url, adaptor));
@@ -308,14 +331,15 @@ where
             if prior
                 .as_ref()
                 .and_then(|p| p.l1.as_ref())
-                .is_none_or(|p| p.stage != stage || p.amount != amount)
+                .is_none_or(|p| p.out_ref != out_ref)
             {
-                log_l1(
+                log(
                     &mut self.history,
-                    L1Event::Observed {
+                    Event::Observed {
                         keytag: keytag.clone(),
-                        stage: stage.clone(),
+                        stage: StageKind::from(channel.stage()),
                         amount,
+                        txid: out_ref.transaction_id(),
                     },
                 );
             }
@@ -357,6 +381,17 @@ where
             .filter(|k| !seen.contains(k))
             .collect();
         for keytag in gone {
+            // Only a channel the chain once showed is gone from it.
+            if let Some(l1) = self.cache.snapshot(&keytag).and_then(|s| s.l1.as_ref()) {
+                let txid = l1.out_ref.transaction_id();
+                log(
+                    &mut self.history,
+                    Event::Gone {
+                        keytag: keytag.clone(),
+                        txid,
+                    },
+                );
+            }
             self.cache.remove_snapshot(&keytag);
         }
 
@@ -397,7 +432,7 @@ where
         };
 
         let tx = self
-            .execute("open", Some(&url), &key, vec![open], BTreeMap::new())
+            .execute(TxKind::Open, Some(&url), &key, vec![open], BTreeMap::new())
             .await?;
         // It will be on chain: remember who serves it, until a scan shows it.
         self.select(keytag, &url)?;
@@ -410,7 +445,7 @@ where
         let url = self.url_of(keytag)?;
         let host_address = self.host_address_for(Some(&url))?;
         let signer = self.keyring.signer(&key)?;
-        let tx = self
+        let submission = self
             .l1()
             .add(
                 &signer,
@@ -421,14 +456,7 @@ where
                 &host_address,
             )
             .await?;
-        log_l1(
-            &mut self.history,
-            L1Event::Submitted {
-                kind: "add".to_string(),
-                tx: tx.to_string(),
-            },
-        );
-        Ok(tx)
+        Ok(self.submitted(TxKind::Add, submission).txid)
     }
 
     /// Closes the channel.
@@ -436,7 +464,7 @@ where
         let (key, tag) = keytag.split();
         let url = self.url_of(keytag)?;
         self.execute(
-            "close",
+            TxKind::Close,
             Some(&url),
             &key,
             vec![],
@@ -447,7 +475,7 @@ where
 
     /// Steps `key`'s channels on, settling whatever the chain already allows.
     pub async fn step(&mut self, key: &VerifyingKey) -> Result<Hash<32>> {
-        self.execute("step", None, key, vec![], BTreeMap::new())
+        self.execute(TxKind::Step, None, key, vec![], BTreeMap::new())
             .await
     }
 
@@ -472,8 +500,8 @@ where
 
     /// Builds what `queue` has picked, signs with the wallet and every keyring key it needs,
     /// and submits through the wallet. Fails, submitting nothing, if a key that must sign is
-    /// not on the keyring.
-    pub async fn submit(&mut self, mut queue: Queue) -> Result<Hash<32>> {
+    /// not on the keyring. Returns the tx id and the channels it touches.
+    pub async fn submit(&mut self, mut queue: Queue) -> Result<Submission> {
         let signers = queue.picked_signers();
         let (mut tx, wallet_vk) = self.l1().build(&mut queue, &self.wallet).await?;
         for signer in signers.into_iter().filter(|s| s != &wallet_vk) {
@@ -481,21 +509,15 @@ where
             let signature = self.keyring.sign(&key, tx.id().as_ref()).await?;
             tx.add_witness(signer, cardano_sdk::Signature::from(signature));
         }
-        let id = self.wallet.submit(&tx).await?;
-        log_l1(
-            &mut self.history,
-            L1Event::Submitted {
-                kind: "tx".to_string(),
-                tx: id.to_string(),
-            },
-        );
-        Ok(id)
+        let keytags = l1::touched(&queue, &tx.id());
+        let txid = self.wallet.submit(&tx).await?;
+        Ok(self.submitted(TxKind::Staged, Submission { txid, keytags }))
     }
 
     /// Submits a transaction whose channels are `key`'s, paid for by the wallet.
     async fn execute(
         &mut self,
-        kind: &str,
+        kind: TxKind,
         url: Option<&str>,
         key: &VerifyingKey,
         opens: Vec<OpenIntent>,
@@ -503,7 +525,7 @@ where
     ) -> Result<Hash<32>> {
         let host_address = self.host_address_for(url)?;
         let signer = self.keyring.signer(key)?;
-        let tx = self
+        let submission = self
             .l1()
             .execute(
                 &signer,
@@ -514,14 +536,20 @@ where
                 &host_address,
             )
             .await?;
-        log_l1(
+        Ok(self.submitted(kind, submission).txid)
+    }
+
+    /// Records a submission.
+    fn submitted(&mut self, kind: TxKind, submission: Submission) -> Submission {
+        log(
             &mut self.history,
-            L1Event::Submitted {
-                kind: kind.to_string(),
-                tx: tx.to_string(),
+            Event::Submitted {
+                kind,
+                keytags: submission.keytags.clone(),
+                txid: submission.txid,
             },
         );
-        Ok(tx)
+        submission
     }
 
     // ---- l2 -------------------------------------------------------------
@@ -568,15 +596,6 @@ where
         let quoted = l2_for(&mut self.adaptors, &signer, &url, keytag)?
             .quote(rail, amount, instruction)
             .await?;
-        log_l2(
-            &mut self.history,
-            L2Event::Quote {
-                keytag: keytag.clone(),
-                rail: rail.to_string(),
-                amount,
-                fee: quoted.fee,
-            },
-        );
         Ok(quoted)
     }
 
@@ -594,20 +613,51 @@ where
         let signer = self.keyring.signer(&keytag.split().0)?;
         let outcome = l2_for(&mut self.adaptors, &signer, &url, keytag)?
             .commit(&mut self.book, rail, lock, quote, instruction)
-            .await?;
+            .await;
+        // The commit ran the book's gc, whatever came of it.
+        self.note_timeouts();
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                if let Some(Refused(error)) = e.downcast_ref::<Refused>() {
+                    let slug = error.slug.clone();
+                    log(
+                        &mut self.history,
+                        Event::Failed {
+                            keytag: keytag.clone(),
+                            lock,
+                            slug,
+                        },
+                    );
+                }
+                return Err(e);
+            }
+        };
         // The cheque is out: held until a squash exchange says otherwise.
         if let Some(l2) = self.cache.snapshot_mut(keytag).and_then(|s| s.l2.as_mut()) {
             l2.held = l2.held.saturating_add(quote.amount);
         }
-        log_l2(
+        log(
             &mut self.history,
-            L2Event::Commit {
+            Event::Committed {
                 keytag: keytag.clone(),
                 rail: rail.to_string(),
                 lock,
+                index: quote.index,
                 amount: quote.amount,
+                fee: quote.fee,
             },
         );
+        if outcome.secret().is_some() {
+            log(
+                &mut self.history,
+                Event::Resolved {
+                    keytag: keytag.clone(),
+                    lock,
+                    via: Via::Commit,
+                },
+            );
+        }
         Ok(outcome)
     }
 
@@ -640,26 +690,47 @@ where
         and_confirm: bool,
     ) -> Result<Vec<Lock>> {
         self.book.gc(l2::now())?;
+        self.note_timeouts();
 
         let url = self.serving(keytag).await?;
         let signer = self.keyring.signer(&keytag.split().0)?;
-        let l2::Synced { squashed, standing } = l2_for(&mut self.adaptors, &signer, &url, keytag)?
+        let l2::Synced {
+            squashed,
+            signed,
+            standing,
+        } = l2_for(&mut self.adaptors, &signer, &url, keytag)?
             .sync_tracked(status, and_confirm, &self.book)
             .await?;
-        if let (Some(standing), Some(snapshot)) = (standing, self.cache.snapshot_mut(keytag)) {
-            snapshot.l2 = Some(L2Snapshot {
-                squash: standing.squash,
-                held: standing.held,
-                seen_at: l2::now(),
-            });
+        if let Some(standing) = &standing {
+            if let Some(snapshot) = self.cache.snapshot_mut(keytag) {
+                snapshot.l2 = Some(L2Snapshot {
+                    squash: standing.squash.clone(),
+                    held: standing.held,
+                    seen_at: l2::now(),
+                });
+            }
+            if signed {
+                log(
+                    &mut self.history,
+                    Event::Squashed {
+                        keytag: keytag.clone(),
+                        index: standing.squash.index(),
+                        amount: standing.squash.amount(),
+                        resolved: squashed.len() as u64,
+                    },
+                );
+            }
         }
-        log_l2(
-            &mut self.history,
-            L2Event::Squash {
-                keytag: keytag.clone(),
-                squashed: squashed.len() as u64,
-            },
-        );
+        for lock in &squashed {
+            log(
+                &mut self.history,
+                Event::Resolved {
+                    keytag: keytag.clone(),
+                    lock: *lock,
+                    via: Via::Squash,
+                },
+            );
+        }
         Ok(squashed)
     }
 
@@ -670,18 +741,8 @@ where
     }
 }
 
-fn log_l1(history: &mut History, event: L1Event) {
-    history.push_l1(L1Entry {
-        at: l2::now(),
-        event,
-    });
-}
-
-fn log_l2(history: &mut History, event: L2Event) {
-    history.push_l2(L2Entry {
-        at: l2::now(),
-        event,
-    });
+fn log(history: &mut History, event: Event) {
+    history.push(l2::now(), event);
 }
 
 /// The l2 client for the channel `keytag`: the adaptor at `url`, speaking as that
@@ -767,6 +828,8 @@ mod tests {
     struct Fake {
         info: Arc<info::Response>,
         squashes: Arc<Mutex<VecDeque<squash::Response>>>,
+        /// Each commit's answer: taken, or refused.
+        commits: Arc<Mutex<VecDeque<Result<commit::Response, konduit_l2_dto::Error>>>>,
     }
 
     #[derive(Debug, thiserror::Error)]
@@ -781,17 +844,26 @@ mod tests {
             req: http::Request<Vec<u8>>,
         ) -> impl Future<Output = Result<http::Response<Vec<u8>>, NoAnswer>> + Send {
             let path = req.uri().path().to_string();
+            let mut status = 200;
             let body = match path.as_str() {
                 "/info" => Ok(serde_json::to_vec(&*self.info).unwrap()),
                 "/pay/konduit/squash" => match self.squashes.lock().unwrap().pop_front() {
                     Some(status) => Ok(serde_json::to_vec(&status).unwrap()),
                     None => Err(NoAnswer(path)),
                 },
+                "/pay/konduit/commit" => match self.commits.lock().unwrap().pop_front() {
+                    Some(Ok(outcome)) => Ok(serde_json::to_vec(&outcome).unwrap()),
+                    Some(Err(error)) => {
+                        status = error.status;
+                        Ok(serde_json::to_vec(&error).unwrap())
+                    }
+                    None => Err(NoAnswer(path)),
+                },
                 _ => Err(NoAnswer(path)),
             };
             async move {
                 Ok(http::Response::builder()
-                    .status(200)
+                    .status(status)
                     .header("content-type", "application/json")
                     .body(body?)
                     .unwrap())
@@ -825,6 +897,7 @@ mod tests {
         let fake = Fake {
             info: Arc::new(info()),
             squashes: Arc::default(),
+            commits: Arc::default(),
         };
         let mut config = Config::default();
         config.add(URL);
@@ -895,12 +968,92 @@ mod tests {
         let l1 = session.cache().snapshot(&keytag()).unwrap().l1.clone();
         let l1 = l1.unwrap();
         assert_eq!((l1.amount, l1.out_ref), (12_000_000, fixtures::input(8, 0)));
-        assert_eq!(session.history().l1_log().len(), 2, "both observed");
+        assert_eq!(session.history().len(), 2, "both observed");
 
-        // Gone from the chain: gone from the cache.
+        // The same utxo again: nothing new to observe.
+        session.sync_l1().await.unwrap();
+        assert_eq!(session.history().len(), 2);
+
+        // Gone from the chain: gone from the cache, and recorded, by the last utxo seen.
         chain.set(BTreeMap::new());
         session.sync_l1().await.unwrap();
         assert!(session.cache().snapshot(&keytag()).is_none());
+        assert_eq!(
+            session.history().entries().last().unwrap().event,
+            Event::Gone {
+                keytag: keytag(),
+                txid: fixtures::input(8, 0).transaction_id()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn submitted_and_observed_are_linked_by_txid() {
+        let (session, chain, _) = session();
+        let ours = fixtures::input(7, 0).transaction_id();
+        // We submitted the tx that makes utxo `7#0`.
+        let mut history = History::default();
+        history.push(
+            Duration::from_millis(1),
+            Event::Submitted {
+                kind: TxKind::Open,
+                keytags: vec![keytag()],
+                txid: ours,
+            },
+        );
+        let mut session = session.with_history(history);
+
+        on_chain(&chain, 7, 10_000_000);
+        session.sync_l1().await.unwrap();
+        // Someone else moved it on: an observation no submission of ours matches.
+        on_chain(&chain, 8, 9_000_000);
+        session.sync_l1().await.unwrap();
+
+        let observed: Vec<(Hash<32>, StageKind, u64)> = session
+            .history()
+            .entries()
+            .iter()
+            .filter_map(|e| match &e.event {
+                Event::Observed {
+                    keytag: k,
+                    stage,
+                    amount,
+                    txid,
+                } if *k == keytag() => Some((*txid, *stage, *amount)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            observed,
+            [
+                (ours, StageKind::Opened, 10_000_000),
+                (
+                    fixtures::input(8, 0).transaction_id(),
+                    StageKind::Opened,
+                    9_000_000
+                )
+            ]
+        );
+        let submitted: Vec<Hash<32>> = session
+            .history()
+            .entries()
+            .iter()
+            .filter_map(|e| match &e.event {
+                Event::Submitted { keytags, txid, .. } if keytags.contains(&keytag()) => {
+                    Some(*txid)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(submitted.contains(&observed[0].0), "ours landed");
+        assert!(!submitted.contains(&observed[1].0), "someone else's");
+
+        // Drained: handed over, none kept, numbering carries on.
+        let drained = session.drain_history();
+        assert_eq!(drained.iter().map(|e| e.seq).collect::<Vec<_>>(), [0, 1, 2]);
+        assert!(session.history().is_empty());
+        session.give_up(ours);
+        assert_eq!(session.history().entries()[0].seq, 3);
     }
 
     #[tokio::test]
@@ -934,5 +1087,70 @@ mod tests {
         let snapshot = session.cache().snapshot(&keytag()).unwrap();
         assert_eq!(snapshot.l2, Some(l2));
         assert_eq!(snapshot.spendable(), Some(12_000_000 - 5));
+    }
+
+    #[tokio::test]
+    async fn commits_are_recorded_taken_resolved_or_refused() {
+        let (mut session, chain, fake) = session();
+        on_chain(&chain, 7, 10_000_000);
+        session.sync_l1().await.unwrap();
+        session.drain_history();
+
+        let secret = konduit_core::Secret([9; 32]);
+        let paid = Lock::from(secret);
+        let refused = Lock([8; 32]);
+        fake.commits.lock().unwrap().extend([
+            Ok(commit::Response::Success(secret)),
+            Err(konduit_l2_dto::Error {
+                slug: "unroutable".into(),
+                status: 422,
+                detail: "no route".into(),
+            }),
+        ]);
+        let quote = |index| quote::Response {
+            index,
+            amount: 1_000,
+            relative_timeout: 60_000,
+            fee: 7,
+        };
+
+        session
+            .commit(&keytag(), "konduit", paid, &quote(1), vec![])
+            .await
+            .unwrap();
+        let e = session
+            .commit(&keytag(), "konduit", refused, &quote(2), vec![])
+            .await
+            .unwrap_err();
+        assert_eq!(e.downcast_ref::<Refused>().unwrap().0.slug, "unroutable");
+
+        let events: Vec<Event> = session
+            .drain_history()
+            .into_iter()
+            .map(|e| e.event)
+            .collect();
+        assert_eq!(
+            events,
+            [
+                Event::Committed {
+                    keytag: keytag(),
+                    rail: "konduit".into(),
+                    lock: paid,
+                    index: 1,
+                    amount: 1_000,
+                    fee: 7,
+                },
+                Event::Resolved {
+                    keytag: keytag(),
+                    lock: paid,
+                    via: Via::Commit,
+                },
+                Event::Failed {
+                    keytag: keytag(),
+                    lock: refused,
+                    slug: "unroutable".into(),
+                },
+            ]
+        );
     }
 }
