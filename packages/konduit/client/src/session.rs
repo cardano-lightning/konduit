@@ -451,17 +451,18 @@ where
             self.cache.remove_snapshot(&keytag);
         }
 
-        // A queued tx has landed once every channel it touches is in a utxo it made, or gone
-        // (an elapse or end makes none).
+        // A queued tx has landed once every channel it touches is in a utxo it made, or, for
+        // a step, gone (an elapse or end makes none). An open not seen yet is still in flight.
         let cache = &self.cache;
         self.queued.settle(|tx| {
-            tx.keytags().all(|k| match cache.snapshot(k) {
-                None => true,
-                Some(s) => {
-                    s.l1.as_ref()
-                        .is_some_and(|l1| l1.out_ref.transaction_id() == tx.txid)
-                }
-            })
+            let made = |k: &Keytag| {
+                cache
+                    .snapshot(k)
+                    .and_then(|s| s.l1.as_ref())
+                    .map(|l1| l1.out_ref.transaction_id() == tx.txid)
+            };
+            tx.steps.keys().all(|k| made(k).unwrap_or(true))
+                && tx.opens.keys().all(|k| made(k).unwrap_or(false))
         });
 
         Ok(L1Sync {
@@ -1302,6 +1303,37 @@ mod tests {
             ..Default::default()
         });
         chain.set(BTreeMap::new());
+        session.sync_l1().await.unwrap();
+        assert!(session.queued().in_flight.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_in_flight_open_waits_until_the_chain_shows_it() {
+        let (session, chain, _) = session();
+        let ours = fixtures::input(8, 0).transaction_id();
+        let mut session = session.with_queued(Queued {
+            in_flight: vec![InFlight {
+                txid: ours,
+                steps: BTreeMap::new(),
+                opens: BTreeMap::from([(
+                    keytag(),
+                    Open {
+                        adaptor: URL.to_string(),
+                        adaptor_key: fixtures::vk(fixtures::ADAPTOR),
+                        close_period_ms: 0,
+                        amount: 12_000_000,
+                    },
+                )]),
+            }],
+            ..Default::default()
+        });
+
+        // Not on chain yet: still in flight, not taken as gone.
+        chain.set(BTreeMap::new());
+        session.sync_l1().await.unwrap();
+        assert_eq!(session.queued().in_flight.len(), 1);
+
+        on_chain(&chain, 8, 12_000_000);
         session.sync_l1().await.unwrap();
         assert!(session.queued().in_flight.is_empty());
     }
