@@ -1,7 +1,14 @@
 # Status
 
-Updated: 2026-12-07, branch `subbitify` (porting subbit's ideas; plan and per-idea detail in
-`docs/notes/subbit-port-scope.md`).
+Updated: 2026-12-08, branch `subbitify`. Focus now: a demo-ready `konduit-client` (plan,
+progress and decisions in `proposal-client-demo.md`, untracked). Porting subbit's ideas: plan
+and per-idea detail in `docs/notes/subbit-port-scope.md`.
+
+**Client demo, wave 1 merged (`14505da`):** channel out-ref kept; cache split into per-channel
+snapshots + `History`; client TOML is `[keys]`, required `wallet_key`, `[adaptors.<name>]`,
+`[state]` (no `tag`, no CBOR adaptor store); `init`, `adaptor list|add|del`; `sync` syncs every
+adaptor; `l1 open --tag`; `demo-invoice.sh`. Tests and clippy pass; not run live. **Devnet
+scripts and the remote how-to still use the old client config and fail until T12/T13.**
 
 ## Summary
 
