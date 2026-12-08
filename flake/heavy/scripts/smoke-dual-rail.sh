@@ -133,16 +133,34 @@ channel_open() {
       > /dev/null
 }
 
+# konduit-client-cli runs from one dir per party, configs from write-client-config.sh
+# (written if missing, from $CLN_DEMO_CONFIG_DIR/.env.<role> and this host's ports):
+# $RUN_DIR/client (consumer, adaptors gateway and merchant), $RUN_DIR/client-gateway
+# (gateway, adaptor merchant). Untested on the dev host since the switch (2026-12-08).
+cargo build -q -p konduit-client --features bln
+client_bin="$CARGO_TARGET_DIR/debug/konduit-client-cli"
+case "$client_bin" in /*) ;; *) client_bin="$ROOT_DIR/$client_bin" ;; esac
+client() { # role, args
+  local role="$1" dir="$RUN_DIR/client"
+  shift
+  [ "$role" = gateway ] && dir="$RUN_DIR/client-gateway"
+  if [ ! -f "$dir/konduit-client.toml" ]; then
+    CONFIGS="$CLN_DEMO_CONFIG_DIR" GATEWAY="$GATEWAY_URL" MERCHANT="$MERCHANT_URL" \
+      KUPO="http://127.0.0.1:$KUPO_UTXO_PORT" NODE_SOCKET="$CARDANO_NODE_SOCKET_PATH" \
+      "$SCRIPTS/write-client-config.sh" "$role" "$dir" >&2
+  fi
+  (cd "$dir" && "$client_bin" "$@")
+}
+
 opened_any=0
-ensure_channel() {
-  local name="$1" wallet="$2" tag="$3" server_url="$4"
+ensure_channel() { # name, role, wallet, tag (hex), adaptor name
+  local name="$1" role="$2" wallet="$3" tag="$4" adaptor="$5"
   if channel_open "$wallet" "$tag"; then
     say "$name: already open"
     return 0
   fi
   say "$name: opening with $CHANNEL_LOVELACE lovelace"
-  KONDUIT_CLIENT_SIGNING_KEY="$wallet" KONDUIT_CLIENT_TAG="$tag" KONDUIT_CLIENT_SERVER_URL="$server_url" \
-    cargo run -q -p konduit-client --features bln -- -y l1 open "$CHANNEL_LOVELACE" >&2 \
+  client "$role" -y l1 open --key "$role" --tag "$tag" --adaptor "$adaptor" "$CHANNEL_LOVELACE" >&2 \
     || fail "$name: open failed"
   for _ in $(seq 60); do
     if channel_open "$wallet" "$tag"; then
@@ -155,8 +173,8 @@ ensure_channel() {
   fail "$name: open did not show up on chain"
 }
 
-ensure_channel consumer-gateway "$KONDUIT_CONSUMER_WALLET" "$KONDUIT_CONSUMER_GATEWAY_TAG" "$KONDUIT_GATEWAY_URL"
-ensure_channel gateway-merchant "$KONDUIT_GATEWAY_WALLET" "$KONDUIT_GATEWAY_MERCHANT_TAG" "$KONDUIT_MERCHANT_URL"
+ensure_channel consumer-gateway consumer "$KONDUIT_CONSUMER_WALLET" "$KONDUIT_CONSUMER_GATEWAY_TAG" gateway
+ensure_channel gateway-merchant gateway "$KONDUIT_GATEWAY_WALLET" "$KONDUIT_GATEWAY_MERCHANT_TAG" merchant
 
 if [ "$opened_any" = 1 ]; then
   # Servers need their indexer (10s poll) to see the channels, and a first receipt.
@@ -169,8 +187,8 @@ fi
 # ({"Success": "<hex>"} or "Pending").
 pay() {
   local out
-  out="$(cargo run -q -p konduit-client --features bln -- \
-    --config "$CLN_DEMO_CONFIG_DIR/konduit-client.toml" -y l2 "$@" 2>&1)" \
+  # tag: matches any consumer channel with that tag; ambiguous if an older one was closed.
+  out="$(client consumer -y l2 "$@" --channel "tag:$KONDUIT_CONSUMER_GATEWAY_TAG" 2>&1)" \
     || { say "$out"; fail "konduit-client l2 $1 failed"; }
   say "$out"
   secret="$(grep -o '"Success": *"[0-9a-f]\{64\}"' <<< "$out" | grep -o '[0-9a-f]\{64\}' | head -n1 || true)"
