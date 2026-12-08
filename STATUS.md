@@ -41,7 +41,8 @@ and per-idea detail in `docs/notes/subbit-port-scope.md`.
   http-client stops repeating the reqwest cause. Prompts behind `[policy] max_fee`. Tests
   45 + 48 + 11 pass, clippy (all features and default) and workspace check clean; not run
   live yet.
-- Next: T19 live on pc's devnet.
+- T19 passed live (Verification). Follow-ups: pc's gateway config must name `@gateway-merchant-2`;
+  L1 txs step other channels implicitly; relayed rail errors untidy.
 
 ## Summary
 
@@ -71,6 +72,22 @@ All of it passed a live run on pc's devnet at `f1b0da0`, server claims and `l1 t
   `telemetry.listen`, counters derived from event names (C, part).
 
 ## Verification
+
+2026-12-08, T19 live re-run of the T20 CLI (`9a3fe00`, `--features bln`) on pc's devnet, from
+`.run/client`, `--fmt text`: `info`, `status`; `l1 open --key consumer --tag @t19 --adaptor
+gateway 10000000` (output names the channel); fresh channel, `l2 cln` without `-y`: `error:
+adaptor gateway on @t19: squash required: it holds none from us yet`, exit 1 (no implicit
+squash, user decision); `-y l2 cln` to merchant, 1000 (squashed first, paid 0.003882, fee
+0.002882; squash at index 1); `-y l2 bln` 300 sat, `--amount 1000000` (1.001441, fee
+0.001441; squash 1.005323 at index 2). `@gateway-merchant` closed from `.run/client-gateway`:
+cln then fails in one line, `adaptor gateway on @t19: refused: rail-unavailable: rail
+unavailable: transport: status 400 Bad Request: Some("data: channel : no backing: channel not
+funded on-chain")` (the merchant had responded, so "no backing", not "No channel"; the rail's
+relayed text isn't tidied). New `@gateway-merchant-2` opened (the gateway's `gateway.toml`
+still names `@gateway-merchant`: cln needs that changed on pc). That open tx also ended the
+responded `@gateway-merchant` (the queue steps what it can: an implicit step, see proposal).
+`l1 close @t19` (Responded at once, "`l1 step` ends it now"), `l1 step` (ended). Cache
+deleted, `adaptor info`, `status` json identical; history has 16 `@t19` entries.
 
 2026-12-08, T14 demo run of the merged client (`e9c5a72`, `--features bln`) on pc's devnet,
 from `.run/client`, `--fmt text`: `l1 step` ended `@smoke`; `info`, `status`; `l1 open --key
@@ -115,7 +132,8 @@ Earlier, at `2dcdb7f`:
 
 ## Remaining work
 
-- Next: T19, live re-run of the demo on the new CLI (`proposal-client-demo.md`, "Wave 6").
+- Next: T19 follow-ups (proposal "T19 run"): point pc's `gateway.toml` at `@gateway-merchant-2`;
+  decide on L1 txs stepping other channels unasked.
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
 - Backlog: replace `l1 step` with explicit per-step commands plus helpers on top (scope doc
   "Backlog"). `Session::give_up` (records `Dead`) has no caller until something uses `Waiter`.
@@ -135,8 +153,9 @@ Earlier, at `2dcdb7f`:
 
 ## Concerns
 
-- **Devnet on pc** (2026-12-08, after T14): no consumer channels (`@smoke`, `@demo` ended); gateway→merchant
-  `@gateway-merchant` Opened (cln works); a stray gateway→merchant `@gw` Opened, which the
-  server ignores (scope doc backlog "Server uses one configured channel per rail").
+- **Devnet on pc** (2026-12-08, after T19): no consumer channels (`@smoke`, `@demo`, `@t19`
+  ended); gateway→merchant `@gateway-merchant` ended, `@gateway-merchant-2` Opened (merchant
+  holds no squash from it yet) but the gateway's `gateway.toml` still names the old tag, so cln
+  fails until pc's config is updated and the gateway restarted; stray `@gw` Opened (ignored).
 - **Saved state:** the wasm `Lockeds` format changed (now a `ChequeBook`); books saved by older
   builds won't load.
