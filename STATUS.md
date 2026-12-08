@@ -23,6 +23,9 @@ fail with `no route found`.
   txs followed in `[state] queue`); cln quote with no onward channel is `quote failed: no route
 found` (T22); the cln rail finds its outbound channels on chain, `outbound.channels` gone
   (`6c562eb`); docs (T23); an in-flight open waits for its utxo (`456d31c`). Passed live.
+- Rationalization (2026-12-08, proposal "Rationalization"): R0 and R1c done (`9143afb`,
+  `0a26e35`, `07b8066`, −686 net): `l1 tx` and dead code gone, typed stage in the snapshot
+  (one `spendable`), one payment/l2 error path. Not run live yet. R1d–f await a decision.
 - 9 (designed, not started): `l1 tx` as the Can-driven flow over the saved queue, tx2 `Can`
   with times, `status` `can`/`queued`/`in_flight`, consumer-side in-flight handling (lost
   race, past window). Proposal, "Wave 9 design"; awaiting approval.
@@ -42,7 +45,7 @@ All of it passed a live run on pc's devnet at `f1b0da0`, server claims and `l1 t
 - Signature checks reject what the chain (libsodium) rejects: small-order `R` or key,
   non-canonical key (scope doc, "Progress", A).
 - Every live tx path builds on the `tx2` queue (client L1, wasm, server claims); `konduit-prompt`
-  became `konduit-client-cli l1 tx` (H).
+  became `konduit-client-cli l1 tx` (H), since dropped (rationalization, `9143afb`).
 - Claims in `konduit-claim`, a lib the server runs: pure decision, a queue that follows sent
   txs until they land or die, respond waits while the channel still backs the server (K, part).
 - Config: `konduit-config` (TOML layers, env under each binary's prefix, `<name>_file`
