@@ -29,10 +29,9 @@ fn run(args: &[&str]) -> std::process::Output {
 fn offline_commands_print_one_json_document() {
     for args in [
         &["info"][..],
-        &["sync"],
-        &["cache", "show"],
-        &["cache", "log", "l2"],
-        &["cache", "gc"],
+        &["adaptor", "info"],
+        &["adaptor", "list"],
+        &["state", "prune"],
         &["status"],
     ] {
         let out = run(args);
@@ -85,6 +84,8 @@ fn a_channel_by_tag_names_the_tag_when_none_matches() {
     assert!(!out.status.success());
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains("not a tag"), "{err}");
+    // A malformed selector is a usage error, as clap reports one.
+    assert_eq!(out.status.code(), Some(2));
 }
 
 #[test]
@@ -100,13 +101,10 @@ fn failure_leaves_stdout_empty_and_exits_non_zero() {
     let out = run(&["l2", "squash"]);
     assert!(!out.status.success());
     assert!(out.stdout.is_empty(), "stdout: {:?}", out.stdout);
-    // One line, saying what to do.
+    // One line, saying what went wrong.
     let err = String::from_utf8(out.stderr).unwrap();
     assert_eq!(err.lines().count(), 1, "{err}");
-    assert!(
-        err.starts_with("error: ") && err.contains("l1 open"),
-        "{err}"
-    );
+    assert!(err.starts_with("error: no channel is open"), "{err}");
 }
 
 #[test]
@@ -152,14 +150,16 @@ fn run_in(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
 }
 
 #[test]
-fn sync_does_not_touch_the_config() {
-    // Nothing listens on port 9: the adaptor is unreachable, and sync says so on stderr.
+fn adaptor_info_does_not_touch_the_config() {
+    // Nothing listens on port 9: the adaptor is unreachable, and the error says which.
     let toml = format!(
         "# mine\nwallet_key = \"{KEY}\"\n[adaptors.gone] # unreachable\nurl = \"http://127.0.0.1:9/\"\n"
     );
-    let dir = fresh("sync", Some(&toml));
-    let out = run_in(&dir, &["sync"]);
-    assert!(out.status.success(), "{out:?}");
+    let dir = fresh("info", Some(&toml));
+    let out = run_in(&dir, &["adaptor", "info"]);
+    // The only adaptor down: no adaptor answered, an error naming it.
+    assert!(!out.status.success(), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("gone"),
         "{out:?}"
@@ -236,7 +236,7 @@ fn state_files_by_extension() {
         "wallet_key = \"{KEY}\"\n[keys]\nme = \"{KEY}\"\n[state]\ncheque_book = \"s/book.toml\"\ncache = \"s/cache.json\"\nhistory = \"s/history.toml\"\n"
     );
     let dir = fresh("state", Some(&toml));
-    let out = run_in(&dir, &["cache", "show"]);
+    let out = run_in(&dir, &["state", "prune"]);
     assert!(out.status.success(), "{out:?}");
     // The cheque book was opened: its journal sits beside it, whatever the book's format.
     assert!(dir.join("s/book.toml.journal").exists());
@@ -262,7 +262,7 @@ fn json_state_is_refused_without_human() {
     let toml = format!("wallet_key = \"{KEY}\"\n[state]\nhistory = \"s/history.json\"\n");
     let dir = fresh("no-human", Some(&toml));
     for args in [
-        &["cache", "show"][..],
+        &["state", "prune"][..],
         &["state", "dump", "history", "--to", "cbor"],
     ] {
         let out = run_in(&dir, args);

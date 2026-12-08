@@ -127,12 +127,6 @@ fn toml_range(value: &serde_json::Value, at: &mut String) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, clap::Args)]
-pub struct StateArgs {
-    #[command(subcommand)]
-    pub cmd: StateCmd,
-}
-
 #[derive(Debug, clap::Subcommand)]
 pub enum StateCmd {
     /// Write a state file to stdout, in any format. Changes nothing.
@@ -146,6 +140,11 @@ pub enum StateCmd {
         #[arg(long)]
         to: Format,
     },
+    /// Drop history entries older than so many days.
+    Prune {
+        #[arg(long, default_value_t = 30)]
+        older_than_days: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -155,17 +154,13 @@ pub enum Which {
     History,
 }
 
-/// Runs a `state` command: the bytes for stdout.
-pub fn run(args: &StateArgs, state: &config::State) -> Result<Vec<u8>> {
-    match &args.cmd {
-        StateCmd::Dump { which, to } => {
-            to.available()?;
-            if *to == Format::Cbor && crate::output::stdout_is_terminal() {
-                bail!("cbor is binary: redirect stdout to a file (`> state.cbor`)");
-            }
-            dump(state, *which, *to)
-        }
+/// `state dump`: the bytes for stdout.
+pub fn dump_to(state: &config::State, which: Which, to: Format) -> Result<Vec<u8>> {
+    to.available()?;
+    if to == Format::Cbor && crate::output::stdout_is_terminal() {
+        bail!("cbor is binary: redirect stdout to a file (`> state.cbor`)");
     }
+    dump(state, which, to)
 }
 
 /// The state file `which`, as the client would load it, in the format `to`. Nothing is

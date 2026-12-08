@@ -21,9 +21,12 @@
 //! cheque_book = ".konduit/cheque-book.cbor"   # unrecoverable: back it up
 //! cache       = ".konduit/cache.cbor"         # recoverable: delete any time
 //! history     = ".konduit/history.cbor"       # unrecoverable, not critical
+//!
+//! [policy]
+//! max_fee = 5000                              # lovelace: pay a quote this cheap without asking
 //! ```
 //!
-//! For a one-off, env: `KONDUIT_CLIENT_ADAPTORS__GATEWAY__URL=... konduit-client-cli sync`.
+//! For a one-off, env: `KONDUIT_CLIENT_ADAPTORS__GATEWAY__URL=... konduit-client-cli adaptor info`.
 //!
 //! The file is only ever written by explicit commands (`init`, `adaptor add|del`): see
 //! [`crate::edit`].
@@ -62,6 +65,9 @@ pub struct Config {
     pub l1: L1,
     #[serde(default)]
     pub tx: BuildConfig,
+    /// When a payment goes ahead without asking.
+    #[serde(default)]
+    pub policy: crate::policy::Policy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

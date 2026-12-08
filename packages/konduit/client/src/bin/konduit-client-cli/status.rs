@@ -22,7 +22,7 @@
 //! ```
 //!
 //! Optional fields are left out, never null: `wallet.address` (no network configured),
-//! `wallet.lovelace` (no chain), `adaptors.*.error`, `l1_error`, `tag_text` (not printable),
+//! `wallet.lovelace` (no chain, or `wallet.error`), `wallet.error`, `adaptors.*.error`, `l1_error`, `tag_text` (not printable),
 //! `l1`, `l2`, `spendable`, `l2_error`, `step` (open channels), `step.after_ms`,
 //! `step.end_after_ms`. `l1_source` is `chain` (synced now) or `cache` (the chain couldn't be
 //! asked: `l1_error` says why). `l2_status` is `fetched` (asked now; `l2` is the adaptor's
@@ -31,7 +31,7 @@
 //! adaptor has its key), `adaptor_ambiguous`, `adaptor_unreachable`, or `failed` (`l2_error`).
 //! Without `fetched`, `l2` is what the cache last had.
 
-use crate::output::{Text, ada, span_secs, utc};
+use crate::output::{ada, span_secs, utc};
 use konduit_client::cache::L2Snapshot;
 use konduit_core::{Duration, Stage};
 use serde::Serialize;
@@ -54,6 +54,9 @@ pub struct Wallet {
     pub address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lovelace: Option<u64>,
+    /// Why the balance is unknown, if the chain was there to ask.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -229,10 +232,13 @@ impl Status {
             .address
             .as_deref()
             .unwrap_or("(no network configured)");
-        let balance = self
-            .wallet
-            .lovelace
-            .map_or("balance unknown (no chain)".to_string(), ada);
+        let balance = self.wallet.lovelace.map_or_else(
+            || match &self.wallet.error {
+                Some(e) => format!("balance unknown ({e})"),
+                None => "balance unknown (no chain)".to_string(),
+            },
+            ada,
+        );
         out.push(format!("wallet {address}: {balance}"));
         if self.adaptors.is_empty() {
             out.push("adaptors: none configured".to_string());
@@ -240,7 +246,7 @@ impl Status {
         for (name, a) in &self.adaptors {
             let state = match (&a.error, a.reachable) {
                 (_, true) => "reachable".to_string(),
-                (Some(e), false) => format!("unreachable: {e}"),
+                (Some(e), false) => e.clone(),
                 (None, false) => "unreachable".to_string(),
             };
             out.push(format!("adaptor {name} ({}): {state}", a.url));
@@ -251,7 +257,7 @@ impl Status {
             (Source::Cache, None) => out.push("chain not asked: L1 as cached".to_string()),
         }
         if self.channels.is_empty() {
-            out.push("no channels for our keys: open one with `l1 open`".to_string());
+            out.push("no channels for our keys".to_string());
         }
         for c in &self.channels {
             out.push(String::new());
@@ -274,15 +280,12 @@ impl Status {
             let seen = match c.l2_status {
                 L2Status::Fetched => "adaptor sees it".to_string(),
                 L2Status::NotSeen => "adaptor doesn't see it yet".to_string(),
-                L2Status::NoSquash => {
-                    "adaptor sees it, but has no squash from us yet: `l2 squash` sends one"
-                        .to_string()
-                }
+                L2Status::NoSquash => "adaptor sees it, but has no squash from us yet".to_string(),
                 L2Status::AdaptorUnknown => {
-                    "adaptor unknown: add it with `adaptor add <name> <url>`".to_string()
+                    "adaptor unknown: no named adaptor has its key".to_string()
                 }
                 L2Status::AdaptorAmbiguous => {
-                    "adaptor ambiguous: choose one with `select <name>`".to_string()
+                    "adaptor ambiguous: several named adaptors have its key".to_string()
                 }
                 L2Status::AdaptorUnreachable => "adaptor unreachable".to_string(),
                 L2Status::Failed => format!(
@@ -344,12 +347,12 @@ fn step_text(step: &Step, now_ms: u64) -> String {
     }
 }
 
-impl Text for Status {
-    fn text(&self) -> String {
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let now = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        self.text_at(now)
+        writeln!(f, "{}", self.text_at(now))
     }
 }
 
@@ -420,6 +423,7 @@ mod tests {
             wallet: Wallet {
                 address: Some("addr_test1xyz".into()),
                 lovelace: Some(990_000_000),
+                error: None,
             },
             adaptors: BTreeMap::from([
                 (
@@ -435,7 +439,7 @@ mod tests {
                     Adaptor {
                         url: "http://127.0.0.1:5664".into(),
                         reachable: false,
-                        error: Some("connection refused".into()),
+                        error: Some("unreachable (connection refused)".into()),
                     },
                 ),
             ]),
@@ -531,7 +535,7 @@ mod tests {
         let text = sample().text_at(NOW);
         for want in [
             "wallet addr_test1xyz: 990.000000 ada",
-            "adaptor merchant (http://127.0.0.1:5664): unreachable: connection refused",
+            "adaptor merchant (http://127.0.0.1:5664): unreachable (connection refused)",
             "channel @smoke (key consumer, adaptor gateway)",
             "  tag    736d6f6b65",
             "  L1     Closed 8.994677 ada",

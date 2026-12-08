@@ -750,23 +750,6 @@ where
         Ok(outcome)
     }
 
-    /// `l2 squash`: sends the null squash (harmless if the adaptor holds a later one), then
-    /// acts on its answer as [`Self::apply_squash`]. What was signed, the null squash or a
-    /// proposal, is the outcome; signing a proposal needs `and_confirm` (`confirm` is asked
-    /// with the proposal when there is one to sign, and may decline).
-    pub async fn squash_now(
-        &mut self,
-        keytag: &Keytag,
-        confirm: impl FnOnce(&squash::Response) -> Result<bool>,
-    ) -> Result<l2::SquashOutcome> {
-        let (status, null) = self.null_squash(keytag).await?;
-        let and_confirm = l2::needs_squash(&status) && confirm(&status)?;
-        match self.apply_squash(keytag, status, and_confirm).await? {
-            l2::SquashOutcome::Unchanged => Ok(null),
-            signed => Ok(signed),
-        }
-    }
-
     /// Does the cache show the adaptor holding a squash from us on `keytag`?
     fn knows_l2(&self, keytag: &Keytag) -> bool {
         self.cache
