@@ -86,6 +86,30 @@ All of it passed a live run on pc's devnet at `f1b0da0`, server claims and `l1 t
 
 ## Verification
 
+2026-12-08, Wave 8 live run of the merged client (`6393100`, `--features bln`; both servers
+report `6393100`, fresh chain, `gateway.toml` without `[[outbound.channels]]`), by hand with the
+CLI, `--fmt text`. Gateway→merchant from `.run/client-gateway`: `l1 open --key gateway --tag
+@gateway-merchant --adaptor merchant 10000000` queued; `l1 submit` without `-y`, no tty:
+`Sign and submit? [y/N] error: declined: nothing was submitted`, exit 1; `-y l1 submit` landed;
+the first `status` showed it Opened with the merchant holding a null squash at index 0 (the
+gateway server adopted it from the chain; `cln.channel_adopted` is in pc's log, not seen from
+here). Consumer from `.run/client`: `l1 open --key consumer --tag @w8 --adaptor gateway
+10000000`, `l1 elapse` before submit: `no channel has tag @w8: none known for our keys`;
+`l1 queue`, `-y l1 submit`, Opened, "adaptor sees it, but has no squash from us yet". `l2 cln`
+without `-y`: `error: adaptor gateway on @w8: squash required: it holds none from us yet`,
+exit 1; `-y l2 cln` to merchant, 1000 (0.003882, fee 0.002882, squash index 1). `l2 bln` 300
+sat, `--amount 1000000`, without `-y`: `Pay 1.001441 ada? [y/N] error: declined: nothing was
+paid`; with `-y` paid (1.001441, fee 0.001441, squash 1.005323 at index 2). On the Opened
+channel `l1 elapse|end|expire`: `channel @w8 (…): can't elapse: it is Opened; can: add, close`
+(json the same one line), exit 1. `l1 close --channel tag:@w8`, `-y l1 submit`: Responded at
+once (`step can end now`; elapse now says `can: expire, end`); `l1 end`, `-y l1 submit`;
+`l1 queue` right after showed the end tx in flight, the next `status` found the channel gone
+and `l1 queue` then said `nothing queued`. The open and close txs had already settled by the
+next `l1 queue` (the devnet is fast). Code read found one bug: an in-flight open settled on
+the first sync, since a channel not on chain yet looked "gone"; fixed (an open waits for its
+utxo, a step still settles on gone) with a session test. Not run: a no-route quote (needs the
+gateway→merchant channel closed, not in the plan).
+
 2026-12-08, T19 live re-run of the T20 CLI (`9a3fe00`, `--features bln`) on pc's devnet, from
 `.run/client`, `--fmt text`: `info`, `status`; `l1 open --key consumer --tag @t19 --adaptor
 gateway 10000000` (output names the channel); fresh channel, `l2 cln` without `-y`: `error:
@@ -145,9 +169,9 @@ Earlier, at `2dcdb7f`:
 
 ## Remaining work
 
-- Next: T19 follow-ups (proposal "T19 run"): point pc's `gateway.toml` at `@gateway-merchant-2`;
-  on pc, drop `[[outbound.channels]]` from `gateway.toml` (the server now refuses it), rebuild
-  and restart the servers; then rerun cln and the queued L1 flow live (T21, T22, outbound).
+- Next: Wave 8 passed live (Verification). Still to see live: a no-route quote
+  (`quote failed: no route found`) and `cln.channel_dropped` (close gateway→merchant), an
+  in-flight open caught before it lands (the devnet lands txs within a second).
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
 - Backlog: replace `l1 step` with explicit per-step commands plus helpers on top (scope doc
   "Backlog"). `Session::give_up` (records `Dead`) has no caller until something uses `Waiter`.
@@ -167,9 +191,8 @@ Earlier, at `2dcdb7f`:
 
 ## Concerns
 
-- **Devnet on pc** (2026-12-08, after T19): no consumer channels (`@smoke`, `@demo`, `@t19`
-  ended); gateway→merchant `@gateway-merchant` ended, `@gateway-merchant-2` Opened (merchant
-  holds no squash from it yet) but the gateway's `gateway.toml` still names the old tag, so cln
-  fails until pc's config is updated and the gateway restarted; stray `@gw` Opened (ignored).
+- **Devnet on pc** (2026-12-08, after the Wave 8 run, chain recreated at `6393100`):
+  gateway→merchant `@gateway-merchant` Opened and adopted by the gateway server; consumer
+  `@w8` ended; no other channels.
 - **Saved state:** the wasm `Lockeds` format changed (now a `ChequeBook`); books saved by older
   builds won't load.
