@@ -48,6 +48,14 @@ and per-idea detail in `docs/notes/subbit-port-scope.md`.
   its stage), `l1 submit` sends what can go in a tx now and nothing else (no channel stepped
   unasked), `l1 queue` / `l1 unqueue`; `l1 step` gone. Queue in `[state] queue`; a submitted tx
   stays in flight until a sync sees it land. Tests 53 + 51 + 11, clippy and workspace check clean.
+- Wave 8, T22 + outbound (`f961ccf`, `6c562eb`, not run live): a cln quote with no onward
+  channel reads `quote failed: no route found` (the peer's answer goes to the gateway's log,
+  `cln.quote_failed`; `detail` no longer repeats the slug). The cln rail finds its outbound
+  channels on chain: each index sync adopts the richest Opened channel from its key to each
+  known peer (null squash, or the peer's receipt) and drops one that ended
+  (`cln.channel_adopted` / `cln.channel_dropped`); `outbound.channels` is gone, and a config
+  naming it is refused at start. T23 (`704472a`): the how-to explains `squash required`, `-y`,
+  `[policy]`, and lists the removed commands.
 
 ## Summary
 
@@ -138,7 +146,8 @@ Earlier, at `2dcdb7f`:
 ## Remaining work
 
 - Next: T19 follow-ups (proposal "T19 run"): point pc's `gateway.toml` at `@gateway-merchant-2`;
-  rerun cln and the queued L1 flow live (T21).
+  on pc, drop `[[outbound.channels]]` from `gateway.toml` (the server now refuses it), rebuild
+  and restart the servers; then rerun cln and the queued L1 flow live (T21, T22, outbound).
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
 - Backlog: replace `l1 step` with explicit per-step commands plus helpers on top (scope doc
   "Backlog"). `Session::give_up` (records `Dead`) has no caller until something uses `Waiter`.
