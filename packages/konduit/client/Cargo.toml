@@ -41,6 +41,8 @@ cli = [
   # Interactive staging (`l1 tx`): native only.
   "dep:inquire",
   "dep:hex",
+  # Explicit config edits (`init`, `adaptor add|del`), comments kept.
+  "dep:toml_edit",
 ]
 # The node-backed L1 backends (node, kupo-node). Not in the wasm builds:
 # their transports are native-only.
@@ -86,6 +88,7 @@ konduit-build-info = { workspace = true, optional = true, features = ["clap"] }
 konduit-telemetry = { workspace = true, optional = true }
 inquire = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
+toml_edit = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }

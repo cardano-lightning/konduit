@@ -1,5 +1,5 @@
 use crate::prompt;
-use anyhow::anyhow;
+use anyhow::{anyhow, bail};
 use cardano_connector::CardanoConnector;
 use cardano_sdk::{
     Address, Credential, Input, Network, Output, ProtocolParameters, SigningKey, Transaction,
@@ -31,6 +31,7 @@ use std::{
 
 use crate::{
     config::{self, Config},
+    edit,
     output::{Format, Report},
     store,
 };
@@ -62,12 +63,69 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// The command, with the config it runs under.
-    pub fn load(self) -> anyhow::Result<Ctx> {
-        let sources = self.config.sources(
+    /// Runs the command. The config-writing ones run on the file alone (it may not exist yet,
+    /// or not be complete); the rest run under the loaded config.
+    pub async fn run(self) -> anyhow::Result<Report> {
+        match &self.cmd {
+            Cmd::Init => {
+                let path = self.config_file()?;
+                edit::init(&path)?;
+                eprintln!(
+                    "wrote {}: set the wallet key and a signing key, then `adaptor add <name> <url>`",
+                    path.display()
+                );
+                Ok(Report::Doc(json!({ "wrote": path })))
+            }
+            Cmd::Adaptor(args) => self.run_adaptor(args).map(Report::Doc),
+            _ => self.load()?.run().await,
+        }
+    }
+
+    fn sources(&self) -> konduit_config::Sources {
+        self.config.sources(
             std::path::Path::new(config::DEFAULT_FILE),
             config::ENV_PREFIX,
-        );
+        )
+    }
+
+    /// The one file an edit writes: the `--config` given, else the default.
+    fn config_file(&self) -> anyhow::Result<PathBuf> {
+        match self.config.config.as_slice() {
+            [] => Ok(PathBuf::from(config::DEFAULT_FILE)),
+            [one] => Ok(one.clone()),
+            _ => bail!("this command writes one config file: give `--config` once"),
+        }
+    }
+
+    fn run_adaptor(&self, args: &AdaptorArgs) -> anyhow::Result<Value> {
+        Ok(match &args.cmd {
+            AdaptorCmd::List => {
+                let sources = self.sources();
+                let only: config::AdaptorsOnly =
+                    anyhow::Context::with_context(sources.load(), || {
+                        format!(
+                            "config from {:?}, then env {}*",
+                            sources.files, sources.env_prefix
+                        )
+                    })?;
+                serde_json::to_value(config::named_urls(&only.adaptors))?
+            }
+            AdaptorCmd::Add { name, url } => {
+                let path = self.config_file()?;
+                edit::edit_file(&path, |text| edit::add_adaptor(text, name, url))?;
+                json!({ "added": name, "url": AdaptorConfig::normalize(url) })
+            }
+            AdaptorCmd::Del { name } => {
+                let path = self.config_file()?;
+                edit::edit_file(&path, |text| edit::del_adaptor(text, name))?;
+                json!({ "removed": name })
+            }
+        })
+    }
+
+    /// The command, with the config it runs under.
+    fn load(self) -> anyhow::Result<Ctx> {
+        let sources = self.sources();
         let config: Config = anyhow::Context::with_context(sources.load(), || {
             format!(
                 "config from {:?}, then env {}*",
@@ -76,17 +134,15 @@ impl Cli {
         })?;
         Ok(Ctx {
             l1_tuning: config.l1_tuning(),
+            adaptors: config.adaptor_urls(),
+            session_adaptors: config.session_adaptors(),
             cmd: self.cmd,
             yes: self.yes,
-            signing_key: config.signing_key,
+            keys: config.keys,
             wallet_key: config.wallet_key,
-            tag: config.tag,
-            server_url: config.server_url,
             ref_script_host: config.ref_script_host,
             cardano: config.cardano,
-            config: config.store.config,
-            cache: config.store.cache,
-            cheque_book: config.store.cheque_book,
+            state: config.state,
         })
     }
 }
@@ -95,18 +151,24 @@ impl Cli {
 pub struct Ctx {
     cmd: Cmd,
     yes: bool,
-    signing_key: SigningKey,
-    wallet_key: Option<SigningKey>,
-    tag: Tag,
-    server_url: Option<String>,
+    /// Signing keys, by name.
+    keys: BTreeMap<String, SigningKey>,
+    wallet_key: SigningKey,
+    /// Adaptor urls (normalised), by name.
+    adaptors: BTreeMap<String, String>,
+    /// The same urls, as a session takes them.
+    session_adaptors: AdaptorConfig,
     ref_script_host: Option<Address<Shelley>>,
     cardano: Option<crate::connector::Config>,
     l1_tuning: konduit_client::l1::Tuning,
-    /// Where the adaptors we know are kept.
-    config: PathBuf,
-    cache: PathBuf,
-    cheque_book: PathBuf,
+    state: config::State,
 }
+
+/// The cheque book's path before `[state]`: refused rather than silently left behind.
+const LEGACY_CHEQUE_BOOK: &str = ".konduit-cheque-book.cbor";
+
+/// What to do about an adaptor the config lacks.
+const ADD_ADAPTOR: &str = "add it with `adaptor add <name> <url>`";
 
 pub fn confirm(prompt: &str) -> anyhow::Result<bool> {
     eprint!("\n{} [y/N] ", prompt);
@@ -175,14 +237,24 @@ pub fn prompt_if_incomplete(st: &squash::Response, auto_confirm: bool) -> anyhow
 
 #[derive(Debug, clap::Subcommand)]
 pub enum Cmd {
-    /// Show own info. Derived locally from the signing key/tag; touches no network.
+    /// Write a commented skeleton config (to `--config`, or `konduit-client.toml`). Never
+    /// overwrites.
+    Init,
+    /// The named adaptors, in the config file. Edits keep its comments and layout.
+    Adaptor(AdaptorArgs),
+    /// Show own info: the keys, by name, and the wallet's key. Touches no network.
     Info,
-    /// The adaptors we know.
-    Config(ConfigArgs),
-    /// Ask an adaptor (or, without a url, every known adaptor) who it is, and cache the answer.
-    Sync { url: Option<String> },
-    /// Choose which known adaptor serves this channel (`tag`).
-    Select { url: String },
+    /// Ask a named adaptor (or, without one, every named adaptor) who it is, and cache the
+    /// answer. Never writes the config.
+    Sync {
+        /// An adaptor's name (or its url, as configured).
+        adaptor: Option<String>,
+    },
+    /// Choose which named adaptor serves our channel.
+    Select {
+        /// An adaptor's name (or its url, as configured).
+        adaptor: String,
+    },
     /// What's been learned, and the activity logs.
     Cache(CacheArgs),
     /// Cardano L1 actions (channel lifecycle on-chain).
@@ -192,19 +264,19 @@ pub enum Cmd {
 }
 
 #[derive(Debug, clap::Args)]
-pub struct ConfigArgs {
+pub struct AdaptorArgs {
     #[command(subcommand)]
-    pub cmd: ConfigCmd,
+    pub cmd: AdaptorCmd,
 }
 
 #[derive(Debug, clap::Subcommand)]
-pub enum ConfigCmd {
-    /// The known adaptors.
+pub enum AdaptorCmd {
+    /// The named adaptors and their urls, as configured (env included).
     List,
-    /// Know an adaptor, by its url.
-    Add { url: String },
-    /// Forget an adaptor, and everything cached of it.
-    Del { url: String },
+    /// Add `[adaptors.<name>]` to the config file. The name must be new.
+    Add { name: String, url: String },
+    /// Remove `[adaptors.<name>]` from the config file.
+    Del { name: String },
 }
 
 #[derive(Debug, clap::Args)]
@@ -248,8 +320,13 @@ pub enum L1Cmd {
     /// Scan the chain for our channels and match each to the known adaptor serving it. Where
     /// that isn't exactly one, asks which (or, with `--yes`, says so).
     Channels,
-    /// Open a channel with the adaptor at `server_url`, on the terms it advertises.
-    Open { amount: u64 },
+    /// Open a channel with the (only) named adaptor, on the terms it advertises.
+    Open {
+        /// Names the channel, with the key: hex, or text after `@` (`@demo`).
+        #[arg(long)]
+        tag: String,
+        amount: u64,
+    },
     /// Add funds to the channel, on top of whatever it already locks.
     Add { amount: u64 },
     /// Close
@@ -408,12 +485,11 @@ impl Snapshot {
     }
 }
 
-/// A session that saves the config and the cache when it is done with: they are only
-/// snapshots, and a command is one run. (The cheque book is not: it is recorded as it
-/// changes.)
+/// A session that saves the cache when it is done with: it is only a snapshot, and a command
+/// is one run. (The cheque book is not: it is recorded as it changes. The config is never
+/// written by a session: the adaptors it knows come from the TOML.)
 struct Kept<C: CardanoConnector> {
     session: Session<Arc<C>, Reqwest, Embedded<C>>,
-    config: Snapshot,
     cache: Snapshot,
     history: Snapshot,
 }
@@ -433,13 +509,6 @@ impl<C: CardanoConnector> std::ops::DerefMut for Kept<C> {
 
 impl<C: CardanoConnector> Drop for Kept<C> {
     fn drop(&mut self) {
-        if let Err(e) = self.config.save(self.session.config()) {
-            tracing::error!(
-                path = %self.config.path.display(),
-                error = %format_args!("{e:#}"),
-                "store.config_save_failed"
-            );
-        }
         if let Err(e) = self.cache.save(self.session.cache()) {
             tracing::warn!(
                 path = %self.cache.path.display(),
@@ -466,29 +535,116 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// The one of `items`, or an error naming them all: `what` is their kind, `hint` what to do
+/// about none.
+fn only<'a, T>(
+    items: impl IntoIterator<Item = (&'a String, T)>,
+    what: &str,
+    hint: &str,
+) -> anyhow::Result<(&'a String, T)> {
+    let mut items: Vec<_> = items.into_iter().collect();
+    match items.len() {
+        0 => Err(anyhow!("no {what} configured: {hint}")),
+        1 => Ok(items.remove(0)),
+        _ => {
+            let names: Vec<&str> = items.iter().map(|(n, _)| n.as_str()).collect();
+            Err(anyhow!(
+                "several {what}s configured ({}), and this command can't choose between them yet",
+                names.join(", ")
+            ))
+        }
+    }
+}
+
 /// The cache only saves asking, so one that won't load is dropped, not mourned.
 impl Ctx {
-    /// The channel the config names: our key, and `tag`.
-    fn keytag(&self) -> Keytag {
-        let vk = self.signing_key.to_verification_key();
-        Keytag::new(&konduit_core::VerifyingKey::from(vk), &self.tag)
+    /// The one signing key: commands that need one can't choose yet.
+    fn the_key(&self) -> anyhow::Result<(&String, &SigningKey)> {
+        only(&self.keys, "signing key", "add one under `[keys]`")
+    }
+
+    /// The one named adaptor: commands that need one can't choose yet.
+    fn the_adaptor(&self) -> anyhow::Result<(&String, &String)> {
+        only(&self.adaptors, "adaptor", ADD_ADAPTOR)
+    }
+
+    /// The url of a named adaptor; a url is taken too, if it is one of theirs.
+    fn adaptor_url(&self, name_or_url: &str) -> anyhow::Result<String> {
+        if let Some(url) = self.adaptors.get(name_or_url) {
+            return Ok(url.clone());
+        }
+        let url = AdaptorConfig::normalize(name_or_url);
+        if self.adaptors.values().any(|u| *u == url) {
+            return Ok(url);
+        }
+        Err(anyhow!("no adaptor `{name_or_url}`: {ADD_ADAPTOR}"))
+    }
+
+    /// The name an adaptor url is configured under.
+    fn adaptor_name(&self, url: &str) -> Option<&str> {
+        self.adaptors
+            .iter()
+            .find(|(_, u)| *u == url)
+            .map(|(n, _)| n.as_str())
+    }
+
+    /// The cached channels of our keys.
+    fn our_channels<C: CardanoConnector>(&self, session: &Sess<C>) -> Vec<Keytag> {
+        session
+            .cache()
+            .snapshots()
+            .map(|(keytag, _)| keytag.clone())
+            .filter(|keytag| session.keyring().has(&keytag.split().0))
+            .collect()
+    }
+
+    /// Our one channel, as the cache knows it: commands that act on one can't choose yet.
+    fn the_channel<C: CardanoConnector>(&self, session: &Sess<C>) -> anyhow::Result<Keytag> {
+        let mut channels = self.our_channels(session);
+        match channels.len() {
+            0 => Err(anyhow!(
+                "no channel known for our keys: open one with `l1 open`, or find them with `l1 channels`"
+            )),
+            1 => Ok(channels.remove(0)),
+            _ => {
+                let all: Vec<String> = channels.iter().map(ToString::to_string).collect();
+                Err(anyhow!(
+                    "several channels ({}), and this command can't choose between them yet",
+                    all.join(", ")
+                ))
+            }
+        }
+    }
+
+    /// As [`Self::the_channel`], but if the cache knows none, the chain is asked first.
+    async fn the_channel_l1<C: CardanoConnector>(
+        &self,
+        session: &mut Sess<C>,
+    ) -> anyhow::Result<Keytag> {
+        if self.our_channels(session).is_empty() {
+            let sync = session.sync_l1().await?;
+            for (url, why) in &sync.unreachable {
+                eprintln!("could not reach {url}: {why}");
+            }
+        }
+        self.the_channel(session)
     }
 
     /// Runs the command. What it returns is the one JSON document written to stdout, by `main`, and
     /// only on success: so a failure leaves stdout empty. Text for a person goes to stderr.
     pub async fn run(&self) -> anyhow::Result<Report> {
         match &self.cmd {
-            Cmd::Info => {
-                let vk = self.signing_key.to_verification_key();
-                let keytag = Keytag::new(&konduit_core::VerifyingKey::from(vk), &self.tag);
-                Ok(Report::Info {
-                    verification_key: vk.to_string(),
-                    keytag: keytag.to_string(),
-                })
-            }
-            Cmd::Config(args) => self.run_config(args).map(Report::Doc),
-            Cmd::Sync { url } => self.run_sync(url.as_deref()).await.map(Report::Doc),
-            Cmd::Select { url } => self.run_select(url).await.map(Report::Doc),
+            Cmd::Info => Ok(Report::Info {
+                keys: self
+                    .keys
+                    .iter()
+                    .map(|(name, key)| (name.clone(), key.to_verification_key().to_string()))
+                    .collect(),
+                wallet_key: self.wallet_key.to_verification_key().to_string(),
+            }),
+            Cmd::Init | Cmd::Adaptor(_) => unreachable!("run by `Cli::run`, without a config"),
+            Cmd::Sync { adaptor } => self.run_sync(adaptor.as_deref()).await.map(Report::Doc),
+            Cmd::Select { adaptor } => self.run_select(adaptor).await.map(Report::Doc),
             Cmd::Cache(args) => self.run_cache(args).map(Report::Doc),
             Cmd::L1(args) => self.run_l1(args).await,
             Cmd::L2(args) => self.run_l2(args).await,
@@ -496,21 +652,24 @@ impl Ctx {
     }
 
     /// A session over what's kept on disk. The cheque book is recorded as it
-    /// changes, before whatever it guards goes ahead; the config and the cache are saved when
-    /// the session is dropped.
+    /// changes, before whatever it guards goes ahead; the cache is saved when the session is
+    /// dropped.
     fn session<C: CardanoConnector>(&self, connector: C) -> anyhow::Result<Sess<C>> {
         let mut keyring = Keyring::new();
-        keyring.add(self.signing_key.clone());
-        let (config, config_file) = Snapshot::load::<AdaptorConfig>(&self.config, false)?;
-        let (cache, cache_file) = Snapshot::load::<Cache>(&self.cache, true)?;
-        // Beside the cache until the config names it.
-        let history_path = self.cache.with_extension("history.cbor");
-        let (history, history_file) = Snapshot::load::<History>(&history_path, true)?;
-        let (book, append_book) = store::open(
-            self.cheque_book.clone(),
-            ChequeBook::default,
-            ChequeBook::apply,
-        )?;
+        for key in self.keys.values() {
+            keyring.add(key.clone());
+        }
+        let (cache, cache_file) = Snapshot::load::<Cache>(&self.state.cache, true)?;
+        let (history, history_file) = Snapshot::load::<History>(&self.state.history, true)?;
+        let book_path = &self.state.cheque_book;
+        if !book_path.exists() && std::path::Path::new(LEGACY_CHEQUE_BOOK).exists() {
+            bail!(
+                "found a cheque book at {LEGACY_CHEQUE_BOOK}, but `state.cheque_book` is {}: move it there (or point `state.cheque_book` at it)",
+                book_path.display()
+            );
+        }
+        let (book, append_book) =
+            store::open(book_path.clone(), ChequeBook::default, ChequeBook::apply)?;
 
         let mut keeper = BookKeeper::new(book);
         keeper.on_change(append_book);
@@ -518,76 +677,51 @@ impl Ctx {
         // One connector, shared: the session reads the chain through it, and the wallet
         // submits through it.
         let connector = Arc::new(connector);
-        let wallet = Embedded::with_key(
-            connector.clone(),
-            self.wallet_key
-                .clone()
-                .unwrap_or_else(|| self.signing_key.clone()),
-            None,
-        );
+        let wallet = Embedded::with_key(connector.clone(), self.wallet_key.clone(), None);
 
-        let mut session = Session::new(config, cache, keeper, keyring, wallet, connector, |url| {
-            client_json(url.to_string())
-        })
+        let mut session = Session::new(
+            self.session_adaptors.clone(),
+            cache,
+            keeper,
+            keyring,
+            wallet,
+            connector,
+            |url| client_json(url.to_string()),
+        )
         .with_history(history);
         session.set_l1_tuning(self.l1_tuning.clone());
         Ok(Kept {
             session,
-            config: config_file,
             cache: cache_file,
             history: history_file,
         })
     }
 
-    /// `server_url`, if set: known (added if new), asked who it is, and returned.
-    async fn use_server_url<C: CardanoConnector>(
-        &self,
-        session: &mut Sess<C>,
-    ) -> anyhow::Result<Option<String>> {
-        let Some(url) = &self.server_url else {
-            return Ok(None);
-        };
-        let url = AdaptorConfig::normalize(url);
-        if !session.config().contains(&url) {
-            eprintln!("adding {url} to the config");
-            session.add_adaptor(&url)?;
-        }
-        session.sync_info(&url).await?;
-        Ok(Some(url))
-    }
-
-    fn run_config(&self, args: &ConfigArgs) -> anyhow::Result<Value> {
+    async fn run_sync(&self, adaptor: Option<&str>) -> anyhow::Result<Value> {
         let mut session = self.session(Offline)?;
-        Ok(match &args.cmd {
-            ConfigCmd::List => serde_json::to_value(session.config())?,
-            ConfigCmd::Add { url } => {
-                session.add_adaptor(url)?;
-                json!({ "added": url })
+        let named: Vec<(String, String)> = match adaptor {
+            Some(given) => {
+                let url = self.adaptor_url(given)?;
+                let name = self.adaptor_name(&url).unwrap_or(given).to_string();
+                vec![(name, url)]
             }
-            ConfigCmd::Del { url } => {
-                session.del_adaptor(url)?;
-                json!({ "removed": url })
-            }
-        })
-    }
-
-    async fn run_sync(&self, url: Option<&str>) -> anyhow::Result<Value> {
-        let mut session = self.session(Offline)?;
-        let urls: Vec<String> = match url {
-            Some(url) => vec![url.to_string()],
-            None => session.config().urls().to_vec(),
+            None => self
+                .adaptors
+                .iter()
+                .map(|(n, u)| (n.clone(), u.clone()))
+                .collect(),
         };
         let mut failed = false;
         let mut adaptors = serde_json::Map::new();
-        for url in urls {
+        for (name, url) in named {
             match session.sync_info(&url).await {
                 Ok(info) => {
-                    adaptors.insert(url, serde_json::to_value(&info)?);
+                    adaptors.insert(name, serde_json::to_value(&info)?);
                 }
-                Err(e) if url_given(&self.cmd) => return Err(e),
+                Err(e) if adaptor.is_some() => return Err(e),
                 Err(e) => {
                     failed = true;
-                    eprintln!("{url}: {e:#}");
+                    eprintln!("{name} ({url}): {e:#}");
                 }
             }
         }
@@ -597,13 +731,15 @@ impl Ctx {
         Ok(Value::Object(adaptors))
     }
 
-    async fn run_select(&self, url: &str) -> anyhow::Result<Value> {
+    async fn run_select(&self, adaptor: &str) -> anyhow::Result<Value> {
+        let url = self.adaptor_url(adaptor)?;
         let mut session = self.session(Offline)?;
-        if session.cache().info(url).is_none() {
-            session.sync_info(url).await?;
+        let keytag = self.the_channel(&session)?;
+        if session.cache().info(&url).is_none() {
+            session.sync_info(&url).await?;
         }
-        session.select(&self.keytag(), url)?;
-        Ok(json!({ "keytag": self.keytag().to_string(), "selected": url }))
+        session.select(&keytag, &url)?;
+        Ok(json!({ "keytag": keytag.to_string(), "selected": url }))
     }
 
     fn run_cache(&self, args: &CacheArgs) -> anyhow::Result<Value> {
@@ -652,24 +788,26 @@ impl Ctx {
         let tx = match &args.cmd {
             L1Cmd::Channels => return self.run_channels(&mut session).await.map(Report::Doc),
             L1Cmd::Tx { .. } => unreachable!("handled above"),
-            L1Cmd::Open { amount } => {
-                let url = self
-                    .use_server_url(&mut session)
-                    .await?
-                    .ok_or_else(|| anyhow!("`server_url` is required to open a channel"))?;
-                session.open(&url, &self.keytag(), *amount).await?
+            L1Cmd::Open { tag, amount } => {
+                let tag = Tag::from(
+                    konduit_config::bytes::parse(tag).map_err(|e| anyhow!("--tag: {e}"))?,
+                );
+                let (_, key) = self.the_key()?;
+                let (_, url) = self.the_adaptor()?;
+                let vk = konduit_core::VerifyingKey::from(key.to_verification_key());
+                session.open(url, &Keytag::new(&vk, &tag), *amount).await?
             }
             L1Cmd::Add { amount } => {
-                self.serve_with_server_url(&mut session).await?;
-                session.add(&self.keytag(), *amount).await?
+                let keytag = self.the_channel_l1(&mut session).await?;
+                session.add(&keytag, *amount).await?
             }
             L1Cmd::Close => {
-                self.serve_with_server_url(&mut session).await?;
-                session.close(&self.keytag()).await?
+                let keytag = self.the_channel_l1(&mut session).await?;
+                session.close(&keytag).await?
             }
             L1Cmd::Step => {
-                self.use_server_url(&mut session).await?;
-                session.step(&self.keytag().split().0).await?
+                let (_, key) = self.the_key()?;
+                session.step(&key.to_verification_key().into()).await?
             }
         };
 
@@ -685,17 +823,25 @@ impl Ctx {
         receipts: Option<&std::path::Path>,
         labels: Option<&std::path::Path>,
     ) -> anyhow::Result<Report> {
-        let url = self.use_server_url(session).await?;
-        let mut queue = session.stage(url.as_deref()).await?;
+        // Where the validator is, if not configured, an adaptor's info says.
+        if self.ref_script_host.is_none() && session.cache().infos().next().is_none() {
+            for (name, url) in &self.adaptors {
+                if let Err(e) = session.sync_info(url).await {
+                    eprintln!("{name} ({url}): {e:#}");
+                }
+            }
+        }
+        let mut queue = session.stage(None).await?;
 
         let mut names = prompt::Labels::default();
         for (url, info) in session.cache().infos() {
-            names.insert(url.clone(), info.adaptor_key());
+            let name = self.adaptor_name(url).unwrap_or(url);
+            names.insert(name.to_string(), info.adaptor_key());
         }
-        if let Some(wallet) = &self.wallet_key {
-            names.insert("wallet", wallet.to_verification_key().into());
+        names.insert("wallet", self.wallet_key.to_verification_key().into());
+        for (name, key) in &self.keys {
+            names.insert(name.clone(), key.to_verification_key().into());
         }
-        names.insert("me", self.signing_key.to_verification_key().into());
         if let Some(path) = labels {
             names.load(path)?;
         }
@@ -721,17 +867,6 @@ impl Ctx {
         })
     }
 
-    /// If `server_url` is set, it is the adaptor that serves this channel.
-    async fn serve_with_server_url<C: CardanoConnector>(
-        &self,
-        session: &mut Sess<C>,
-    ) -> anyhow::Result<()> {
-        if let Some(url) = self.use_server_url(session).await? {
-            session.select(&self.keytag(), &url)?;
-        }
-        Ok(())
-    }
-
     async fn run_channels<C: CardanoConnector>(
         &self,
         session: &mut Sess<C>,
@@ -745,7 +880,7 @@ impl Ctx {
             match &status.resolution {
                 Resolution::Unique(_) | Resolution::Kept(_) => {}
                 Resolution::Missing => eprintln!(
-                    "channel {} is with adaptor {:?}, which no known adaptor is: add its url with `config add`",
+                    "channel {} is with adaptor {:?}, which no named adaptor is: {ADD_ADAPTOR}",
                     status.keytag, status.adaptor_key
                 ),
                 Resolution::Ambiguous(urls) => {
@@ -768,10 +903,14 @@ impl Ctx {
     /// plainly complete. The inbound leg is resolved by squash either way: a
     /// pending payment's secret arrives as an unlocked cheque in the proposal.
     /// Returns the locks squashed.
-    async fn settle(&self, session: &mut Sess<Offline>) -> anyhow::Result<Vec<konduit_core::Lock>> {
-        let res = session.squash_status(&self.keytag()).await?;
+    async fn settle(
+        &self,
+        session: &mut Sess<Offline>,
+        keytag: &Keytag,
+    ) -> anyhow::Result<Vec<konduit_core::Lock>> {
+        let res = session.squash_status(keytag).await?;
         let and_confirm = prompt_if_incomplete(&res, self.yes)?;
-        session.apply_squash(&self.keytag(), res, and_confirm).await
+        session.apply_squash(keytag, res, and_confirm).await
     }
 
     /// What a person should see of a quote, on stderr.
@@ -784,18 +923,13 @@ impl Ctx {
 
     async fn run_l2(&self, args: &L2Args) -> anyhow::Result<Report> {
         let mut session = self.session(Offline)?;
-        let url = self.use_server_url(&mut session).await?;
 
         if let L2Cmd::Info = &args.cmd {
-            let url = url.ok_or_else(|| anyhow!("`server_url` is required for `l2 info`"))?;
-            let info = session.sync_info(&url).await?;
+            let (_, url) = self.the_adaptor()?;
+            let info = session.sync_info(url).await?;
             return Ok(Report::Doc(serde_json::to_value(&info)?));
         }
-        // The config names an adaptor and a tag: so that adaptor serves this channel.
-        if let Some(url) = &url {
-            session.select(&self.keytag(), url)?;
-        }
-        let tag = &self.keytag();
+        let tag = &self.the_channel(&session)?;
 
         Ok(match &args.cmd {
             L2Cmd::Info => unreachable!("handled above"),
@@ -828,7 +962,7 @@ impl Ctx {
                     .commit(tag, RESERVED_NAME, invoice.lock, &quote, Vec::new())
                     .await?;
 
-                let squashed = self.settle(&mut session).await?;
+                let squashed = self.settle(&mut session, tag).await?;
                 Report::Paid {
                     quote,
                     outcome,
@@ -866,7 +1000,7 @@ impl Ctx {
                     .commit(tag, cln::RAIL, invoice.lock, &quote, commit)
                     .await?;
 
-                let squashed = self.settle(&mut session).await?;
+                let squashed = self.settle(&mut session, tag).await?;
                 Report::Paid {
                     quote,
                     outcome,
@@ -895,7 +1029,7 @@ impl Ctx {
                     .commit(tag, bln::RAIL, Lock(parsed.payment_hash), &quote, commit)
                     .await?;
 
-                let squashed = self.settle(&mut session).await?;
+                let squashed = self.settle(&mut session, tag).await?;
                 Report::Paid {
                     quote,
                     outcome,
@@ -904,9 +1038,4 @@ impl Ctx {
             }
         })
     }
-}
-
-/// Did `sync` name a url (so a failure is the command's failure)?
-fn url_given(cmd: &Cmd) -> bool {
-    matches!(cmd, Cmd::Sync { url: Some(_) })
 }

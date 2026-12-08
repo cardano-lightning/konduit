@@ -8,7 +8,7 @@ use konduit_core::Lock;
 use konduit_l2_dto::{commit, quote};
 use serde::Serialize;
 use serde_json::Value;
-use std::io::Write;
+use std::{collections::BTreeMap, io::Write};
 
 #[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
 pub enum Format {
@@ -27,9 +27,10 @@ pub trait Text {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Report {
+    /// The signing keys' verification keys, by name, and the wallet's.
     Info {
-        verification_key: String,
-        keytag: String,
+        keys: BTreeMap<String, String>,
+        wallet_key: String,
     },
     /// A payment, and the squash that settled it.
     Paid {
@@ -66,10 +67,14 @@ fn locks(squashed: &[Lock]) -> String {
 impl Text for Report {
     fn text(&self) -> String {
         match self {
-            Report::Info {
-                verification_key,
-                keytag,
-            } => format!("verification key: {verification_key}\nkeytag: {keytag}"),
+            Report::Info { keys, wallet_key } => {
+                let mut lines: Vec<String> = keys
+                    .iter()
+                    .map(|(name, vk)| format!("key {name}: {vk}"))
+                    .collect();
+                lines.push(format!("wallet: {wallet_key}"));
+                lines.join("\n")
+            }
             Report::Paid {
                 quote,
                 outcome,
