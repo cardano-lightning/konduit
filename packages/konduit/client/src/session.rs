@@ -684,6 +684,73 @@ where
             .await
     }
 
+    /// Sends the null squash: what an adaptor needs from us before it takes a quote or a
+    /// cheque on the channel. Returns its answer (to act on, as [`Self::apply_squash`]), and
+    /// whether the null squash was accepted: the answer shows it as the latest squash held,
+    /// and the cache showed none before. Accepted, it is logged as [`Event::Squashed`] at
+    /// index 0, amount 0. (Sent again, a null squash changes nothing: the adaptor keeps the
+    /// later squash it holds.)
+    pub async fn null_squash(&mut self, keytag: &Keytag) -> Result<(squash::Response, bool)> {
+        let known = self.knows_l2(keytag);
+        let status = self.squash(keytag, SquashBody::default()).await?;
+        let accepted = !known && l2::holds_null_squash(&status);
+        if accepted {
+            log(
+                &mut self.history,
+                Event::Squashed {
+                    keytag: keytag.clone(),
+                    index: 0,
+                    amount: 0,
+                    resolved: 0,
+                },
+            );
+        }
+        Ok((status, accepted))
+    }
+
+    /// Quotes, as [`Self::quote`], to pay: first sending the null squash unless the cache shows
+    /// the adaptor holds a squash from us. If the cache was wrong (the adaptor says it has no
+    /// receipt), sends it then and asks again. Returns the quote, and whether a null squash
+    /// was accepted on the way. Signs nothing the adaptor proposes.
+    pub async fn quote_to_pay(
+        &mut self,
+        keytag: &Keytag,
+        rail: &str,
+        amount: u64,
+        instruction: Vec<u8>,
+    ) -> Result<(quote::Response, bool)> {
+        let known = self.knows_l2(keytag);
+        let mut accepted = false;
+        if !known {
+            accepted = self.null_squash_applied(keytag).await?;
+        }
+        let quote = match self.quote(keytag, rail, amount, instruction.clone()).await {
+            Err(e) if known && l2::is_no_receipt(&e) => {
+                if let Some(snapshot) = self.cache.snapshot_mut(keytag) {
+                    snapshot.l2 = None;
+                }
+                accepted = self.null_squash_applied(keytag).await?;
+                self.quote(keytag, rail, amount, instruction).await?
+            }
+            quote => quote?,
+        };
+        Ok((quote, accepted))
+    }
+
+    /// [`Self::null_squash`], its answer recorded (nothing proposed is signed).
+    async fn null_squash_applied(&mut self, keytag: &Keytag) -> Result<bool> {
+        let (status, accepted) = self.null_squash(keytag).await?;
+        self.apply_squash(keytag, status, false).await?;
+        Ok(accepted)
+    }
+
+    /// Does the cache show the adaptor holding a squash from us on `keytag`?
+    fn knows_l2(&self, keytag: &Keytag) -> bool {
+        self.cache
+            .snapshot(keytag)
+            .is_some_and(|snapshot| snapshot.l2.is_some())
+    }
+
     /// Acts on an adaptor's squash `status`. With `and_confirm`, squashes what it
     /// proposes, accepting only unlocked cheques the book shows we signed.
     /// Returns the locks squashed.
@@ -851,6 +918,8 @@ mod tests {
         squashes: Arc<Mutex<VecDeque<squash::Response>>>,
         /// Each commit's answer: taken, or refused.
         commits: Arc<Mutex<VecDeque<Result<commit::Response, konduit_l2_dto::Error>>>>,
+        /// Each quote's answer: a quote, or a bare 400 with this text.
+        quotes: Arc<Mutex<VecDeque<Result<quote::Response, &'static str>>>>,
     }
 
     #[derive(Debug, thiserror::Error)]
@@ -877,6 +946,14 @@ mod tests {
                     Some(Err(error)) => {
                         status = error.status;
                         Ok(serde_json::to_vec(&error).unwrap())
+                    }
+                    None => Err(NoAnswer(path)),
+                },
+                p if p.ends_with("/quote") => match self.quotes.lock().unwrap().pop_front() {
+                    Some(Ok(quote)) => Ok(serde_json::to_vec(&quote).unwrap()),
+                    Some(Err(text)) => {
+                        status = 400;
+                        Ok(text.as_bytes().to_vec())
                     }
                     None => Err(NoAnswer(path)),
                 },
@@ -919,6 +996,7 @@ mod tests {
             info: Arc::new(info()),
             squashes: Arc::default(),
             commits: Arc::default(),
+            quotes: Arc::default(),
         };
         let mut config = Config::default();
         config.add(URL);
@@ -1197,5 +1275,81 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// What an adaptor answers once it holds our null squash, and nothing more.
+    fn null_held() -> squash::Response {
+        squash::Response::Incomplete(SquashProposal {
+            proposal: SquashBody::default(),
+            current: signed(SquashBody::default()),
+            unlockeds: vec![],
+            lockeds: vec![],
+        })
+    }
+
+    #[tokio::test]
+    async fn a_quote_to_pay_sends_the_null_squash_only_when_needed() {
+        let (mut session, chain, fake) = session();
+        on_chain(&chain, 7, 10_000_000);
+        session.sync_l1().await.unwrap();
+        session.drain_history();
+        let quote = quote::Response {
+            index: 1,
+            amount: 1_000,
+            relative_timeout: 60_000,
+            fee: 7,
+        };
+
+        // Nothing known of L2: the null squash goes first, and is accepted.
+        fake.squashes.lock().unwrap().push_back(null_held());
+        fake.quotes.lock().unwrap().push_back(Ok(quote.clone()));
+        let (quoted, accepted) = session
+            .quote_to_pay(&keytag(), "konduit", 993, vec![])
+            .await
+            .unwrap();
+        assert_eq!((quoted, accepted), (quote.clone(), true));
+        let l2 = session.cache().snapshot(&keytag()).unwrap().l2.clone();
+        assert_eq!(l2.map(|l2| l2.squash), Some(SquashBody::default()));
+        let events: Vec<Event> = session
+            .drain_history()
+            .into_iter()
+            .map(|e| e.event)
+            .collect();
+        assert_eq!(
+            events,
+            [Event::Squashed {
+                keytag: keytag(),
+                index: 0,
+                amount: 0,
+                resolved: 0,
+            }]
+        );
+
+        // Known now: straight to the quote (a squash posted would find no answer).
+        fake.quotes.lock().unwrap().push_back(Ok(quote.clone()));
+        let (_, accepted) = session
+            .quote_to_pay(&keytag(), "konduit", 993, vec![])
+            .await
+            .unwrap();
+        assert!(!accepted);
+
+        // The cache was wrong: the adaptor has no receipt. Null squash, then ask again.
+        fake.quotes.lock().unwrap().extend([
+            Err("data: channel : no receipt: submit a null squash first"),
+            Ok(quote.clone()),
+        ]);
+        fake.squashes.lock().unwrap().push_back(null_held());
+        let (_, accepted) = session
+            .quote_to_pay(&keytag(), "konduit", 993, vec![])
+            .await
+            .unwrap();
+        assert!(accepted);
+        assert!(fake.quotes.lock().unwrap().is_empty());
+        assert!(fake.squashes.lock().unwrap().is_empty());
+
+        // Sent again by hand, with the cache showing one: nothing new accepted.
+        fake.squashes.lock().unwrap().push_back(null_held());
+        let (_, accepted) = session.null_squash(&keytag()).await.unwrap();
+        assert!(!accepted);
     }
 }

@@ -18,7 +18,7 @@ use konduit_client::{
 };
 #[cfg(feature = "bln")]
 use konduit_core::Lock;
-use konduit_core::{Duration, Keytag, SquashBody, Tag};
+use konduit_core::{Duration, Keytag, Tag};
 use konduit_l2_dto::squash;
 use konduit_rail::RESERVED_NAME;
 use serde_json::{Value, json};
@@ -1180,8 +1180,8 @@ impl Ctx {
             L2Cmd::Pay { invoice, .. } => {
                 let invoice: konduit_client::rail::cln::invoice::Response =
                     serde_json::from_str(invoice)?;
-                let quote = session
-                    .quote(tag, RESERVED_NAME, invoice.amount, Vec::new())
+                let (quote, null_squash) = session
+                    .quote_to_pay(tag, RESERVED_NAME, invoice.amount, Vec::new())
                     .await?;
 
                 Self::say_quote(&quote);
@@ -1196,6 +1196,7 @@ impl Ctx {
 
                 let squashed = self.settle(session, tag).await?;
                 Report::Paid {
+                    null_squash,
                     quote,
                     outcome,
                     squashed,
@@ -1203,10 +1204,13 @@ impl Ctx {
             }
 
             L2Cmd::Squash { .. } => {
-                let res = session.squash(tag, SquashBody::default()).await?;
+                let (res, null_squash) = session.null_squash(tag).await?;
                 let and_confirm = prompt_if_incomplete(&res, self.yes)?;
                 let squashed = session.apply_squash(tag, res, and_confirm).await?;
-                Report::Squashed { squashed }
+                Report::Squashed {
+                    null_squash,
+                    squashed,
+                }
             }
 
             #[cfg(feature = "cln")]
@@ -1224,8 +1228,8 @@ impl Ctx {
                         ))
                     })?;
                 let instruction = cln::quote_instruction(invoice.payee)?;
-                let quote = session
-                    .quote(tag, cln::RAIL, invoice.amount, instruction)
+                let (quote, null_squash) = session
+                    .quote_to_pay(tag, cln::RAIL, invoice.amount, instruction)
                     .await?;
 
                 Self::say_quote(&quote);
@@ -1241,6 +1245,7 @@ impl Ctx {
 
                 let squashed = self.settle(session, tag).await?;
                 Report::Paid {
+                    null_squash,
                     quote,
                     outcome,
                     squashed,
@@ -1256,7 +1261,9 @@ impl Ctx {
 
                 let parsed = bln_sdk::types::Invoice::from_str(invoice)?;
                 let instruction = bln::quote_instruction(invoice.clone())?;
-                let quote = session.quote(tag, bln::RAIL, *amount, instruction).await?;
+                let (quote, null_squash) = session
+                    .quote_to_pay(tag, bln::RAIL, *amount, instruction)
+                    .await?;
 
                 eprintln!("Requested inbound principal: {}", output::ada(*amount));
                 eprintln!("BLN principal: {} msat", parsed.amount_msat);
@@ -1272,6 +1279,7 @@ impl Ctx {
 
                 let squashed = self.settle(session, tag).await?;
                 Report::Paid {
+                    null_squash,
                     quote,
                     outcome,
                     squashed,
@@ -1378,7 +1386,7 @@ impl Ctx {
                             status::L2Status::NotSeen
                         }
                         // ... and for one it knows, but holds no squash of yet.
-                        Err(e) if format!("{e:#}").contains("no receipt") => {
+                        Err(e) if konduit_client::l2::is_no_receipt(&e) => {
                             status::L2Status::NoSquash
                         }
                         Err(e) => {

@@ -366,6 +366,23 @@ pub fn needs_squash(status: &squash::Response) -> bool {
     }
 }
 
+/// Does the adaptor's answer show the null squash as the latest squash it holds from us? After
+/// we send one, that means it took it (or had it already). A bare `Complete` shows nothing.
+pub fn holds_null_squash(status: &squash::Response) -> bool {
+    match status {
+        squash::Response::Incomplete(st) | squash::Response::Stale(st) => {
+            *st.current.body() == SquashBody::default()
+        }
+        squash::Response::Complete => false,
+    }
+}
+
+/// Is `e` the adaptor saying it holds no squash from us on the channel yet, so takes no
+/// quote or cheque until it has the null squash? The server says so only in its text.
+pub fn is_no_receipt(e: &anyhow::Error) -> bool {
+    format!("{e:#}").contains("no receipt")
+}
+
 /// Now, as the duration since the unix epoch.
 pub(crate) fn now() -> Duration {
     Duration::from_millis(
@@ -409,6 +426,22 @@ mod tests {
     fn incomplete_with_a_new_proposal_needs_a_squash() {
         let p = proposal(body(5, 2), body(9, 3));
         assert!(needs_squash(&squash::Response::Incomplete(p)));
+    }
+
+    #[test]
+    fn a_null_current_squash_is_held() {
+        let p = proposal(SquashBody::default(), SquashBody::default());
+        assert!(holds_null_squash(&squash::Response::Incomplete(p)));
+        let p = proposal(body(5, 2), body(5, 2));
+        assert!(!holds_null_squash(&squash::Response::Incomplete(p)));
+        assert!(!holds_null_squash(&squash::Response::Complete));
+    }
+
+    #[test]
+    fn no_receipt_is_told_by_its_text() {
+        let e = anyhow!("400 Bad Request: channel : no receipt: submit a null squash first");
+        assert!(is_no_receipt(&e.context("quote")));
+        assert!(!is_no_receipt(&anyhow!("400 Bad Request: No channel")));
     }
 
     #[test]
