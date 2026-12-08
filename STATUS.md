@@ -25,8 +25,10 @@ and per-idea detail in `docs/notes/subbit-port-scope.md`.
   integers. Scripts and the remote how-to on the new config; `write-client-config.sh` takes a
   role (`consumer`|`gateway`); `setup-remote-channels.sh` opens `@gateway-merchant` with the
   new CLI. Tests 37 + 46 + 11 pass, clippy and workspace check clean; scripts `bash -n` only.
-- Wave 5: T14 demo run passed live on pc's devnet (Verification). Next: the T14 findings
-  (proposal, "T14 run").
+- Wave 5: T14 demo run passed live on pc's devnet (Verification).
+- Next: wave 6 (proposal "Wave 6"): null squash sent before paying (T15), sent/received
+  messages (T16) and errors (T18) rationalized after approval, client timestamps as `*_ms` in
+  json/toml (T17), live re-run (T19).
 
 ## Summary
 
@@ -100,8 +102,7 @@ Earlier, at `2dcdb7f`:
 
 ## Remaining work
 
-- Next: client demo follow-ups from T14 (`proposal-client-demo.md`, "T14 run"): cln on a
-  fresh channel needs a null squash first, and a few errors lack hints.
+- Next: client demo wave 6 (`proposal-client-demo.md`, "Wave 6", T15–T19).
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
 - Backlog: replace `l1 step` with explicit per-step commands plus helpers on top (scope doc
   "Backlog"). `Session::give_up` (records `Dead`) has no caller until something uses `Waiter`.
