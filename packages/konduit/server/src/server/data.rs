@@ -69,7 +69,7 @@ impl From<rail_quote::Error> for Error {
         Error::Problem {
             slug: problem.slug(),
             status: problem.status(),
-            detail: problem.to_string(),
+            detail: problem.detail(),
         }
     }
 }
@@ -79,7 +79,7 @@ impl From<rail_commit::Error> for Error {
         Error::Problem {
             slug: problem.slug(),
             status: problem.status(),
-            detail: problem.to_string(),
+            detail: problem.detail(),
         }
     }
 }

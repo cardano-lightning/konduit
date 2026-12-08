@@ -18,6 +18,9 @@ pub enum Error {
     /// It answered no, with its error json.
     #[error("refused: {}: {}", .0.slug, tidy(&.0.detail))]
     Refused(konduit_l2_dto::Error),
+    /// It answered a quote with no, with its error json: the detail is what we learn.
+    #[error("quote failed: {}", tidy(&.0.detail))]
+    QuoteFailed(konduit_l2_dto::Error),
     /// It has no record of the channel (keytag) asked about.
     #[error("doesn't know the channel")]
     NoChannel,
@@ -253,7 +256,10 @@ impl<T: Transport> Adaptor<T> {
                 self.with_keytag_header(),
             )
             .await
-            .map_err(into_anyhow)
+            .map_err(|e| match Error::from_client(e) {
+                Error::Refused(error) => Error::QuoteFailed(error).into(),
+                e => e.into(),
+            })
     }
 
     /// Submit the commit stage of a pay flow to `/pay/{rail}/commit`. A refusal comes back as
@@ -340,6 +346,16 @@ mod tests {
             "400 Bad Request: channel : insufficient funds"
         );
         assert_eq!(status(500, None).to_string(), "500 Internal Server Error: ");
+    }
+
+    #[test]
+    fn a_refused_quote_says_quote_failed_and_the_detail_alone() {
+        let e = Error::QuoteFailed(konduit_l2_dto::Error {
+            slug: "unroutable".into(),
+            status: 422,
+            detail: "no route found".into(),
+        });
+        assert_eq!(e.to_string(), "quote failed: no route found");
     }
 
     #[test]

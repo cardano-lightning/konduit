@@ -5,10 +5,10 @@ over SSH tunnels. Nothing from the dev env needs to run on the client machine.
 
 **TL;DR (as of 2026-12-08):** tunnels up (5663, 5664, 1443, node socket forwarded to
 `.run/testnet/state-cluster9/bft1.socket`), the dev host's demo configs (`.env.consumer`,
-`.env.gateway`, `gateway.toml`) copied to `.run/configs/`, then:
+`.env.gateway`) copied to `.run/configs/`, then:
 
 ```sh
-flake/heavy/scripts/setup-remote-channels.sh   # opens gateway->merchant and consumer->gateway if missing, null squashes
+flake/heavy/scripts/setup-remote-channels.sh   # opens gateway->merchant and consumer->gateway if missing, consumer null squash
 flake/heavy/scripts/test-l2-remote.sh          # one cln + one bln payment, checked
 ```
 
@@ -154,6 +154,44 @@ $K l1 end --channel tag:@demo && $K l1 submit           # Responded: end; Closed
 - More than one open channel (say `@consumer-gateway` from a full setup run) means L2 commands
   and `l1 close` need `--channel tag:@demo`, or `--channel <keytag prefix>`. `tag:` matches
   closed channels too, so a second demo on the same key wants a new tag (`@demo2`).
+
+### Nothing implicit: prompts, `-y` and `[policy]`
+
+The CLI does only what a command says. Anything else a command needs first is an error naming
+it, unless `-y` or a `[policy]` setting allows it. Errors are one line, exit 1 (bad flags: exit
+2), and carry no hints: this section is the help.
+
+- **`squash required: it holds none from us yet`** (from `l2 cln|bln|quote`): the adaptor takes
+  no quote on a channel until it holds a squash from us (on a fresh channel, the null squash; it
+  also applies when ours is out of date). Send it with `l2 squash`, or let the payment do it:
+  `-y`, or `[policy] squash = "auto"`.
+- **`-y`** answers yes to every prompt of that one command: pay the quote, sign the squash or
+  squash proposal, submit the L1 tx. Without it, each is asked on stderr (`Pay 0.003882 ada?
+[y/N]`); a no fails with `declined: nothing was paid|signed|submitted`.
+- **`[policy]`** in `konduit-client.toml` decides some of those without asking, without `-y`:
+
+  ```toml
+  [policy]
+  max_fee = 5000      # lovelace: a quote whose fee is at most this is paid unasked
+  squash = "auto"     # "manual" (default): a payment needing a squash fails; "auto": it
+                      # squashes first, and squash proposals are signed unasked
+  ```
+
+- **`quote failed: no route found`**: the adaptor can't pay onward to that payee (for cln: the
+  gateway has no Opened channel with the merchant). The gateway's log has the detail
+  (`cln.quote_failed`).
+
+### Commands that went
+
+| was                              | now                                                        |
+| -------------------------------- | ---------------------------------------------------------- |
+| `sync`, `l2 info`                | `adaptor info [name]`                                      |
+| `cache show`, `cache log`        | `state dump cache\|history --to json`                      |
+| `cache gc`                       | `state prune --older-than-days N`                          |
+| `l1 channels`                    | `status` (lists our channels; `select` settles an adaptor) |
+| `l2 pay`                         | `l2 cln` / `l2 bln`                                        |
+| `l1 step`                        | `l1 elapse\|end\|expire --channel …`, then `l1 submit`     |
+| `l1 open\|add\|close` submitting | they queue; `l1 submit` sends (`l1 queue` to look first)   |
 
 The cache is recoverable, the rest is not:
 

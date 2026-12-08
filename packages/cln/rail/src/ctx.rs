@@ -13,7 +13,7 @@
 //! does it hold a volatility buffer, since both sides of this hop are
 //! ADA on Cardano's clock and there is nothing to diverge.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
     Channel, Channels, Commits, Receipt, Signer, channel, channels,
@@ -21,10 +21,10 @@ use crate::{
     time::now,
 };
 use cln_dto::{commit::Request as CommitInstruction, quote::Request as QuoteInstruction};
-use konduit_core::Keytag;
 use konduit_core::{
     ChequeBody, Duration, Lock, Secret, Squash, SquashBody, Verified, VerifyingKey,
 };
+use konduit_core::{Keytag, Tag};
 use konduit_l2_dto::commit::Response as PayOutcome;
 use konduit_rail::{Rail, Relative, commit, quote};
 
@@ -32,6 +32,17 @@ pub struct Ctx {
     channels: Channels,
     commits: Commits,
     signer: Signer,
+    /// The peers this rail can reach. Which channel it pays each over is the chain's to say
+    /// ([`Ctx::follow`]).
+    known: Vec<channel::KnownKey>,
+}
+
+/// An outbound channel of ours, as the chain shows it: what [`Ctx::follow`] is handed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    pub tag: Tag,
+    /// Lovelace, on chain.
+    pub amount: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -49,20 +60,16 @@ pub enum Error {
 }
 
 impl Ctx {
+    /// No channels yet: they come from the chain, through [`Ctx::follow`].
     pub fn init(config: crate::Config) -> Result<Self, Error> {
         config.verify()?;
         let signer = Signer::new(config.signer);
-        let me = signer.verifying_key();
-        let channels = Channels::from_config(
-            &config.outbound,
-            |entry| Receipt::new(signer.squash(entry.tag.clone(), SquashBody::zero())),
-            |entry| Keytag::from_parts(&me, &entry.tag).to_hex(),
-        );
         let commits = Commits::from_config(&config.known_commits)?;
         Ok(Self {
-            channels,
+            channels: Channels::new(),
             commits,
             signer,
+            known: config.outbound.known_keys,
         })
     }
 
@@ -71,7 +78,72 @@ impl Ctx {
             channels,
             commits,
             signer,
+            known: Vec::new(),
         }
+    }
+
+    /// The peers [`Ctx::follow`] adopts channels with.
+    pub fn with_known(mut self, known: Vec<channel::KnownKey>) -> Self {
+        self.known = known;
+        self
+    }
+
+    /// Follows the chain. `opened` is, by peer, the opened channel of ours with it that the
+    /// caller picked (the richest, say). A channel this rail pays over that is no longer it is
+    /// dropped; a new one is adopted: the peer's receipt for it is recovered, or, if it holds
+    /// none, the null squash is sent. An adoption that fails is not kept, so the next call
+    /// tries again. Peers not known are ignored. Returns each attempted adoption's outcome.
+    pub async fn follow(
+        &self,
+        opened: &BTreeMap<VerifyingKey, Opened>,
+    ) -> Vec<(VerifyingKey, Result<(), Error>)> {
+        let me = self.signer.verifying_key();
+        let mut results = Vec::new();
+        for known in &self.known {
+            let peer = known.key;
+            let want = opened.get(&peer);
+            if let Ok(current) = self.channels.get(&peer) {
+                if want.is_some_and(|w| &w.tag == current.tag()) {
+                    continue;
+                }
+                self.channels.remove(&peer);
+                let keytag = Keytag::from_parts(&me, current.tag());
+                tracing::info!(%keytag, %peer, "cln.channel_dropped");
+            }
+            let Some(want) = want else { continue };
+            let keytag = Keytag::from_parts(&me, &want.tag);
+            let channel = Channel::new(
+                known,
+                want.tag.clone(),
+                Receipt::new(self.signer.squash(want.tag.clone(), SquashBody::zero())),
+                keytag.to_hex(),
+            );
+            let result = self.adopt(&channel).await;
+            if result.is_ok() {
+                self.channels.upsert(peer, channel);
+                tracing::info!(%keytag, %peer, amount = want.amount, "cln.channel_adopted");
+            }
+            results.push((peer, result));
+        }
+        results
+    }
+
+    /// Makes `channel` usable: the peer's receipt for it, if it has one, else our null squash.
+    async fn adopt(&self, channel: &Channel) -> Result<(), Error> {
+        match channel.fetch_receipt().await? {
+            Some(wire) => {
+                let theirs = Receipt::try_verify(wire, &self.signer.verifying_key(), channel.tag())
+                    .map_err(|_| Error::BadReceipt)?;
+                channel.apply_sync(theirs)?;
+            }
+            None => {
+                let null = self
+                    .signer
+                    .squash(channel.tag().clone(), SquashBody::zero());
+                channel.squash(null.into_unverified()).await?;
+            }
+        }
+        Ok(())
     }
 
     pub fn verifying_key(&self) -> VerifyingKey {
@@ -209,11 +281,11 @@ impl Rail for Ctx {
         let channel = self
             .channels
             .get(&request.instruction.payee)
-            .map_err(|err| quote::Error::Unroutable(err.to_string()))?;
+            .map_err(|_| quote::Error::Unroutable(NO_ROUTE.into()))?;
         let quote = channel
             .quote(request.amount)
             .await
-            .map_err(|err| quote::Error::RailUnavailable(err.to_string()))?;
+            .map_err(|err| quote_failed(&err))?;
         Ok(quote::Response {
             fee: quote.fee,
             timeout: Relative(Duration::from_millis(quote.relative_timeout)),
@@ -259,9 +331,9 @@ impl Rail for Ctx {
         }
         let channel = match self.channels.get(&instruction.payee) {
             Ok(channel) => channel,
-            Err(err) => {
+            Err(_) => {
                 return Err(
-                    commit::BeforeError::Quote(quote::Error::Unroutable(err.to_string())).into(),
+                    commit::BeforeError::Quote(quote::Error::Unroutable(NO_ROUTE.into())).into(),
                 );
             }
         };
@@ -273,12 +345,7 @@ impl Rail for Ctx {
         // for it.
         let peer = match channel.quote(instruction.amount).await {
             Ok(quote) => quote,
-            Err(err) => {
-                return Err(commit::BeforeError::Quote(quote::Error::RailUnavailable(
-                    err.to_string(),
-                ))
-                .into());
-            }
+            Err(err) => return Err(commit::BeforeError::Quote(quote_failed(&err)).into()),
         };
         let outbound = instruction.amount.saturating_add(peer.fee);
         if outbound > inbound.amount {
@@ -370,5 +437,42 @@ impl Rail for Ctx {
             Some(secret) => commit::Resolution::Success(secret),
             None => commit::Resolution::Unknown,
         }
+    }
+}
+
+/// What a quote that found no channel, or whose peer said no, tells upstream.
+const NO_ROUTE: &str = "no route found";
+
+/// The peer's quote failure, as it goes upstream: short. The peer's own answer is logged here,
+/// not relayed.
+fn quote_failed(err: &channel::Error) -> quote::Error {
+    tracing::warn!(error = %err, "cln.quote_failed");
+    match err {
+        channel::Error::Transport(_) => quote::Error::RailUnavailable(String::new()),
+        _ => quote::Error::Unroutable(NO_ROUTE.into()),
+    }
+}
+
+#[cfg(test)]
+mod quote_failed_tests {
+    use super::*;
+
+    #[test]
+    fn a_peer_that_said_no_is_no_route_and_one_not_reached_is_unavailable() {
+        let said_no = channel::Error::Peer {
+            status: "400 Bad Request".into(),
+            body: "data: channel : no backing: channel not funded on-chain".into(),
+        };
+        let e = quote_failed(&said_no);
+        assert_eq!(
+            (e.slug(), e.detail()),
+            ("unroutable", "no route found".into())
+        );
+        let not_reached = channel::Error::Transport("connection refused".into());
+        let e = quote_failed(&not_reached);
+        assert_eq!(
+            (e.slug(), e.detail()),
+            ("rail-unavailable", "rail unavailable".into())
+        );
     }
 }

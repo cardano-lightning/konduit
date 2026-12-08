@@ -170,3 +170,74 @@ fn giving_up_a_claim_frees_the_lock() {
         "nothing was sent, so a retry is free to proceed"
     );
 }
+
+mod follow {
+    use super::*;
+    use cln_rail::{Channel, Receipt, channel::KnownKey, ctx::Opened};
+    use konduit_core::{SquashBody, Tag};
+    use std::collections::BTreeMap;
+
+    /// The payee as a peer the rail knows, at a url nothing answers.
+    fn known() -> KnownKey {
+        KnownKey {
+            key: payee(),
+            base_url: "http://127.0.0.1:1".into(),
+            media_type: Default::default(),
+        }
+    }
+
+    fn opened(tag: &str) -> BTreeMap<konduit_core::VerifyingKey, Opened> {
+        BTreeMap::from([(
+            payee(),
+            Opened {
+                tag: Tag::from(tag.as_bytes().to_vec()),
+                amount: 10_000_000,
+            },
+        )])
+    }
+
+    /// A rail paying the payee over the channel tagged `tag`.
+    fn paying_over(tag: &str) -> Ctx {
+        let signer = Signer::new(signer::Config { key: [7; 32] });
+        let tag = Tag::from(tag.as_bytes().to_vec());
+        let receipt = Receipt::new(signer.squash(tag.clone(), SquashBody::zero()));
+        let channels = Channels::new();
+        channels.upsert(payee(), Channel::new(&known(), tag, receipt, "auth".into()));
+        Ctx::new(channels, Commits::new(), signer).with_known(vec![known()])
+    }
+
+    #[tokio::test]
+    async fn the_same_channel_is_kept_without_asking_the_peer() {
+        let rail = paying_over("a");
+        assert!(rail.follow(&opened("a")).await.is_empty());
+        assert!(rail.channels().contains(&payee()));
+    }
+
+    #[tokio::test]
+    async fn a_channel_the_chain_no_longer_shows_is_dropped() {
+        let rail = paying_over("a");
+        assert!(rail.follow(&BTreeMap::new()).await.is_empty());
+        assert!(!rail.channels().contains(&payee()));
+    }
+
+    #[tokio::test]
+    async fn an_adoption_that_fails_is_not_kept_and_is_retried() {
+        let rail = paying_over("a");
+        // A new channel, but the peer can't be reached for its receipt: not adopted.
+        let results = rail.follow(&opened("b")).await;
+        assert!(matches!(results.as_slice(), [(p, Err(_))] if *p == payee()));
+        assert!(
+            !rail.channels().contains(&payee()),
+            "the old one is gone too"
+        );
+        // Next time, tried again.
+        assert_eq!(rail.follow(&opened("b")).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_peer_not_known_is_ignored() {
+        let rail = rail();
+        assert!(rail.follow(&opened("a")).await.is_empty());
+        assert!(!rail.channels().contains(&payee()));
+    }
+}

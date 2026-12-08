@@ -55,32 +55,14 @@ impl Default for KnownKey {
     }
 }
 
-/// A channel the rail has: the tag names it, the key says whose known
-/// url to reach it at. An entry whose key is not known is refused at
-/// startup — see `config::Config::verify`.
-///
-/// Seeded from config today. Once this node can see the channels it is
-/// the payer of on chain, an entry is what that view would hand over,
-/// which is why it carries no url of its own.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Entry {
-    pub key: VerifyingKey,
-    pub tag: Tag,
-}
-
-impl Default for Entry {
-    fn default() -> Self {
-        Self {
-            key: KnownKey::default().key,
-            tag: Tag::from(hex::decode("deadbeef").unwrap()),
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// No answer from the peer, or none we could read or send.
     #[error("transport: {0}")]
     Transport(String),
+    /// The peer answered no.
+    #[error("peer answered {status}: {body}")]
+    Peer { status: String, body: String },
     #[error("receipt: {0}")]
     Receipt(#[from] receipt::Error),
 }
@@ -98,7 +80,12 @@ where
             Encode(e) => format!("encode: {e}"),
             Decode(e) => format!("decode: {e}"),
             Http(e) => format!("http (request build): {e}"),
-            Status(code, msg) => format!("status {code}: {msg:?}"),
+            Status(code, msg) => {
+                return Self::Peer {
+                    status: code.to_string(),
+                    body: msg.clone().unwrap_or_default(),
+                };
+            }
             BuilderCorrupted => "builder corrupted".to_string(),
         };
         Self::Transport(detail)

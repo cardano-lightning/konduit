@@ -181,7 +181,7 @@ if [ "$opened_any" = 1 ]; then
   # Servers need their indexer (10s poll) to see the channels, and a first receipt.
   say "waiting 15s for the indexer"
   sleep 15
-  "$SCRIPTS/submit-null-squash.sh" >&2 || fail "null squashes failed"
+  "$SCRIPTS/submit-null-squash.sh" >&2 || fail "null squash failed"
 fi
 
 # Pays with `l2 "$@"` and sets $secret from the commit outcome
