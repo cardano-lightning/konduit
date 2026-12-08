@@ -73,12 +73,12 @@ where
     }
 
     /// Check the chain for opened channels whose consumer key is one of ours (`own`), regardless
-    /// of the adaptor they're configured with.
+    /// of the adaptor they're configured with. Each comes with the out-ref of the utxo it is in.
     pub async fn channels(
         &self,
         own: impl Fn(&VerifyingKey) -> bool,
         stake_credential: Option<&Credential>,
-    ) -> anyhow::Result<impl Iterator<Item = Channel>> {
+    ) -> anyhow::Result<impl Iterator<Item = (Input, Channel)>> {
         let utxos = all_utxos_at(
             self.connector,
             &KONDUIT_VALIDATOR.to_credential(),
@@ -86,8 +86,8 @@ where
         )
         .await?;
         Ok(utxos
-            .filter_map(|(_, output)| Channel::try_from(&output).ok())
-            .filter(move |channel| own(&channel.constants().add_vkey)))
+            .filter_map(|(input, output)| Some((input, Channel::try_from(&output).ok()?)))
+            .filter(move |(_, channel)| own(&channel.constants().add_vkey)))
     }
 
     /// Opens `opens`, applies `intents` to `consumer`'s opened channels by tag, and steps on
@@ -154,7 +154,7 @@ where
         let matching = self
             .channels(|key| key == &consumer_key, stake_credential)
             .await?
-            .filter(|channel| &channel.constants().tag == tag)
+            .filter(|(_, channel)| &channel.constants().tag == tag)
             .count();
         match matching {
             0 => return Err(anyhow!("no channel of ours with tag {tag} to add to")),

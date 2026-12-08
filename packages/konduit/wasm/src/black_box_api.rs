@@ -226,7 +226,7 @@ impl Konduit {
             .l1_client()?
             .channels(|vk| *vk == own, stake_credential.as_ref())
             .await?
-            .map(ChannelOutput::from)
+            .map(|(_, channel)| ChannelOutput::from(channel))
             .collect())
     }
 

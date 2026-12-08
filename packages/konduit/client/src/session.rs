@@ -285,7 +285,7 @@ where
         let now = l2::now();
         let mut seen = BTreeSet::new();
         let mut statuses = Vec::new();
-        for channel in channels {
+        for (_out_ref, channel) in channels {
             let keytag = channel.keytag();
             let adaptor_key = channel.constants().sub_vkey;
             let stage = channel.stage().label().to_string();
