@@ -391,4 +391,111 @@ mod tests {
         assert_eq!(back, history);
         assert_eq!(minicbor::to_vec(&back).unwrap(), bytes);
     }
+
+    /// One of every event, and a cheque pending.
+    #[cfg(feature = "serde")]
+    fn every_event() -> History {
+        let txid = Hash::from([5; 32]);
+        let lock = Lock([2; 32]);
+        let mut history = History::default();
+        for event in [
+            Event::Submitted {
+                kind: TxKind::Staged,
+                keytags: vec![keytag(1), keytag(2)],
+                txid,
+            },
+            Event::Observed {
+                keytag: keytag(1),
+                stage: StageKind::Responded,
+                amount: 10,
+                txid,
+            },
+            Event::Gone {
+                keytag: keytag(1),
+                txid,
+            },
+            dead(4),
+            committed(1),
+            committed(2),
+            Event::Resolved {
+                keytag: keytag(1),
+                lock: Lock([1; 32]),
+                via: Via::Squash,
+            },
+            Event::Failed {
+                keytag: keytag(1),
+                lock,
+                slug: "unroutable".into(),
+            },
+            Event::Squashed {
+                keytag: keytag(1),
+                index: 4,
+                amount: 9,
+                resolved: 1,
+            },
+            Event::TimedOut {
+                keytag: keytag(1),
+                lock,
+            },
+        ] {
+            history.push(at(7), event);
+        }
+        history.push(at(8), committed(3));
+        history
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_history_round_trips_through_json() {
+        let history = every_event();
+        let json = serde_json::to_string(&history).unwrap();
+        assert_eq!(serde_json::from_str::<History>(&json).unwrap(), history);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_history_round_trips_through_toml() {
+        let history = every_event();
+        let text = toml::to_string(&history).unwrap();
+        // The entries are an array of tables.
+        assert!(text.contains("[[entries]]"), "{text}");
+        assert_eq!(toml::from_str::<History>(&text).unwrap(), history);
+
+        // An empty one too: no entries, nothing pending.
+        let empty = History::default();
+        let text = toml::to_string(&empty).unwrap();
+        assert_eq!(toml::from_str::<History>(&text).unwrap(), empty);
+    }
+
+    /// TOML integers are i64: an amount up to `i64::MAX` is safe in TOML; JSON takes any u64.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn toml_takes_amounts_up_to_i64_max() {
+        let observed = |amount| {
+            let mut history = History::default();
+            history.push(
+                at(1),
+                Event::Observed {
+                    keytag: keytag(1),
+                    stage: StageKind::Opened,
+                    amount,
+                    txid: Hash::from([5; 32]),
+                },
+            );
+            history
+        };
+        let max = observed(i64::MAX as u64);
+        let text = toml::to_string(&max).unwrap();
+        assert_eq!(toml::from_str::<History>(&text).unwrap(), max);
+        // One past it, the `toml` crate (0.9) is lenient both ways, but what it writes is out
+        // of the TOML spec (integers are i64), so other readers may refuse the file.
+        let text = toml::to_string(&observed(i64::MAX as u64 + 1)).unwrap();
+        let past = (i64::MAX as u64 + 1).to_string();
+        assert!(text.contains(&format!("amount = {past}")), "{text}");
+        assert!(past.parse::<i64>().is_err());
+        // JSON has no such limit.
+        let over = observed(u64::MAX);
+        let json = serde_json::to_string(&over).unwrap();
+        assert_eq!(serde_json::from_str::<History>(&json).unwrap(), over);
+    }
 }
