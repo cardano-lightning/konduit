@@ -107,8 +107,12 @@ once (`step can end now`; elapse now says `can: expire, end`); `l1 end`, `-y l1 
 and `l1 queue` then said `nothing queued`. The open and close txs had already settled by the
 next `l1 queue` (the devnet is fast). Code read found one bug: an in-flight open settled on
 the first sync, since a channel not on chain yet looked "gone"; fixed (an open waits for its
-utxo, a step still settles on gone) with a session test. Not run: a no-route quote (needs the
-gateway→merchant channel closed, not in the plan).
+utxo, a step still settles on gone) with a session test. Then (user OK) `@gateway-merchant`
+closed and submitted from `.run/client-gateway`; a new consumer `@w8b` opened with the fixed
+client: `l1 queue` right after submit showed the open in flight while `status` had no channel,
+and it settled once Opened. `-y l2 cln` on `@w8b` (null squash sent first): `error: adaptor
+gateway on @w8b: quote failed: no route found`, exit 1; json the same. The merchant
+responded; `l1 elapse` refused (`can: expire, end`), `l1 end` + submit ended it.
 
 2026-12-08, T19 live re-run of the T20 CLI (`9a3fe00`, `--features bln`) on pc's devnet, from
 `.run/client`, `--fmt text`: `info`, `status`; `l1 open --key consumer --tag @t19 --adaptor
@@ -169,9 +173,8 @@ Earlier, at `2dcdb7f`:
 
 ## Remaining work
 
-- Next: Wave 8 passed live (Verification). Still to see live: a no-route quote
-  (`quote failed: no route found`) and `cln.channel_dropped` (close gateway→merchant), an
-  in-flight open caught before it lands (the devnet lands txs within a second).
+- Next: Wave 8 passed live (Verification), no-route quote and in-flight open included. Not
+  seen: the gateway log lines `cln.channel_adopted` / `cln.channel_dropped` (pc's log).
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
 - Backlog: replace `l1 step` with explicit per-step commands plus helpers on top (scope doc
   "Backlog"). `Session::give_up` (records `Dead`) has no caller until something uses `Waiter`.
@@ -191,8 +194,8 @@ Earlier, at `2dcdb7f`:
 
 ## Concerns
 
-- **Devnet on pc** (2026-12-08, after the Wave 8 run, chain recreated at `6393100`):
-  gateway→merchant `@gateway-merchant` Opened and adopted by the gateway server; consumer
-  `@w8` ended; no other channels.
+- **Devnet on pc** (2026-12-08, after the Wave 8 run, chain recreated at `6393100`): no
+  gateway→merchant channel (`@gateway-merchant` ended), so cln quotes fail with no route
+  until one is opened; consumer `@w8b` Opened (null squash at index 0), `@w8` ended.
 - **Saved state:** the wasm `Lockeds` format changed (now a `ChequeBook`); books saved by older
   builds won't load.
