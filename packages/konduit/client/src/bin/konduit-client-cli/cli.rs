@@ -33,7 +33,7 @@ use crate::{
     config::{self, Config},
     edit,
     output::{Format, Report},
-    select, state, store,
+    select, state, status, store,
 };
 
 type Reqwest = transport::Reqwest;
@@ -244,6 +244,13 @@ pub enum Cmd {
     Adaptor(AdaptorArgs),
     /// Show own info: the keys, by name, and the wallet's key. Touches no network.
     Info,
+    /// Where everything stands, in one call: wallet, adaptors, and each of our channels.
+    ///
+    /// The wallet's address and balance, the named adaptors, and each of our channels (all
+    /// keys) on L1 and L2, with whether its adaptor knows it and, once closed, when `l1 step`
+    /// will work (an estimate). Syncs with the chain and the adaptors first; one that can't be
+    /// reached is reported, not fatal (without a chain, L1 is as cached). Signs nothing.
+    Status,
     /// Ask a named adaptor (or, without one, every named adaptor) who it is, and cache the
     /// answer. Never writes the config.
     Sync {
@@ -270,9 +277,9 @@ pub enum Cmd {
 /// Which of our channels a command acts on.
 #[derive(Debug, Clone, Default, clap::Args)]
 pub struct ChannelArg {
-    /// The channel's keytag (hex), or enough of its start to tell it apart. Default: the
-    /// only open channel.
-    #[arg(long, value_name = "KEYTAG_PREFIX")]
+    /// The channel's keytag (hex), or enough of its start to tell it apart; or `tag:<hex>` /
+    /// `tag:@text`, its tag exactly (any of our keys). Default: the only open channel.
+    #[arg(long, value_name = "KEYTAG_PREFIX|tag:TAG")]
     pub channel: Option<String>,
 }
 
@@ -600,6 +607,14 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+fn l1_amount(snapshot: &konduit_client::cache::Snapshot) -> u64 {
+    snapshot.l1.as_ref().map_or(0, |l1| l1.amount)
+}
+
+fn l1_stage(snapshot: &konduit_client::cache::Snapshot) -> Option<&str> {
+    snapshot.l1.as_ref().map(|l1| l1.stage.as_str())
+}
+
 /// The first few hex digits of a key: enough to recognise it.
 fn vk_prefix(key: &konduit_core::VerifyingKey) -> String {
     key.to_string().chars().take(8).collect()
@@ -670,6 +685,12 @@ impl Ctx {
             .map(|(keytag, snapshot)| select::Candidate {
                 keytag: keytag.clone(),
                 key: self.key_name(&keytag.split().0).unwrap_or("?").to_string(),
+                adaptor: self.adaptor_label(
+                    &session
+                        .cache()
+                        .resolve(session.config(), keytag, &snapshot.adaptor_key),
+                    &snapshot.adaptor_key,
+                ),
                 stage: snapshot.l1.as_ref().map(|l1| l1.stage.clone()),
             })
             .collect()
@@ -778,6 +799,7 @@ impl Ctx {
                 wallet_key: self.wallet_key.to_verification_key().to_string(),
                 wallet_address: self.wallet_address().map(|a| a.to_string()),
             }),
+            Cmd::Status => self.run_status().await.map(|s| Report::Status(Box::new(s))),
             Cmd::Init | Cmd::Adaptor(_) => unreachable!("run by `Cli::run`, without a config"),
             Cmd::Sync { adaptor } => self.run_sync(adaptor.as_deref()).await.map(Report::Doc),
             Cmd::Select { adaptor, channel } => self
@@ -1224,6 +1246,166 @@ impl Ctx {
                     squashed,
                 }
             }
+        })
+    }
+
+    /// `status`: syncs with the chain (if it can be asked: else the cache stands in) and with
+    /// every named adaptor, then reports. Signs and submits nothing.
+    async fn run_status(&self) -> anyhow::Result<status::Status> {
+        let connected = match &self.cardano {
+            None => Err("no `cardano` table in the config".to_string()),
+            Some(cardano) => cardano.connect().await.map_err(|e| format!("{e:#}")),
+        };
+        match connected {
+            Ok(connector) => {
+                let vk = self.wallet_key.to_verification_key();
+                let payment = Credential::from_key(Hash::<28>::new(vk));
+                let lovelace = match connector.utxos_at(&payment, None).await {
+                    Ok(utxos) => Some(utxos.values().map(|o| o.value().lovelace()).sum()),
+                    Err(e) => {
+                        eprintln!("wallet balance: {e:#}");
+                        None
+                    }
+                };
+                self.status_of(self.session(connector)?, None, lovelace)
+                    .await
+            }
+            Err(why) => {
+                self.status_of(self.session(Offline)?, Some(why), None)
+                    .await
+            }
+        }
+    }
+
+    async fn status_of<C: CardanoConnector>(
+        &self,
+        mut session: Sess<C>,
+        mut l1_error: Option<String>,
+        lovelace: Option<u64>,
+    ) -> anyhow::Result<status::Status> {
+        // Every named adaptor, asked afresh: which answer is part of the report.
+        let mut adaptors = BTreeMap::new();
+        for (name, url) in &self.adaptors {
+            let error = session.sync_info(url).await.err().map(|e| format!("{e:#}"));
+            let adaptor = status::Adaptor {
+                url: url.clone(),
+                reachable: error.is_none(),
+                error,
+            };
+            adaptors.insert(name.clone(), adaptor);
+        }
+        let up: Vec<String> = adaptors
+            .values()
+            .filter(|a| a.reachable)
+            .map(|a| a.url.clone())
+            .collect();
+
+        // The datum's stage (for when a step works) comes only from the chain.
+        let mut stages = BTreeMap::new();
+        if l1_error.is_none() {
+            match session.sync_l1().await {
+                Ok(sync) => {
+                    for c in sync.channels {
+                        stages.insert(c.keytag, c.datum_stage);
+                    }
+                }
+                Err(e) => l1_error = Some(format!("{e:#}")),
+            }
+        }
+
+        let keytags: Vec<Keytag> = self
+            .our_channels(&session)
+            .into_iter()
+            .map(|c| c.keytag)
+            .collect();
+        let now = now_ms();
+        let mut channels = Vec::new();
+        for keytag in keytags {
+            let Some(snapshot) = session.cache().snapshot(&keytag).cloned() else {
+                continue;
+            };
+            let resolution =
+                session
+                    .cache()
+                    .resolve(session.config(), &keytag, &snapshot.adaptor_key);
+            let mut l2_error = None;
+            let l2_status = match resolution.adaptor() {
+                None if matches!(resolution, Resolution::Ambiguous(_)) => {
+                    status::L2Status::AdaptorAmbiguous
+                }
+                None => status::L2Status::AdaptorUnknown,
+                Some(url) if !up.iter().any(|u| u == url) => status::L2Status::AdaptorUnreachable,
+                Some(url) => {
+                    let asked = match session.select(&keytag, url) {
+                        Ok(()) => session.observe_l2(&keytag).await.map(|_| ()),
+                        Err(e) => Err(e),
+                    };
+                    match asked {
+                        Ok(()) => status::L2Status::Fetched,
+                        // The adaptor's words for a channel it has no record of.
+                        Err(e) if format!("{e:#}").contains("No channel") => {
+                            status::L2Status::NotSeen
+                        }
+                        // ... and for one it knows, but holds no squash of yet.
+                        Err(e) if format!("{e:#}").contains("no receipt") => {
+                            status::L2Status::NoSquash
+                        }
+                        Err(e) => {
+                            l2_error = Some(format!("{e:#}"));
+                            status::L2Status::Failed
+                        }
+                    }
+                }
+            };
+            let snapshot = session
+                .cache()
+                .snapshot(&keytag)
+                .cloned()
+                .unwrap_or(snapshot);
+            let tag = keytag.split().1;
+            channels.push(status::Channel {
+                keytag: keytag.to_string(),
+                key: self.key_name(&keytag.split().0).unwrap_or("?").to_string(),
+                tag: tag.to_string(),
+                tag_text: select::tag_text(&tag).map(str::to_string),
+                adaptor: self.adaptor_label(&resolution, &snapshot.adaptor_key),
+                l1: snapshot.l1.as_ref().map(|l1| status::L1 {
+                    stage: l1.stage.clone(),
+                    amount: l1.amount,
+                }),
+                l2: snapshot.l2.as_ref().map(|l2| status::L2 {
+                    squash_amount: l2.squash.amount(),
+                    squash_index: l2.squash.index(),
+                    held: l2.held,
+                    spendable: match stages.get(&keytag) {
+                        Some(stage) => status::spendable(stage, l1_amount(&snapshot), l2),
+                        // From the cache: no datum, so no `subbed` to count.
+                        None if l1_stage(&snapshot) == Some("Opened") => snapshot.spendable(),
+                        None => None,
+                    },
+                    seen_at_ms: u64::from(l2.seen_at),
+                }),
+                l2_status,
+                l2_error,
+                step: stages.get(&keytag).and_then(|stage| {
+                    status::step(stage, Duration::from_millis(now), self.l1_tuning.window)
+                }),
+            });
+        }
+
+        Ok(status::Status {
+            wallet: status::Wallet {
+                address: self.wallet_address().map(|a| a.to_string()),
+                lovelace,
+            },
+            adaptors,
+            l1_source: if l1_error.is_none() {
+                status::Source::Chain
+            } else {
+                status::Source::Cache
+            },
+            l1_error,
+            channels,
         })
     }
 }

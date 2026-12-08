@@ -60,6 +60,9 @@ pub struct ChannelStatus {
     pub amount: u64,
     /// Which known adaptor serves it. Not settled if ambiguous, or missing.
     pub resolution: Resolution,
+    /// The stage as the datum has it, deadlines and all (what `stage` labels).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub datum_stage: konduit_core::Stage,
 }
 
 /// The outcome of [`Session::sync_l1`].
@@ -370,6 +373,7 @@ where
                 stage,
                 amount,
                 resolution,
+                datum_stage: channel.stage().clone(),
             });
         }
 
@@ -734,6 +738,23 @@ where
         Ok(squashed)
     }
 
+    /// Asks the adaptor where the channel `keytag` stands, signing and squashing nothing, and
+    /// overwrites the snapshot's L2 with it. `None` if the answer doesn't show it.
+    pub async fn observe_l2(&mut self, keytag: &Keytag) -> Result<Option<l2::Standing>> {
+        let status = self.squash_status(keytag).await?;
+        let standing = l2::Standing::from_status(&status);
+        if let Some(standing) = &standing
+            && let Some(snapshot) = self.cache.snapshot_mut(keytag)
+        {
+            snapshot.l2 = Some(L2Snapshot {
+                squash: standing.squash.clone(),
+                held: standing.held,
+                seen_at: l2::now(),
+            });
+        }
+        Ok(standing)
+    }
+
     /// Squashes what the adaptor owes us now, unprompted.
     pub async fn sync(&mut self, keytag: &Keytag) -> Result<Vec<Lock>> {
         let status = self.squash(keytag, SquashBody::default()).await?;
@@ -1087,6 +1108,30 @@ mod tests {
         let snapshot = session.cache().snapshot(&keytag()).unwrap();
         assert_eq!(snapshot.l2, Some(l2));
         assert_eq!(snapshot.spendable(), Some(12_000_000 - 5));
+    }
+
+    #[tokio::test]
+    async fn observing_l2_signs_nothing_and_records_the_squash_held() {
+        let (mut session, chain, fake) = session();
+        on_chain(&chain, 7, 10_000_000);
+        session.sync_l1().await.unwrap();
+
+        // A proposal is pending: observed, not signed. Only the one status is asked for.
+        fake.squashes.lock().unwrap().extend([
+            squash::Response::Incomplete(SquashProposal {
+                proposal: body(9, 3),
+                current: signed(body(5, 2)),
+                unlockeds: vec![],
+                lockeds: vec![],
+            }),
+            squash::Response::Complete,
+        ]);
+        let standing = session.observe_l2(&keytag()).await.unwrap().unwrap();
+        assert_eq!((standing.squash, standing.held), (body(5, 2), 0));
+        assert_eq!(fake.squashes.lock().unwrap().len(), 1, "nothing posted");
+        let snapshot = session.cache().snapshot(&keytag()).unwrap();
+        assert_eq!(snapshot.spendable(), Some(10_000_000 - 5));
+        assert!(session.history().entries().iter().all(|e| e.event.is_l1()));
     }
 
     #[tokio::test]
