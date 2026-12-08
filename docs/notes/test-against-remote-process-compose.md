@@ -3,13 +3,16 @@
 Run `process-compose-dev-env` on one machine (the dev host) and `konduit-client-cli` on another,
 over SSH tunnels. Nothing from the dev env needs to run on the client machine.
 
-**TL;DR (as of 2026-12-07):** tunnels up (5663, 5664, 1443, node socket forwarded to
-`.run/testnet/state-cluster9/bft1.socket`), demo configs copied to `.run/configs/`, then:
+**TL;DR (as of 2026-12-08):** tunnels up (5663, 5664, 1443, node socket forwarded to
+`.run/testnet/state-cluster9/bft1.socket`), the dev host's demo configs (`.env.consumer`,
+`.env.gateway`, `gateway.toml`) copied to `.run/configs/`, then:
 
 ```sh
-flake/heavy/scripts/setup-remote-channels.sh   # opens both channels if missing (L1), null squashes
+flake/heavy/scripts/setup-remote-channels.sh   # opens gateway->merchant and consumer->gateway if missing, null squashes
 flake/heavy/scripts/test-l2-remote.sh          # one cln + one bln payment, checked
 ```
+
+or walk through the demo by hand (below, "Demo walkthrough").
 
 The dev host only has to be running with its wallets funded (it does that on start). No smoke run
 is needed. After the dev host restarts or recreates the chain, run setup again. If
@@ -18,25 +21,28 @@ example while it waits for new protocol params), not the tunnel.
 
 ## Tunnel
 
-On the client machine:
+On the client machine, from the repo root (the scripts expect the socket in the repo; a
+Claude Code session can't see the user's `/tmp`):
 
 ```sh
+mkdir -p .run/testnet/state-cluster9
 ssh -N -o StreamLocalBindUnlink=yes \
   -L 5663:127.0.0.1:5663 \
   -L 5664:127.0.0.1:5664 \
   -L 1443:127.0.0.1:1443 \
-  -L /tmp/konduit-node.socket:/home/waalge/kompact/cardano-lightning/konduit/.run/testnet/state-cluster9/bft1.socket \
+  -L $PWD/.run/testnet/state-cluster9/bft1.socket:/home/waalge/kompact/cardano-lightning/konduit/.run/testnet/state-cluster9/bft1.socket \
   user@devhost
 ```
 
-| Forward                          | Needed for                                                                                                                                                                    |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **5663** gateway konduit-server  | all L2 commands (`l2 cln`, `l2 bln`, `l2 squash`), plus `l1 open`'s adaptor lookup                                                                                            |
-| **5664** merchant konduit-server | `l2 cln --payee http://127.0.0.1:5664`: the client fetches the invoice from the merchant directly, not through the gateway                                                    |
-| **1443** kupo (UTxO instance)    | only for L1 commands (`l1 channels` / `open` / `add` / `close` / `step`)                                                                                                      |
-| **node socket** (Unix socket)    | only for L1 commands. The `kupo-node` backend needs it as well as kupo: with kupo up and the socket missing, `l1 channels` fails with "failed to connect Kupo + node backend" |
+| Forward                          | Needed for                                                                                                                                                     |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **5663** gateway konduit-server  | all L2 commands on the consumer channel (`l2 cln`, `l2 bln`, `l2 squash`), `status`, plus `l1 open`'s adaptor lookup                                           |
+| **5664** merchant konduit-server | `l2 cln --payee http://127.0.0.1:5664`: the client fetches the invoice from the merchant directly, not through the gateway; the gateway->merchant channel's L2 |
+| **1443** kupo (UTxO instance)    | L1 commands (`l1 channels` / `open` / `add` / `close` / `step`) and the L1 half of `status`                                                                    |
+| **node socket** (Unix socket)    | the same. The `kupo-node` backend needs it as well as kupo: with kupo up and the socket missing, L1 fails with "failed to connect Kupo + node backend"         |
 
-If you only test L2 payments over channels that are already open, 5663 and 5664 are enough.
+Without 1443 and the socket, `status` falls back to the cached L1 state (`l1_source: "cache"`)
+and L2 payments on open channels still work.
 
 Not needed: 1442 (the indexer's kupo) and 8100 (process-compose control API).
 
@@ -46,119 +52,115 @@ Notes:
   `echo $CARDANO_NODE_SOCKET_PATH` inside the heavy dev shell.
 - **`StreamLocalBindUnlink=yes`** deletes a leftover local socket file from a previous session, so ssh can
   bind again when you reconnect.
-- **bln invoices** are not tunnelled. Create them on the BLN payee node directly with `bln-cli`
-  and `.env.bln.payee` (see `flake/heavy/README.md`). That goes over the internet, not through the
-  tunnel.
+- **bln invoices** are not tunnelled: `flake/heavy/scripts/demo-invoice.sh <sats>` asks the LND
+  node named in the repo `.env` (`LND_BASE_URL`, `LND_MACAROON`, quoted or not; never printed)
+  over the internet and prints only the bolt11.
 
-## Client environment
+## Client config
+
+`konduit-client-cli` reads `konduit-client.toml` from its working directory (or `--config`),
+and env `KONDUIT_CLIENT_*` (`__` between nested keys) as per-setting overrides. It reads no
+`.env` file. One dir per party, written by a script from the dev host's `.env.<role>`:
 
 ```sh
-# Copy these two lines from .run/cln-demo/consumer.env on the dev host
-export KONDUIT_SIGNING_KEY=<from consumer.env>
-export KONDUIT_TAG=636f6e73756d65722d67617465776179   # "consumer-gateway"
-export KONDUIT_SERVER_URL=http://127.0.0.1:5663
-
-# Only needed for L1 commands
-export KONDUIT_CARDANO_BACKEND=kupo-node
-export KONDUIT_KUPO_URI=http://127.0.0.1:1443
-export KONDUIT_NODE_SOCKET=/tmp/konduit-node.socket
-export KONDUIT_NETWORK=42                              # CARDANO_NODE_NETWORK_ID
+flake/heavy/scripts/write-client-config.sh            # consumer: .run/client
+flake/heavy/scripts/write-client-config.sh gateway    # gateway:  .run/client-gateway
+flake/heavy/scripts/write-client-config.sh [--force] [consumer|gateway] [dir]
 ```
 
-- The signing key is a fixed, fake demo key (`consumer_gateway_merchant` example), so copying it is harmless.
-- `KONDUIT_HOST_ADDRESS` is no longer needed: with `--server-url` the client reads where the
-  validator is deployed from the adaptor's `/info` (`tx_help.host_address`). Set it
-  (from `.run/cln-channels.env`) only to override that. It changes whenever the devnet is
-  recreated.
-- `KONDUIT_WALLET_KEY` (new, optional) is the key that pays for L1 transactions. It defaults to
-  the signing key. The paying key needs an ada-only UTxO worth about 4.5 ADA (or up to three
-  that add up to it) for collateral.
-- The `kupo-node` / `node` backends need the client built with the `node` feature. Otherwise
-  only Blockfrost is available, and that can't see the local devnet.
-- The client loads `.env.consumer` and then `.env` from the **current directory**, if present.
-  Values there are used silently, and shown by `--help`. Run from a directory without them (or
-  set the variables explicitly) so you know which key and server you're using.
+Each dir gets `secrets/<role>.sk` (0600) and a `konduit-client.toml`: `wallet_key_file` (pays for
+L1 txs; the same key, named explicitly), `[keys] <role>_file`, the adaptors (consumer: `gateway`
+on :5663 and `merchant` on :5664; gateway: `merchant` only), `[cardano]` for kupo-node with
+magic 42 and the absolute socket path, and `[state]`. It refuses to overwrite without
+`--force`. Overrides: `GATEWAY`, `MERCHANT`, `KUPO`, `NODE_SOCKET`, `CONFIGS`.
+
+- The demo keys are fixed, fake keys (`consumer_gateway_merchant` example): harmless, but the
+  scripts still never print them.
+- Where the validator is deployed comes from the adaptor's `/info`; `ref_script_host` overrides
+  it (rarely needed; it changes whenever the devnet is recreated).
+- The paying key needs an ada-only UTxO worth about 4.5 ADA (or up to three that add up to it)
+  for collateral. The dev host funds the demo wallets on start.
+- `cln` and `node` are on by default; `l2 bln` needs the client built with `--features bln`.
 
 ## State the client keeps
 
-Each run reads and writes files in the current directory, so use a scratch directory per scenario
-(or override the paths with `--config`, `--cache`, `--cheque-book`):
+Under `.konduit/` in the client dir (paths in `[state]`; `.json` / `.toml` paths are written in
+that format, anything else CBOR):
 
-| File                                       | Holds                                                                             | If you delete it                                              |
-| ------------------------------------------ | --------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `.konduit-config.cbor`                     | the adaptor urls we know                                                          | `config add` them again (`--server-url` adds its url for you) |
-| `.konduit-cache.cbor`                      | adaptor info, channels the chain showed, which adaptor serves each, activity logs | nothing lost; refetched with `sync` and `l1 channels`         |
-| `.konduit-cheque-book.cbor` (+ `.journal`) | the cheques we have signed, by lock                                               | the client could sign a lock it already signed                |
+| File                              | Holds                                               | If you delete it                               |
+| --------------------------------- | --------------------------------------------------- | ---------------------------------------------- |
+| `cheque-book.cbor` (+ `.journal`) | the cheques we have signed, by lock                 | the client could sign a lock it already signed |
+| `cache.cbor`                      | adaptor infos, one snapshot per channel (L1 and L2) | nothing lost: `sync` and `status` refetch it   |
+| `history.cbor`                    | events (submitted txs, observed stages, payments)   | the record is gone; nothing else depends on it |
+
+`state dump <cheque-book|cache|history> --to json|toml|cbor` prints one to stdout.
 
 **Recreating the devnet** changes adaptor keys, the host address and which channels exist.
-Delete the cache (and the config, if the urls changed) before the next run, or `select` will
-refuse a url whose key no longer matches the channel.
+Delete the cache before the next run.
 
-## Examples
+## Demo walkthrough
 
-Channels must be open and have a first (null) squash. On the dev host,
-the remote's smoke test run does both (see "What a Claude Code session needs").
+Starts from no consumer channel. The gateway->merchant channel must exist for `l2 cln` (the
+gateway routes the payment over it; without it the merchant answers `503 rail-unavailable ...
+No channel`, relayed by the gateway). Open it, and only it, with:
 
 ```sh
-B="cargo run -q -p konduit-client --features node,bln --"
-
-# who the gateway is, and remember it
-$B -y sync
-
-# cln: pay the merchant through the gateway
-$B -y l2 cln --payee http://127.0.0.1:5664 --amount 1000
-
-# bln: pay an invoice created on the BLN payee node
-$B -y l2 bln --invoice <bolt11> --amount 2000000
-
-# squash
-$B -y l2 squash
-
-# L1: find our channels and the adaptor serving each (needs the node socket forward)
-$B -y l1 channels
+flake/heavy/scripts/setup-remote-channels.sh --gateway-only
 ```
 
-Drop `-y` to see the quote and confirm interactively. The binary is `konduit-client-cli`.
+Build once, before the demo (`demo-invoice.sh` uses `$BLN_CLI` if set, else builds bln-cli):
 
-## What a Claude Code session needs to test against it
+```sh
+cargo build -p bln-client --features cli
+cargo build -p konduit-client --features bln
+export BLN_CLI=$PWD/target/debug/bln-cli
+K=$PWD/target/debug/konduit-client-cli
+INVOICE=$PWD/flake/heavy/scripts/demo-invoice.sh
+flake/heavy/scripts/write-client-config.sh     # once; .run/client
+cd .run/client
+```
 
-Everything below must be true on the machine the session runs on. Nothing here is a secret
-(the demo keys are fake), so none of it needs to go through the chat; set it in the shell or in
-a file the session can read.
+Then, from `.run/client` (add `--fmt text` to any command for a person; json is the default;
+without `-y` each tx and payment asks to confirm):
 
-1. **The tunnels are up on that machine.** Check:
-   ```sh
-   curl -s -m 5 http://127.0.0.1:5663/info | head -c 100   # gateway
-   curl -s -m 5 http://127.0.0.1:5664/info | head -c 100   # merchant
-   curl -s -m 5 http://127.0.0.1:1443/health | head -3     # kupo (L1 only)
-   ls -l /tmp/konduit-node.socket                          # node socket (L1 only)
-   ```
-2. **Channels are open.** _Since 2026-12-06 `setup-remote-channels.sh` does this from the
-   client machine, over the node socket forward. Only funding still needs the dev host. The
-   rest of this item is the older route._ The remote has done a smoke test run first. This is what funds the wallets and opens the
-   channels, and nothing on the client machine can: the faucet key, `cardano-cli` and the node
-   socket are on the dev host. The run must have (a) funded the consumer, gateway and merchant
-   wallets, and (b) opened both channels, consumer→gateway (`consumer-gateway`) and
-   gateway→merchant (`gateway-merchant`), about 10 ADA each. (The dev host's script is
-   `smoke-dual-rail.sh`. It is not in this checkout's `flake/heavy/scripts/`, which has
-   `fund-cln-wallets.sh` and the manual `l1 open` steps in the README.) A client-only session
-   can do the first null squash afterwards, with `submit-null-squash.sh`. Without a smoke run
-   the gateway answers `No channel`, and only the keyless commands (`config`, `sync`,
-   `select`, `cache`) can be tried.
-   Also needed: the consumer key and tag, from `.run/cln-demo/consumer.env` (synced here).
-3. **A build with `--features node,bln`** (`cln` is on by default).
-4. **A scratch working directory** with no stray `.env` / `.env.consumer`, and fresh state files
-   (see above), so a run starts from a known state. Keep the same directory across the steps of
-   one scenario, so the cheque book remembers what was signed.
-5. **For `l2 bln`: a BOLT11 invoice** from the BLN payee node, handed to the session. It can't
-   be made through the tunnel.
-6. **For L1 commands:** the node socket forward, `KONDUIT_NETWORK=42`, and a paying key with
-   funds (the signing key by default, or `KONDUIT_WALLET_KEY`).
+```sh
+$K info                                                    # key names, verification keys, wallet address
+$K status                                                  # wallet balance, adaptors, our channels (none yet)
+$K l1 open --key consumer --tag @demo --adaptor gateway 10000000
+$K status       # repeat until the channel shows l1.stage "Opened" and l2_status no_squash or fetched
+                # (not_seen: the gateway's indexer hasn't seen it yet, ~10 s)
+$K l2 cln --payee http://127.0.0.1:5664 --amount 1000     # pay the merchant through the gateway
+$K l2 bln --invoice "$($INVOICE 300)" --amount 1000000    # pay a 300 sat Lightning invoice
+$K status                                                  # squash amount and spendable moved
+$K l1 close
+$K status       # step.action / step.ready / step.after_ms: when `l1 step` will work (an estimate)
+$K l1 step
+```
+
+- `l2 bln --amount` is the principal in lovelace before fees, and is required: too little is
+  unroutable, too much overpays the gateway. 1000000 for a 300 sat invoice worked at the
+  devnet's FX (2026-12-08); use the invoice's value at the gateway's rate plus a little
+  headroom.
+- The gateway responds to a close at once (seen live: `Responded` right after `l1 close`), so
+  `l1 step` usually ends the channel rather than elapsing it. `l1 step` takes no `--channel`:
+  it uses the only key (unverified how it picks with several stepable channels).
+- More than one open channel (say `@consumer-gateway` from a full setup run) means L2 commands
+  and `l1 close` need `--channel tag:@demo`, or `--channel <keytag prefix>`. `tag:` matches
+  closed channels too, so a second demo on the same key wants a new tag (`@demo2`).
+
+The cache is recoverable, the rest is not:
+
+```sh
+rm .konduit/cache.cbor
+$K sync          # every named adaptor's /info
+$K status        # same channels, stages and squashes as before, from chain and adaptors
+$K state dump history --to json
+```
 
 ## Rerunning the L2 tests
 
-**Quick start: run the script.** From anywhere in the repo, with the tunnels up (5663, 5664) and
-the smoke run done:
+From anywhere in the repo, with the tunnels up and the channels open (`setup-remote-channels.sh`
+without `--gateway-only` opens the consumer's `@consumer-gateway` too):
 
 ```sh
 flake/heavy/scripts/test-l2-remote.sh            # one cln + one bln payment
@@ -166,87 +168,47 @@ flake/heavy/scripts/test-l2-remote.sh --no-bln   # skip bln (no LND in .env, or 
 flake/heavy/scripts/test-l2-remote.sh --no-cln
 ```
 
-It uses a fresh scratch state dir, reads the demo key from `.run/cln-demo/consumer.env` and the
-LND values from `.env` (never printed), and does everything below: preflight, null squash, an
-invoice, both payments, `sha256(secret) == lock`, and a check that the consumer→gateway total
-moved by at least the expected debit (amount plus each hop's `/info` flat fee: cln pays two hops, bln one). It prints `PASS` and exits 0,
-or prints `FAIL: <reason>` and exits non-zero (`No channel` means the remote needs a smoke run;
-an unreachable gateway/merchant means the tunnel is down). Each full run spends about 1.03 ADA
-of the ~10 ADA channel. It does not check the gateway→merchant total or LND settlement, and it
-does not touch L1.
+It pays from `.run/client` (written if missing), on the Opened consumer channel tagged
+`$CONSUMER_TAG` (default `@consumer-gateway`), with that dir's state. It sends a null squash if
+the gateway has none yet, makes a 300 sat invoice with `demo-invoice.sh`, pays both, checks
+`sha256(secret) == lock` against the `Committed` events in `cache log l2`, and checks that the
+channel's squash amount (from `status`) moved by at least the expected debit (amount plus each
+hop's `/info` flat fee: cln pays two hops, bln one). It prints `PASS` and exits 0, or prints
+`FAIL: <reason>` and exits non-zero. Each full run spends about 1.0 ADA of the ~10 ADA channel.
+It does not check the gateway->merchant total or LND settlement, and it does not touch L1.
+Overrides: `CONSUMER_DIR`, `CONSUMER_TAG`, `CLN_AMOUNT`, `BLN_SATS`, `BLN_AMOUNT`, `GATEWAY`,
+`MERCHANT`.
 
-**Build order matters.** `cargo run -p bln-client` and `submit-null-squash.sh` both rebuild
-`konduit-client` without `bln`, which silently drops the `l2 bln` subcommand
-(`unrecognized subcommand 'bln'`). The script builds with `--features bln` last. If you run the
-steps by hand, do the same, just before the payments.
+**Build order.** Older notes say building `bln-client` rebuilds `konduit-client` without `bln`
+and drops the `l2 bln` subcommand (`unrecognized subcommand 'bln'`); not rechecked. The script
+makes the invoice first and builds the client last; by hand, build `bln-client` first.
 
-The client prints a non-JSON `quote = ...` line before the JSON result, so don't pipe its stdout
-straight into `jq`.
+**Checking by hand**
 
-The manual steps follow, for when you need to deviate. Everything runs from the repo root against
-the tunnelled gateway and merchant. Use a scratch state directory so the cheque book, config and
-cache start empty, and reuse it for every step of one run.
-
-```sh
-# 0. Is a channel there? (GET only.) "no receipt: submit a null squash first" or a squash
-#    object means yes. "No channel" means the smoke run hasn't happened.
-set -a; . .run/cln-demo/consumer.env; set +a
-KT=$(target/debug/konduit-client-cli info | tail -1)
-curl -s -H "KONDUIT: $KT" http://127.0.0.1:5663/pay/konduit/squash
-
-# 1. Build WITH bln. A plain `cargo build -p konduit-client` drops the bln subcommand.
-cargo build -p konduit-client --features bln
-
-# 2. Scratch state, and the demo consumer's key and tag.
-S=$(mktemp -d)
-export KONDUIT_CONFIG=$S/config.cbor KONDUIT_CACHE=$S/cache.cbor KONDUIT_CHEQUE_BOOK=$S/book.cbor
-set -a; . .run/cln-demo/consumer.env; set +a      # KONDUIT_SIGNING_KEY, KONDUIT_TAG, KONDUIT_SERVER_URL
-B=target/debug/konduit-client-cli
-
-# 3. First null squash on both channels (pure L2). Reuse the existing build.
-CLN_DEMO_CONFIG_DIR=$PWD/.run/cln-demo KONDUIT_SERVER_GATEWAY_PORT=5663 KONDUIT_SERVER_MERCHANT_PORT=5664 \
-  CARGO_TARGET_DIR=$PWD/target flake/heavy/scripts/submit-null-squash.sh
-
-# 4. cln payment, consumer -> gateway -> merchant.
-RUST_LOG=info $B -y l2 cln --payee http://127.0.0.1:5664 --amount 1000
-
-# 5. bln payment. Make an invoice on the LND node in .env (about 1 ADA = 300,000 msat at the
-#    FX_* rates there), then pay it. Read the two values without echoing .env: it holds
-#    macaroons.
-export LND_BASE_URL=$(sed -nE 's/^LND_BASE_URL[[:space:]]*=[[:space:]]*"(.*)"[[:space:]]*$/\1/p' .env | head -1)
-export LND_MACAROON=$(sed -nE 's/^LND_MACAROON[[:space:]]*=[[:space:]]*"(.*)"[[:space:]]*$/\1/p' .env | head -1)
-INV=$(cargo run -q -p bln-client --features cli -- invoice --amount-msat 300000 --description "demo" | jq -r .bolt11)
-$B -y l2 bln --invoice "$INV" --amount 1000000       # drop -y to see the quote first
-```
-
-**Checking the result**
-
-- Each payment prints `Success` and the secret. `sha256(secret)` (hex-decoded) should equal the
-  lock: `$B cache log l2 | jq` shows each `Commit` with its `lock`.
-- The channel totals move by the debit: a cln payment of 1000 debits 21,000 lovelace on
-  consumer→gateway and 11,000 on gateway→merchant (a flat fee of 10,000 at each hop then; the devnet now charges 1441, so 3,882 and 2,441); a bln payment
-  of 1,000,000 debits 1,010,000 on consumer→gateway only. Read them with the GET in step 0
-  (`"current":{"body":{"amount":…,"index":…}}`), using the gateway's key and tag
-  `gateway-merchant` against :5664 for the second channel.
-
-**Budget.** Each channel holds about 10 ADA. A round of one cln plus one bln payment uses about
-1.03 ADA on consumer→gateway. At the last check about 6.16 ADA was used and about 3.84 ADA was
-left, so one more round of three fits, and then the remote needs a fresh smoke test run.
+- Each payment prints `{"quote": ..., "outcome": {"Success": "<secret>"}, "squashed": [...]}`.
+  `sha256(secret)` (hex-decoded) equals the lock: `$K cache log l2` lists each `Committed`
+  event with its `lock`.
+- `status` shows each channel's `l2.squash_amount` and `squash_index`. A cln payment of 1000
+  debits 1000 plus both hops' flat fee (1441 each on the devnet now: 3,882) on
+  consumer->gateway; a bln payment debits its principal plus the gateway's fee. The
+  gateway->merchant channel's numbers: `status` from `.run/client-gateway`.
 
 **Pitfalls seen**
 
 - The route is `POST /pay/{rail}/commit`. `/pay/{rail}/pay` no longer exists, and a client
   built before that rename gets a `404` with an empty body.
-- Never `cat` or print `.env`: it holds LND macaroons. Extract only the values you need.
-- `--help` prints the current values of `KONDUIT_*` environment variables, including the
-  signing key.
-- The repo's `.env` and `.env.consumer` are for a different (preprod) setup. Use
-  `.run/cln-demo/consumer.env`.
+- Never `cat` or print `.env` or `.run/configs/.env.*`: `.env` holds LND macaroons. Extract only
+  the values you need.
 - Someone else may be driving the same devnet: the adaptors can already be ahead of a null
   squash, in which case it settles 0 cheques. That is fine.
 - A BLN invoice is single use. Make a new one for each payment.
+- `l1 open` on a tag that already has a channel makes a second channel with the same keytag;
+  `--channel` can't tell them apart. `setup-remote-channels.sh` checks `status` first.
 
 ### Last checked
+
+A dated log, kept as written: entries before 2026-12-08 use the old client config (`KONDUIT_*`
+env, `.konduit-*.cbor` in the working dir, `.run/cln-demo/`), which is gone.
 
 On 2026-11-23, from the machine the Claude Code session runs on:
 

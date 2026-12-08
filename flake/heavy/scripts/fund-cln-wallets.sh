@@ -92,8 +92,12 @@ export KONDUIT_GATEWAY_MERCHANT_OPEN='$GM_OPEN'
 EOF
 
 cat >&2 << 'EOF'
-Open each channel once (a second open on a tag makes a second channel):
-  KONDUIT_CLIENT_SIGNING_KEY=$KONDUIT_CONSUMER_WALLET KONDUIT_CLIENT_TAG=$KONDUIT_CONSUMER_GATEWAY_TAG \
-    KONDUIT_CLIENT_SERVER_URL=$KONDUIT_GATEWAY_URL konduit-client-cli l1 open <lovelace>
-and likewise gateway -> merchant. Or let smoke-dual-rail.sh do it.
+Open each channel once (a second open on a tag makes a second channel), from a client dir
+written by flake/heavy/scripts/write-client-config.sh <consumer|gateway> <dir> (set CONFIGS,
+GATEWAY, MERCHANT, KUPO, NODE_SOCKET for this host):
+  cd <consumer dir> && konduit-client-cli l1 open --key consumer \
+    --tag $KONDUIT_CONSUMER_GATEWAY_TAG --adaptor gateway <lovelace>
+  cd <gateway dir> && konduit-client-cli l1 open --key gateway \
+    --tag $KONDUIT_GATEWAY_MERCHANT_TAG --adaptor merchant <lovelace>
+Or let smoke-dual-rail.sh do it.
 EOF
