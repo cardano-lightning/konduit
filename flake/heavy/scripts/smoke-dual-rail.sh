@@ -160,8 +160,9 @@ ensure_channel() { # name, role, wallet, tag (hex), adaptor name
     return 0
   fi
   say "$name: opening with $CHANNEL_LOVELACE lovelace"
-  client "$role" -y l1 open --key "$role" --tag "$tag" --adaptor "$adaptor" "$CHANNEL_LOVELACE" >&2 \
-    || fail "$name: open failed"
+  client "$role" l1 open --key "$role" --tag "$tag" --adaptor "$adaptor" "$CHANNEL_LOVELACE" >&2 \
+    || fail "$name: queueing the open failed"
+  client "$role" -y l1 submit >&2 || fail "$name: open failed"
   for _ in $(seq 60); do
     if channel_open "$wallet" "$tag"; then
       say "$name: open on chain"

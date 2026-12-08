@@ -21,6 +21,7 @@
 //! cheque_book = ".konduit/cheque-book.cbor"   # unrecoverable: back it up
 //! cache       = ".konduit/cache.cbor"         # recoverable: delete any time
 //! history     = ".konduit/history.cbor"       # unrecoverable, not critical
+//! queue       = ".konduit/queue.cbor"         # what l1 submit will send: user intent
 //!
 //! [policy]
 //! max_fee = 5000                              # lovelace: pay a quote this cheap without asking
@@ -96,6 +97,9 @@ pub struct State {
     pub cache: PathBuf,
     /// Events. Not recoverable, not critical.
     pub history: PathBuf,
+    /// What's queued for L1, and the txs submitted from it not yet seen landing. The
+    /// user's intent: not rebuilt from the chain.
+    pub queue: PathBuf,
 }
 
 impl Default for State {
@@ -104,6 +108,7 @@ impl Default for State {
             cheque_book: ".konduit/cheque-book.cbor".into(),
             cache: ".konduit/cache.cbor".into(),
             history: ".konduit/history.cbor".into(),
+            queue: ".konduit/queue.cbor".into(),
         }
     }
 }
@@ -205,6 +210,7 @@ network_magic = 42
 cheque_book = ".konduit/cheque-book.cbor"   # unrecoverable: back it up
 cache       = ".konduit/cache.cbor"         # recoverable: delete any time
 history     = ".konduit/history.cbor"       # unrecoverable, not critical: drain or prune
+queue       = ".konduit/queue.cbor"         # what l1 submit will send: user intent
 "#;
 
     #[test]

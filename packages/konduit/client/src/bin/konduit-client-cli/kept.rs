@@ -120,6 +120,7 @@ pub struct Kept<C: CardanoConnector> {
     pub session: Session<Arc<C>, Reqwest, Embedded<C>>,
     pub cache: Snapshot,
     pub history: Snapshot,
+    pub queue: Snapshot,
 }
 
 impl<C: CardanoConnector> std::ops::Deref for Kept<C> {
@@ -149,6 +150,13 @@ impl<C: CardanoConnector> Drop for Kept<C> {
                 path = %self.history.path.display(),
                 error = %format_args!("{e:#}"),
                 "store.history_save_failed"
+            );
+        }
+        if let Err(e) = self.queue.save(self.session.queued()) {
+            tracing::warn!(
+                path = %self.queue.path.display(),
+                error = %format_args!("{e:#}"),
+                "store.queue_save_failed"
             );
         }
     }

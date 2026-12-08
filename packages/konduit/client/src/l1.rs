@@ -13,11 +13,11 @@ use crate::{
 use anyhow::anyhow;
 use cardano_connector::CardanoConnector;
 use cardano_wallet::Wallet;
-use konduit_core::{Constants, Duration, Stage, VerifyingKey};
+use konduit_core::{Constants, Duration, VerifyingKey};
 use konduit_tx2::{
     Interval, Queue,
     queue::{BuildConfig, Settings, Utxos},
-    step::Want,
+    step::{Can, Want},
 };
 use std::collections::BTreeMap;
 
@@ -30,10 +30,124 @@ pub struct OpenIntent {
     pub amount: u64,
 }
 
-/// What to do with an opened channel of ours.
+/// A step the consumer takes on a channel of ours: one [`Want`] each, named as tx2 names it.
+/// The adaptor's steps (sub, respond, unlock) are not here: they need the consumer's receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Intent {
-    Add(u64),
+    /// Lovelace, on top of what it locks. Opened only.
+    #[n(0)]
+    Add(#[n(0)] u64),
+    /// Opened only.
+    #[n(1)]
     Close,
+    /// Closed, once its close period is up: take it all back.
+    #[n(2)]
+    Elapse,
+    /// Responded with nothing pending: take the rest.
+    #[n(3)]
+    End,
+    /// Responded, once a pending cheque has timed out.
+    #[n(4)]
+    Expire,
+}
+
+impl Intent {
+    pub fn want(self) -> Want {
+        match self {
+            Intent::Add(amount) => Want::Add { amount },
+            Intent::Close => Want::Close,
+            Intent::Elapse => Want::Elapse,
+            Intent::End => Want::End,
+            Intent::Expire => Want::Expire,
+        }
+    }
+
+    /// As the CLI names it: `add`, `close`, `elapse`, `end`, `expire`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Intent::Add(_) => "add",
+            Intent::Close => "close",
+            Intent::Elapse => "elapse",
+            Intent::End => "end",
+            Intent::Expire => "expire",
+        }
+    }
+}
+
+/// Why an intent wasn't staged.
+#[derive(Debug, thiserror::Error)]
+pub enum StageError {
+    #[error("no channel of ours with tag {0}")]
+    NoChannel(Tag),
+    #[error("{count} channels of ours have tag {tag}; expected one")]
+    Ambiguous { tag: Tag, count: usize },
+    /// The channel's stage can never take it.
+    #[error("channel {keytag}: can't {}: it is {stage}", intent.label())]
+    Refused {
+        keytag: Keytag,
+        intent: Intent,
+        stage: String,
+        /// What the consumer can do instead, now or later.
+        can: Vec<Can>,
+    },
+}
+
+/// What a consumer can do with `channel`: its [`Channel::can`], less the adaptor's steps.
+pub fn consumer_can(channel: &Channel) -> Vec<Can> {
+    channel
+        .can()
+        .into_iter()
+        .filter(|can| !can.is_adaptor())
+        .collect()
+}
+
+/// Stages exactly `opens` and `intents` (by tag, on `consumer`'s channels in `queue`'s view),
+/// and nothing else. Sans-io. A step the channel's stage can never take is refused; a time
+/// bound is the pick's business.
+pub fn stage(
+    queue: &mut Queue,
+    consumer: &VerifyingKey,
+    opens: Vec<OpenIntent>,
+    intents: &BTreeMap<Tag, Intent>,
+) -> Result<(), StageError> {
+    for (tag, intent) in intents {
+        let ours: Vec<(Input, Channel)> = queue
+            .channels()
+            .iter()
+            .filter(|(_, c)| c.constants().add_vkey == *consumer && &c.constants().tag == tag)
+            .map(|(i, c)| (i.clone(), c.clone()))
+            .collect();
+        let (input, channel) = match ours.as_slice() {
+            [] => return Err(StageError::NoChannel(tag.clone())),
+            [one] => one.clone(),
+            many => {
+                return Err(StageError::Ambiguous {
+                    tag: tag.clone(),
+                    count: many.len(),
+                });
+            }
+        };
+        queue
+            .propose_input(input, intent.want())
+            .map_err(|_| StageError::Refused {
+                keytag: channel.keytag(),
+                intent: *intent,
+                stage: channel.stage().label().to_string(),
+                can: consumer_can(&channel),
+            })?;
+    }
+    for open in opens {
+        let constants = Constants {
+            tag: open.tag,
+            add_vkey: *consumer,
+            sub_vkey: open.sub_vkey,
+            close_period: open.close_period,
+        };
+        queue.add_open(Channel::new_open(None, constants, open.amount));
+    }
+    Ok(())
 }
 
 /// A submitted transaction, and the channels it touches.
@@ -114,9 +228,8 @@ where
             .filter(move |(_, channel)| own(&channel.constants().add_vkey)))
     }
 
-    /// Opens `opens`, applies `intents` to `consumer`'s opened channels by tag, and steps on
-    /// whatever else of `consumer`'s the chain already allows: elapse a closed channel whose
-    /// close period is up, end or expire a responded one.
+    /// Opens `opens` and applies `intents` to `consumer`'s channels by tag: exactly that,
+    /// nothing else of `consumer`'s is stepped ([`stage`]).
     ///
     /// `wallet` pays for it, and has nothing to do with `consumer` (though it may be the same
     /// key): it supplies the fuel, the collateral and the change address, adds its own witness,
@@ -135,36 +248,11 @@ where
             .queue(wallet, stake_credential, script_deployment_address)
             .await?;
         queue.keep_if(|channel| channel.constants().add_vkey == consumer_key);
-
-        for (input, channel) in queue.channels().clone() {
-            let want = match channel.stage() {
-                Stage::Opened(..) => match intents.get(&channel.constants().tag) {
-                    Some(Intent::Add(amount)) => Want::Add { amount: *amount },
-                    Some(Intent::Close) => Want::Close,
-                    None => continue,
-                },
-                Stage::Closed(..) => Want::Elapse,
-                Stage::Responded(_, pendings) if pendings.is_empty() => Want::End,
-                Stage::Responded(..) => Want::Expire,
-            };
-            // A step the stage can't take now is not this tx's business.
-            let _ = queue.propose_input(input, want);
-        }
-        for open in opens {
-            let constants = Constants {
-                tag: open.tag,
-                add_vkey: consumer_key,
-                sub_vkey: open.sub_vkey,
-                close_period: open.close_period,
-            };
-            queue.add_open(Channel::new_open(None, constants, open.amount));
-        }
-
+        stage(&mut queue, &consumer_key, opens, &intents)?;
         self.submit(queue, consumer, wallet).await
     }
 
-    /// Adds `amount` lovelace to the channel of `consumer` with `tag`. Like [`Client::execute`],
-    /// it steps on whatever else of `consumer`'s the chain allows.
+    /// Adds `amount` lovelace to the channel of `consumer` with `tag`, and nothing else.
     pub async fn add(
         &self,
         consumer: &impl Signer,
@@ -174,17 +262,6 @@ where
         amount: u64,
         script_deployment_address: &Address<kind::Shelley>,
     ) -> anyhow::Result<Submission> {
-        let consumer_key = consumer.verifying_key();
-        let matching = self
-            .channels(|key| key == &consumer_key, stake_credential)
-            .await?
-            .filter(|(_, channel)| &channel.constants().tag == tag)
-            .count();
-        match matching {
-            0 => return Err(anyhow!("no channel of ours with tag {tag} to add to")),
-            1 => {}
-            many => return Err(anyhow!("{many} channels match tag {tag}; expected one")),
-        }
         self.execute(
             consumer,
             wallet,
@@ -335,4 +412,122 @@ pub fn window(half: Duration) -> Interval {
         .duration_since(web_time::UNIX_EPOCH)
         .unwrap_or_default();
     Interval::around(Duration(now), half, half)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use konduit_core::Stage;
+    use konduit_tx2::fixtures;
+
+    /// A queue viewing our channels 1 (opened), 2 (closed, period up) and 3 (responded,
+    /// nothing pending): before T21, any tx of ours would have stepped 2 and 3 as well.
+    fn queue() -> Queue {
+        let channels = [
+            fixtures::channel(1, 10_000_000, Stage::Opened(0, vec![])),
+            fixtures::channel(
+                2,
+                10_000_000,
+                Stage::Closed(0, vec![], Duration::from_secs(1)),
+            ),
+            fixtures::channel(3, 10_000_000, Stage::Responded(0, vec![])),
+        ];
+        let view: Utxos = channels
+            .iter()
+            .enumerate()
+            .map(|(n, c)| (fixtures::input(n as u8 + 1, 0), fixtures::output(c)))
+            .collect();
+        let mut queue = Queue::new(Settings::new(fixtures::network_parameters()));
+        queue.replace_view(&view);
+        queue
+    }
+
+    fn tag(n: u8) -> Tag {
+        fixtures::constants(n).tag
+    }
+
+    fn consumer() -> VerifyingKey {
+        fixtures::vk(fixtures::CONSUMER)
+    }
+
+    #[test]
+    fn only_the_intent_is_staged() {
+        let mut queue = queue();
+        stage(
+            &mut queue,
+            &consumer(),
+            vec![],
+            &BTreeMap::from([(tag(1), Intent::Close)]),
+        )
+        .unwrap();
+        let wants: Vec<_> = queue.wants().values().cloned().collect();
+        assert_eq!(wants, [Want::Close], "channels 2 and 3 are left alone");
+        assert!(queue.opens().is_empty());
+    }
+
+    #[test]
+    fn each_step_is_its_own_intent() {
+        let mut queue = queue();
+        let intents = BTreeMap::from([(tag(2), Intent::Elapse), (tag(3), Intent::End)]);
+        stage(&mut queue, &consumer(), vec![], &intents).unwrap();
+        let mut wants: Vec<_> = queue.wants().values().map(Want::label).collect();
+        wants.sort();
+        assert_eq!(wants, ["Elapse", "End"]);
+    }
+
+    #[test]
+    fn an_open_stages_only_the_open() {
+        let mut queue = queue();
+        let open = OpenIntent {
+            tag: tag(9),
+            sub_vkey: fixtures::vk(fixtures::ADAPTOR),
+            close_period: Duration::from_secs(3_600),
+            amount: 5_000_000,
+        };
+        stage(&mut queue, &consumer(), vec![open], &BTreeMap::new()).unwrap();
+        assert!(queue.wants().is_empty());
+        assert_eq!(queue.opens().len(), 1);
+    }
+
+    #[test]
+    fn a_step_the_stage_cant_take_is_refused_with_what_it_can() {
+        let mut queue = queue();
+        let err = stage(
+            &mut queue,
+            &consumer(),
+            vec![],
+            &BTreeMap::from([(tag(1), Intent::Elapse)]),
+        )
+        .unwrap_err();
+        let StageError::Refused {
+            intent, stage, can, ..
+        } = &err
+        else {
+            panic!("{err}");
+        };
+        assert_eq!((*intent, stage.as_str()), (Intent::Elapse, "Opened"));
+        assert_eq!(
+            can,
+            &[Can::Add, Can::Close],
+            "the adaptor's sub is not ours"
+        );
+        assert!(queue.wants().is_empty(), "nothing staged");
+    }
+
+    #[test]
+    fn a_tag_not_ours_is_no_channel() {
+        let mut queue = queue();
+        let intents = BTreeMap::from([(tag(7), Intent::Close)]);
+        let err = stage(&mut queue, &consumer(), vec![], &intents).unwrap_err();
+        assert!(matches!(err, StageError::NoChannel(_)), "{err}");
+        // Someone else's key: not ours either.
+        let err = stage(
+            &mut queue,
+            &fixtures::vk(fixtures::ADAPTOR),
+            vec![],
+            &BTreeMap::from([(tag(1), Intent::Close)]),
+        )
+        .unwrap_err();
+        assert!(matches!(err, StageError::NoChannel(_)), "{err}");
+    }
 }

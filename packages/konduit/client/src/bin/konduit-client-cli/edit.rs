@@ -36,6 +36,7 @@ wallet_key_file = "secrets/wallet.sk"     # or `wallet_key = "<hex>"`
 cheque_book = ".konduit/cheque-book.cbor" # unrecoverable: back it up
 cache = ".konduit/cache.cbor"             # recoverable: delete any time
 history = ".konduit/history.cbor"         # unrecoverable, not critical
+queue = ".konduit/queue.cbor"             # what `l1 submit` sends: your intent
 
 # When a payment goes ahead without asking (`-y`: always).
 [policy]

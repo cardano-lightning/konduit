@@ -42,6 +42,9 @@ pub enum Output {
     Status(Box<Status>),
     Selected(Selected),
     Pruned(Pruned),
+    Queued(Queued),
+    QueueView(QueueView),
+    Unqueued(Unqueued),
     Submitted(Submitted),
     Quoted(Quoted),
     Squashed(Squashed),
@@ -112,14 +115,76 @@ pub struct Pruned {
     pub dropped: usize,
 }
 
-/// What an L1 tx was built for.
+/// One thing queued: a step on a channel, or an open.
+#[derive(Debug, Clone, Serialize)]
+pub struct QueueEntry {
+    pub channel: ChannelRef,
+    /// `open`, `add`, `close`, `elapse`, `end` or `expire`.
+    pub step: &'static str,
+    /// Lovelace put in (open, add).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount: Option<u64>,
+}
+
+/// `l1 open|add|close|elapse|end|expire`: queued, nothing signed or submitted.
+#[derive(Debug, Serialize)]
+pub struct Queued {
+    pub queued: QueueEntry,
+}
+
+/// Something queued that stays queued, and why.
+#[derive(Debug, Clone, Serialize)]
+pub struct Held {
+    pub channel: ChannelRef,
+    pub step: &'static str,
+    pub why: String,
+}
+
+/// A tx submitted from the queue, not yet seen landing.
+#[derive(Debug, Serialize)]
+pub struct InFlightTx {
+    pub txid: String,
+    pub carried: Vec<QueueEntry>,
+}
+
+/// `l1 queue`.
+#[derive(Debug, Serialize)]
+pub struct QueueView {
+    pub queued: Vec<QueueEntry>,
+    pub in_flight: Vec<InFlightTx>,
+}
+
+/// `l1 unqueue`.
+#[derive(Debug, Serialize)]
+pub struct Unqueued {
+    pub dropped: Vec<QueueEntry>,
+    /// In-flight txs forgotten.
+    pub forgot: Vec<String>,
+}
+
+/// What `l1 submit` is about to send, and what stays queued: the offer its prompt shows.
+#[derive(Debug)]
+pub struct Preview {
+    pub carried: Vec<QueueEntry>,
+    pub kept: Vec<Held>,
+}
+
+impl Display for Preview {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        for e in &self.carried {
+            writeln!(f, "{}", e.channel)?;
+            line(f, "send", entry_text(e))?;
+        }
+        held_text(f, &self.kept)
+    }
+}
+
+/// How an L1 tx was put together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
-    Open,
-    Add,
-    Close,
-    Step,
+    /// `l1 submit`: from the queue.
+    Submit,
     /// `l1 tx`: staged by hand.
     Staged,
 }
@@ -131,9 +196,27 @@ pub struct Submitted {
     pub txid: String,
     /// Ours it touches.
     pub channels: Vec<ChannelRef>,
-    /// Lovelace put in (open, add).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub amount: Option<u64>,
+    /// What it carried from the queue (`l1 submit`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub carried: Vec<QueueEntry>,
+    /// What stays queued, and why (`l1 submit`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Held>,
+}
+
+fn entry_text(e: &QueueEntry) -> String {
+    match e.amount {
+        Some(amount) => format!("{} {}", e.step, ada(amount)),
+        None => e.step.to_string(),
+    }
+}
+
+fn held_text(f: &mut Formatter<'_>, held: &[Held]) -> fmt::Result {
+    for h in held {
+        writeln!(f, "{}", h.channel)?;
+        line(f, "kept", format!("{}: {}", h.step, h.why))?;
+    }
+    Ok(())
 }
 
 /// `l2 quote`: the adaptor's quote, as it gave it.
@@ -426,26 +509,68 @@ impl Display for Output {
             Output::Status(status) => write!(f, "{status}"),
             Output::Selected(s) => writeln!(f, "channel {} now uses {}", s.keytag, s.selected),
             Output::Pruned(p) => writeln!(f, "dropped {} history entries", p.dropped),
-            Output::Submitted(s) => {
-                let action = match s.action {
-                    Action::Open => "open",
-                    Action::Add => "add",
-                    Action::Close => "close",
-                    Action::Step => "step",
-                    Action::Staged => "tx",
-                };
-                let what = match s.amount {
-                    Some(amount) => format!("submitted {}, tx {}", ada(amount), s.txid),
-                    None => format!("submitted, tx {}", s.txid),
-                };
-                if s.channels.is_empty() {
-                    return writeln!(f, "{action} {what}");
+            Output::Queued(q) => {
+                writeln!(f, "{}", q.queued.channel)?;
+                line(f, "queued", entry_text(&q.queued))
+            }
+            Output::QueueView(v) => {
+                if v.queued.is_empty() && v.in_flight.is_empty() {
+                    return writeln!(f, "nothing queued");
                 }
-                for channel in &s.channels {
-                    writeln!(f, "{channel}")?;
-                    line(f, action, &what)?;
+                for e in &v.queued {
+                    writeln!(f, "{}", e.channel)?;
+                    line(f, "queued", entry_text(e))?;
+                }
+                for tx in &v.in_flight {
+                    for e in &tx.carried {
+                        writeln!(f, "{}", e.channel)?;
+                        line(
+                            f,
+                            "sent",
+                            format!("{}, tx {} (not yet seen landing)", entry_text(e), tx.txid),
+                        )?;
+                    }
                 }
                 Ok(())
+            }
+            Output::Unqueued(u) => {
+                if u.dropped.is_empty() && u.forgot.is_empty() {
+                    return writeln!(f, "nothing to drop");
+                }
+                for e in &u.dropped {
+                    writeln!(f, "{}", e.channel)?;
+                    line(f, "dropped", entry_text(e))?;
+                }
+                for txid in &u.forgot {
+                    writeln!(f, "forgot tx {txid}")?;
+                }
+                Ok(())
+            }
+            Output::Submitted(s) => {
+                let what = format!("submitted, tx {}", s.txid);
+                match s.action {
+                    Action::Submit => {
+                        for e in &s.carried {
+                            writeln!(f, "{}", e.channel)?;
+                            line(
+                                f,
+                                e.step,
+                                format!(
+                                    "{}{what}",
+                                    e.amount.map(|a| format!("{} ", ada(a))).unwrap_or_default()
+                                ),
+                            )?;
+                        }
+                    }
+                    Action::Staged if s.channels.is_empty() => writeln!(f, "tx {what}")?,
+                    Action::Staged => {
+                        for channel in &s.channels {
+                            writeln!(f, "{channel}")?;
+                            line(f, "tx", &what)?;
+                        }
+                    }
+                }
+                held_text(f, &s.kept)
             }
             Output::Quoted(Quoted(quote)) => writeln!(f, "quote {}", quote_text(quote)),
             Output::Squashed(s) => {
@@ -727,23 +852,57 @@ mod tests {
 
     #[test]
     fn a_tx_names_what_and_which_channel() {
+        let open = QueueEntry {
+            channel: channel(),
+            step: "open",
+            amount: Some(10_000_000),
+        };
         let out = Output::Submitted(Submitted {
-            action: Action::Open,
+            action: Action::Submit,
             txid: "aa".repeat(32),
             channels: vec![channel()],
-            amount: Some(10_000_000),
+            carried: vec![open],
+            kept: vec![Held {
+                channel: channel(),
+                step: "elapse",
+                why: "time bound infeasible: too early".into(),
+            }],
         });
         assert_eq!(
             out.to_string(),
             format!(
-                "channel @demo (key consumer, adaptor gateway)\n  open   submitted 10.000000 ada, tx {}\n",
+                "channel @demo (key consumer, adaptor gateway)\n  open   10.000000 ada submitted, tx {}\n\
+                 channel @demo (key consumer, adaptor gateway)\n  kept   elapse: time bound infeasible: too early\n",
                 "aa".repeat(32)
             )
         );
         let v = json(&out);
-        assert_eq!(v["action"], "open");
-        assert_eq!(v["amount"], 10_000_000);
+        assert_eq!(v["action"], "submit");
+        assert_eq!(v["carried"][0]["step"], "open");
+        assert_eq!(v["carried"][0]["amount"], 10_000_000);
+        assert_eq!(v["kept"][0]["step"], "elapse");
         assert_eq!(v["channels"][0]["key"], "consumer");
+    }
+
+    #[test]
+    fn a_queued_step_says_queued() {
+        let out = Output::Queued(Queued {
+            queued: QueueEntry {
+                channel: channel(),
+                step: "close",
+                amount: None,
+            },
+        });
+        assert_eq!(
+            out.to_string(),
+            "channel @demo (key consumer, adaptor gateway)\n  queued close\n"
+        );
+        assert_eq!(json(&out)["queued"]["step"], "close");
+        let empty = Output::QueueView(QueueView {
+            queued: vec![],
+            in_flight: vec![],
+        });
+        assert_eq!(empty.to_string(), "nothing queued\n");
     }
 
     #[test]

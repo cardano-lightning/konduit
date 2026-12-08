@@ -96,8 +96,8 @@ Open each channel once (a second open on a tag makes a second channel), from a c
 written by flake/heavy/scripts/write-client-config.sh <consumer|gateway> <dir> (set CONFIGS,
 GATEWAY, MERCHANT, KUPO, NODE_SOCKET for this host):
   cd <consumer dir> && konduit-client-cli l1 open --key consumer \
-    --tag $KONDUIT_CONSUMER_GATEWAY_TAG --adaptor gateway <lovelace>
+    --tag $KONDUIT_CONSUMER_GATEWAY_TAG --adaptor gateway <lovelace> && konduit-client-cli l1 submit
   cd <gateway dir> && konduit-client-cli l1 open --key gateway \
-    --tag $KONDUIT_GATEWAY_MERCHANT_TAG --adaptor merchant <lovelace>
+    --tag $KONDUIT_GATEWAY_MERCHANT_TAG --adaptor merchant <lovelace> && konduit-client-cli l1 submit
 Or let smoke-dual-rail.sh do it.
 EOF
