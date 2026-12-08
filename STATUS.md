@@ -4,7 +4,7 @@ Updated: 2026-12-08, branch `subbitify`. Focus now: a demo-ready `konduit-client
 progress and decisions in `proposal-client-demo.md`, untracked). Porting subbit's ideas: plan
 and per-idea detail in `docs/notes/subbit-port-scope.md`.
 
-**Client demo, waves 1–4 merged:**
+**Client demo, waves 1–4 and T15 merged:**
 
 - Wave 1 (`14505da`): channel out-ref kept; cache split into per-channel snapshots +
   `History`; client TOML is `[keys]`, required `wallet_key`, `[adaptors.<name>]`, `[state]`
@@ -26,8 +26,13 @@ and per-idea detail in `docs/notes/subbit-port-scope.md`.
   role (`consumer`|`gateway`); `setup-remote-channels.sh` opens `@gateway-merchant` with the
   new CLI. Tests 37 + 46 + 11 pass, clippy and workspace check clean; scripts `bash -n` only.
 - Wave 5: T14 demo run passed live on pc's devnet (Verification).
-- Next: wave 6 (proposal "Wave 6"): null squash sent before paying (T15), sent/received
-  messages (T16) and errors (T18) rationalized after approval, live re-run (T19).
+- Wave 6 (merge `d5ef510` T15): `l2 cln|bln|pay` send the null squash before quoting when
+  the adaptor has none from us; `l2 squash` says "null squash accepted"; "no receipt" gets a
+  hint. Tests 40 + 48 + 11 pass, clippy and workspace check clean; not run live. T16/T18
+  became an audit (inventories in the proposal), not schemes.
+- Next: wave 7 (proposal "Wave 7: the CLI as an API"): T20, design the CLI as an API (typed
+  inputs and outputs, one parse, one render, one error path, no ad hoc output), gate on the
+  user's approval, implement; then T19 live.
 
 ## Summary
 
@@ -101,7 +106,7 @@ Earlier, at `2dcdb7f`:
 
 ## Remaining work
 
-- Next: client demo wave 6 (`proposal-client-demo.md`, "Wave 6": T15, T16, T18, T19).
+- Next: client demo wave 7 (`proposal-client-demo.md`, "Wave 7": T20 CLI as an API, then T19).
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
 - Backlog: replace `l1 step` with explicit per-step commands plus helpers on top (scope doc
   "Backlog"). `Session::give_up` (records `Dead`) has no caller until something uses `Waiter`.
