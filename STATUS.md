@@ -4,7 +4,7 @@ Updated: 2026-12-08, branch `subbitify`. Focus now: a demo-ready `konduit-client
 progress and decisions in `proposal-client-demo.md`, untracked). Porting subbit's ideas: plan
 and per-idea detail in `docs/notes/subbit-port-scope.md`.
 
-**Client demo, waves 1–2 merged:**
+**Client demo, waves 1–4 merged:**
 
 - Wave 1 (`14505da`): channel out-ref kept; cache split into per-channel snapshots +
   `History`; client TOML is `[keys]`, required `wallet_key`, `[adaptors.<name>]`, `[state]`
@@ -16,14 +16,16 @@ and per-idea detail in `docs/notes/subbit-port-scope.md`.
   per-channel commands, L2 commands follow the channel's adaptor, `info` shows the wallet
   address; `write-client-config.sh` (`.env.consumer` → `.run/client/konduit-client.toml` +
   `secrets/consumer.sk`).
-- Merged tree: `cargo test -p konduit-client --features bln` 36 + 22 + 8 pass, clippy clean,
-  `cargo check --workspace` clean. **Not run live since `f1b0da0`.** `setup-remote-channels.sh`,
-  `test-l2-remote.sh` and the remote how-to still use the old client config and fail until T13.
 - Wave 3 (merges `609931c` T8, "merge T9"): state files by extension (`human` feature,
   `.json`/`.toml`/`.cbor`), `state dump`; `status` (wallet, adaptors, per channel L1/L2,
   whether the adaptor sees it, step estimate); `--channel tag:<hex>|tag:@text`. Tests 37 + 37
   - 11 pass, clippy clean; `status` checked live.
-- Next: wave 4 (T10 polish, T13 docs and scripts), wave 5 (T14 live demo run).
+- Wave 4 (merges `6251fce` T10, `92ad1b7` T13): text output in ada and spans, one-line errors
+  with hints (cln "No channel" blames the adaptor's onward route); json durations as `*_ms`
+  integers. Scripts and the remote how-to on the new config; `write-client-config.sh` takes a
+  role (`consumer`|`gateway`); `setup-remote-channels.sh` opens `@gateway-merchant` with the
+  new CLI. Tests 37 + 46 + 11 pass, clippy and workspace check clean; scripts `bash -n` only.
+- Next: wave 5 (T14 live demo run).
 
 ## Summary
 
@@ -86,7 +88,7 @@ Earlier, at `2dcdb7f`:
 
 ## Remaining work
 
-- Next: the client demo (`proposal-client-demo.md`, waves 3–5).
+- Next: the client demo (`proposal-client-demo.md`, wave 5: T14 live).
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
 - Backlog: replace `l1 step` with explicit per-step commands plus helpers on top (scope doc
   "Backlog"). `Session::give_up` (records `Dead`) has no caller until something uses `Waiter`.
