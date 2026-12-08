@@ -117,7 +117,7 @@ mod tests {
         let e = Error::lib(e.context("quote"), Some("gateway"), Some("@demo"));
         assert_eq!(
             e.to_string(),
-            "adaptor gateway on @demo: holds no squash from us yet"
+            "adaptor gateway on @demo: squash required: it holds none from us yet"
         );
         let e: anyhow::Error = adaptor::Error::Unreachable("connection refused".into()).into();
         assert_eq!(

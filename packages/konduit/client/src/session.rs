@@ -717,39 +717,6 @@ where
         Ok((status, outcome))
     }
 
-    /// Quotes, as [`Self::quote`], to pay: first sending the null squash unless the cache shows
-    /// the adaptor holds a squash from us. If the cache was wrong (the adaptor says it has no
-    /// receipt), sends it then and asks again. Signs nothing the adaptor proposes.
-    pub async fn quote_to_pay(
-        &mut self,
-        keytag: &Keytag,
-        rail: &str,
-        amount: u64,
-        instruction: Vec<u8>,
-    ) -> Result<quote::Response> {
-        let known = self.knows_l2(keytag);
-        if !known {
-            self.null_squash_applied(keytag).await?;
-        }
-        match self.quote(keytag, rail, amount, instruction.clone()).await {
-            Err(e) if known && l2::is_no_receipt(&e) => {
-                if let Some(snapshot) = self.cache.snapshot_mut(keytag) {
-                    snapshot.l2 = None;
-                }
-                self.null_squash_applied(keytag).await?;
-                self.quote(keytag, rail, amount, instruction).await
-            }
-            quote => quote,
-        }
-    }
-
-    /// [`Self::null_squash`], its answer recorded (nothing proposed is signed).
-    async fn null_squash_applied(&mut self, keytag: &Keytag) -> Result<l2::SquashOutcome> {
-        let (status, outcome) = self.null_squash(keytag).await?;
-        self.apply_squash(keytag, status, false).await?;
-        Ok(outcome)
-    }
-
     /// Does the cache show the adaptor holding a squash from us on `keytag`?
     fn knows_l2(&self, keytag: &Keytag) -> bool {
         self.cache
@@ -1303,71 +1270,49 @@ mod tests {
         })
     }
 
+    /// A quote is never preceded by a squash: an adaptor holding none from us refuses it, and
+    /// the refusal says a squash is required. The null squash is sent only when asked for.
     #[tokio::test]
-    async fn a_quote_to_pay_sends_the_null_squash_only_when_needed() {
+    async fn a_quote_needs_a_squash_sent_by_hand() {
         let (mut session, chain, fake) = session();
         on_chain(&chain, 7, 10_000_000);
         session.sync_l1().await.unwrap();
         session.drain_history();
-        let quote = quote::Response {
-            index: 1,
-            amount: 1_000,
-            relative_timeout: 60_000,
-            fee: 7,
-        };
 
-        // Nothing known of L2: the null squash goes first, and is accepted.
-        fake.squashes.lock().unwrap().push_back(null_held());
-        fake.quotes.lock().unwrap().push_back(Ok(quote.clone()));
-        let quoted = session
-            .quote_to_pay(&keytag(), "konduit", 993, vec![])
+        fake.quotes.lock().unwrap().push_back(Err(
+            "data: channel : no receipt: submit a null squash first",
+        ));
+        let e = session
+            .quote(&keytag(), "konduit", 993, vec![])
             .await
-            .unwrap();
-        assert_eq!(quoted, quote);
-        let l2 = session.cache().snapshot(&keytag()).unwrap().l2.clone();
-        assert_eq!(l2.map(|l2| l2.squash), Some(SquashBody::default()));
-        let null_accepted = || Event::Squashed {
-            keytag: keytag(),
-            index: 0,
-            amount: 0,
-            resolved: 0,
-        };
-        fn events<C: CardanoConnector, T: Transport, W: Wallet>(
-            session: &mut Session<C, T, W>,
-        ) -> Vec<Event> {
-            session
-                .drain_history()
-                .into_iter()
-                .map(|e| e.event)
-                .collect()
-        }
-        assert_eq!(events(&mut session), [null_accepted()]);
+            .unwrap_err();
+        assert!(l2::is_no_receipt(&e), "{e:#}");
+        assert!(session.drain_history().is_empty());
 
-        // Known now: straight to the quote (a squash posted would find no answer).
-        fake.quotes.lock().unwrap().push_back(Ok(quote.clone()));
-        session
-            .quote_to_pay(&keytag(), "konduit", 993, vec![])
-            .await
-            .unwrap();
-        assert_eq!(events(&mut session), []);
-
-        // The cache was wrong: the adaptor has no receipt. Null squash, then ask again.
-        fake.quotes.lock().unwrap().extend([
-            Err("data: channel : no receipt: submit a null squash first"),
-            Ok(quote.clone()),
-        ]);
-        fake.squashes.lock().unwrap().push_back(null_held());
-        session
-            .quote_to_pay(&keytag(), "konduit", 993, vec![])
-            .await
-            .unwrap();
-        assert_eq!(events(&mut session), [null_accepted()]);
-        assert!(fake.quotes.lock().unwrap().is_empty());
-        assert!(fake.squashes.lock().unwrap().is_empty());
-
-        // Sent again by hand, with the cache showing one: nothing new accepted.
+        // Sent: accepted, as a squash at 0, 0, and logged so.
         fake.squashes.lock().unwrap().push_back(null_held());
         let (_, outcome) = session.null_squash(&keytag()).await.unwrap();
-        assert_eq!(outcome, l2::SquashOutcome::Unchanged);
+        assert_eq!(
+            outcome,
+            l2::SquashOutcome::Squashed {
+                index: 0,
+                amount: 0,
+                locks: vec![],
+            }
+        );
+        let events: Vec<Event> = session
+            .drain_history()
+            .into_iter()
+            .map(|e| e.event)
+            .collect();
+        assert_eq!(
+            events,
+            [Event::Squashed {
+                keytag: keytag(),
+                index: 0,
+                amount: 0,
+                resolved: 0,
+            }]
+        );
     }
 }

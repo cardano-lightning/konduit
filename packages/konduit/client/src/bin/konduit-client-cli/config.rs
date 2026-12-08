@@ -24,6 +24,7 @@
 //!
 //! [policy]
 //! max_fee = 5000                              # lovelace: pay a quote this cheap without asking
+//! squash = "auto"                             # squash before paying, sign proposals: unasked
 //! ```
 //!
 //! For a one-off, env: `KONDUIT_CLIENT_ADAPTORS__GATEWAY__URL=... konduit-client-cli adaptor info`.

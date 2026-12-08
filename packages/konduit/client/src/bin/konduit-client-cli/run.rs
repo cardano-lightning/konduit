@@ -549,16 +549,13 @@ impl Ctx {
             )),
 
             L2Cmd::Squash { .. } => {
-                let (status, null) = s.null_squash(&keytag).await.map_err(fail)?;
-                let and_confirm = self.confirm_squash(&name, &status)?;
-                let squash = match s
-                    .apply_squash(&keytag, status, and_confirm)
+                let squash = self
+                    .squash(&mut s, &keytag, &name)
                     .await
-                    .map_err(fail)?
-                {
-                    SquashOutcome::Unchanged => null,
-                    signed => signed,
-                };
+                    .map_err(|e| match e {
+                        Error::Other(Cause(e)) => fail(e),
+                        e => e,
+                    })?;
                 Output::Squashed(Squashed { channel, squash })
             }
 
@@ -573,8 +570,14 @@ impl Ctx {
                         cause: Cause(e),
                     })?;
                 let instruction = cln::quote_instruction(invoice.payee)?;
+                self.squash_first(&mut s, &keytag, &name)
+                    .await
+                    .map_err(|e| match e {
+                        Error::Other(Cause(e)) => fail(e),
+                        e => e,
+                    })?;
                 let quote = s
-                    .quote_to_pay(&keytag, cln::RAIL, invoice.amount, instruction)
+                    .quote(&keytag, cln::RAIL, invoice.amount, instruction)
                     .await
                     .map_err(fail)?;
                 let ask = Ask::Cln {
@@ -611,8 +614,14 @@ impl Ctx {
             } => {
                 use konduit_client::rail::bln;
                 let instruction = bln::quote_instruction(invoice.text.clone())?;
+                self.squash_first(&mut s, &keytag, &name)
+                    .await
+                    .map_err(|e| match e {
+                        Error::Other(Cause(e)) => fail(e),
+                        e => e,
+                    })?;
                 let quote = s
-                    .quote_to_pay(&keytag, bln::RAIL, *amount, instruction)
+                    .quote(&keytag, bln::RAIL, *amount, instruction)
                     .await
                     .map_err(fail)?;
                 let ask = Ask::Bln {
@@ -657,7 +666,38 @@ impl Ctx {
         }
     }
 
-    /// Whether to sign the squash `status` proposes: nothing to sign is no; `-y` or the user
+    /// `l2 squash`: sends the null squash (changing nothing if the adaptor holds a later one),
+    /// then signs what the adaptor proposes, if anything, as [`Self::confirm_squash`] allows.
+    /// What was signed, either, is the outcome.
+    async fn squash(
+        &self,
+        s: &mut Kept<Offline>,
+        keytag: &Keytag,
+        adaptor: &str,
+    ) -> Result<SquashOutcome> {
+        let (status, null) = s.null_squash(keytag).await?;
+        let and_confirm = self.confirm_squash(adaptor, &status)?;
+        Ok(match s.apply_squash(keytag, status, and_confirm).await? {
+            SquashOutcome::Unchanged => null,
+            signed => signed,
+        })
+    }
+
+    /// Before a payment: squash first if `-y` or the policy says so. Otherwise nothing: an
+    /// adaptor that needs a squash refuses the quote, and that error says so.
+    async fn squash_first(
+        &self,
+        s: &mut Kept<Offline>,
+        keytag: &Keytag,
+        adaptor: &str,
+    ) -> Result<()> {
+        if self.yes || self.policy.squash() == Verdict::Accept {
+            self.squash(s, keytag, adaptor).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether to sign the squash `status` proposes: nothing to sign is no; `-y`, the policy or the user
     /// says yes; a no is [`Error::Declined`].
     fn confirm_squash(&self, adaptor: &str, status: &squash::Response) -> Result<bool> {
         let squash::Response::Incomplete(proposal) = status else {
@@ -666,7 +706,10 @@ impl Ctx {
         if !l2::needs_squash(status) {
             return Ok(false);
         }
-        if self.yes || prompt::ask(&prompt::squash_offer(adaptor, proposal), "Sign squash?")? {
+        if self.yes
+            || self.policy.squash() == Verdict::Accept
+            || prompt::ask(&prompt::squash_offer(adaptor, proposal), "Sign squash?")?
+        {
             Ok(true)
         } else {
             Err(Error::Declined("signed"))
