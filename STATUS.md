@@ -4,11 +4,23 @@ Updated: 2026-12-08, branch `subbitify`. Focus now: a demo-ready `konduit-client
 progress and decisions in `proposal-client-demo.md`, untracked). Porting subbit's ideas: plan
 and per-idea detail in `docs/notes/subbit-port-scope.md`.
 
-**Client demo, wave 1 merged (`14505da`):** channel out-ref kept; cache split into per-channel
-snapshots + `History`; client TOML is `[keys]`, required `wallet_key`, `[adaptors.<name>]`,
-`[state]` (no `tag`, no CBOR adaptor store); `init`, `adaptor list|add|del`; `sync` syncs every
-adaptor; `l1 open --tag`; `demo-invoice.sh`. Tests and clippy pass; not run live. **Devnet
-scripts and the remote how-to still use the old client config and fail until T12/T13.**
+**Client demo, waves 1–2 merged:**
+
+- Wave 1 (`14505da`): channel out-ref kept; cache split into per-channel snapshots +
+  `History`; client TOML is `[keys]`, required `wallet_key`, `[adaptors.<name>]`, `[state]`
+  (no `tag`, no CBOR adaptor store); `init`, `adaptor list|add|del`; `sync` syncs every
+  adaptor; `l1 open --tag`; `demo-invoice.sh`.
+- Wave 2 (merges `c7d55aa`, `cc65bb7`, "merge lane L"): typed history (signed-off event set,
+  seq, drain, prune); `Cache`/`History` serde both ways (json, toml round trips); every key in
+  the keyring, `l1 open [--key] --tag [--adaptor]`, `--channel <keytag prefix>` on
+  per-channel commands, L2 commands follow the channel's adaptor, `info` shows the wallet
+  address; `write-client-config.sh` (`.env.consumer` → `.run/client/konduit-client.toml` +
+  `secrets/consumer.sk`).
+- Merged tree: `cargo test -p konduit-client --features bln` 36 + 22 + 8 pass, clippy clean,
+  `cargo check --workspace` clean. **Not run live since `f1b0da0`.** `setup-remote-channels.sh`,
+  `test-l2-remote.sh` and the remote how-to still use the old client config and fail until T13.
+- Next: wave 3 (T8 state files by extension, T9 `status`), wave 4 (T10 polish, T13 docs and
+  scripts), wave 5 (T14 live demo run).
 
 ## Summary
 
@@ -65,7 +77,10 @@ Earlier, at `2dcdb7f`:
 
 ## Remaining work
 
-- Next: devnet output in one line shape (scope doc "Backlog"; plan agreed).
+- Next: the client demo (`proposal-client-demo.md`, waves 3–5).
+- Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
+- Backlog: replace `l1 step` with explicit per-step commands plus helpers on top (scope doc
+  "Backlog"). `Session::give_up` (records `Dead`) has no caller until something uses `Waiter`.
 - Re-read protocol parameters mid-lifecycle (claimer; scope doc "Backlog"). Until then a
   cost-model change on chain needs a server restart.
 - Live: a claim tx that dies (needs a second node socket to race through, or isn't worth
