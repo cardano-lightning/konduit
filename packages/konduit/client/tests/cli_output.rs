@@ -100,7 +100,13 @@ fn failure_leaves_stdout_empty_and_exits_non_zero() {
     let out = run(&["l2", "squash"]);
     assert!(!out.status.success());
     assert!(out.stdout.is_empty(), "stdout: {:?}", out.stdout);
-    assert!(!out.stderr.is_empty());
+    // One line, saying what to do.
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(
+        err.starts_with("error: ") && err.contains("l1 open"),
+        "{err}"
+    );
 }
 
 #[test]
