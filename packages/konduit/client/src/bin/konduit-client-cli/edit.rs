@@ -40,6 +40,7 @@ history = ".konduit/history.cbor"         # unrecoverable, not critical
 # When a payment goes ahead without asking (`-y`: always).
 [policy]
 # max_fee = 5000                          # lovelace: a quote with a fee up to this is paid
+# squash = "auto"                         # or "manual" (default): squash first unasked
 "#;
 
 /// Writes [`SKELETON`] to `path`, which must not exist.

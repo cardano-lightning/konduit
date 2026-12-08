@@ -23,7 +23,7 @@ pub enum Error {
     NoChannel,
     /// It knows the channel, but holds no squash from us yet: it takes no quote or cheque
     /// until it has the null squash.
-    #[error("holds no squash from us yet")]
+    #[error("squash required: it holds none from us yet")]
     NoReceipt,
     /// It answered no, as bare text.
     #[error("{status}: {body}")]
