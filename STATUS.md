@@ -51,6 +51,12 @@ All of it passed a live run on pc's devnet at `f1b0da0`, server claims and `l1 t
 
 ## Verification
 
+2026-12-08, smoke run of the merged client (`e01de63`) on pc's devnet, from `.run/client`:
+`write-client-config.sh`, `info`, `l1 open --tag @smoke --adaptor gateway 10000000`, `l2 bln`
+(300 sat, `demo-invoice.sh`), `l2 cln` to merchant, `l1 close`: all landed, both rails
+squashed. cln needed a gateway→merchant `@gateway-merchant` channel first (opened with the new
+CLI as the gateway). Findings folded into T9, T10, T13 (proposal, "Smoke run").
+
 2026-12-07, after server metrics and index tracing, local (the wasm check is from the earlier
 run; neither change touches wasm):
 
@@ -95,7 +101,8 @@ Earlier, at `2dcdb7f`:
 
 ## Concerns
 
-- **Devnet on pc:** both demo channels are ended (closed in the live test). Run
-  `setup-remote-channels.sh` before the next L2 run.
+- **Devnet on pc** (2026-12-08): consumer `@smoke` Responded (not stepped); gateway→merchant
+  `@gateway-merchant` Opened (cln works); a stray gateway→merchant `@gw` Opened, which the
+  server ignores (scope doc backlog "Server uses one configured channel per rail").
 - **Saved state:** the wasm `Lockeds` format changed (now a `ChequeBook`); books saved by older
   builds won't load.

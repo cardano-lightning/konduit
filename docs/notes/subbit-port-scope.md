@@ -401,6 +401,10 @@ Client here over the tunnels; servers on pc. Every step passed except as noted.
   start) leaves the server evaluating with the old model: every sub went `OutOfExError` at
   ~1.8e11 mem (uplc's placeholder price for builtins the model lacks). The devnet now starts
   the servers after `enact-plutusv3-cost-model`; the real fix is a re-read per tick or epoch.
+- **kupo-indexer output not pretty on pc** (2026-12-07). In pc's process-compose TUI the
+  `kupo-indexer` process is raw kupo JSON at Debug, hard to read beside our text logs. The
+  plan below only drops it to Info and leaves the JSON; making it readable (filter or
+  reformat) is open.
 - **Devnet output, one line shape** (2026-12-07, next up). The process-compose processes print
   four shapes beside our `HH:MM:SS.mmm LEVEL event k=v`: cargo build output (every server
   start, and every 10s from the scheduled `cargo run` indexer), `set -x` traces, kupo JSON
@@ -414,3 +418,21 @@ Client here over the tunnels; servers on pc. Every step passed except as noted.
   `devnet.script_published`, `devnet.cost_model_enacted`, `devnet.tx_submitted`) and the
   design doc's table; (4) `kupo-indexer` to Info, its JSON left alone; (5) later, code: the
   indexer as a daemon (`index --every`) on `konduit-telemetry` with `index.*` events.
+- **Replace the esoteric `l1 step`** (2026-12-08). `konduit-client-cli l1 step` (and
+  `Session::step`) "settles whatever the chain already allows" on every channel of one key:
+  the user can't see or choose what it will do, it takes no `--key`/`--channel` (errors with
+  several keys), and `l1 open|add|close` also step everything else as a side effect. Instead:
+  explicit commands, one per step the consumer can take (e.g. after `close`, the step that
+  takes funds back once the close period ends), each on `--channel`, doing only that; then
+  ergonomic helpers on top (e.g. a `settle`/"do what's due" that lists what it will run, or a
+  `status` hint naming the next command). Decide whether open/add/close keep the piggy-back
+  stepping. Name the commands after the protocol steps in `konduit_tx2::Channel` (not
+  invented here); CLI surface needs the user's sign-off.
+- **Server uses one configured channel per rail** (2026-12-08, seen live). The gateway's cln
+  rail pays the merchant only over the channel whose tag is in its config
+  (`tag = "gateway-merchant"`). Any other channel the gateway's key holds at that adaptor (a
+  wrong tag, a second channel) is ignored: never paid from, topped up, closed or reported, so
+  its funds sit idle until someone closes it by hand with the client. Seen with a stray `@gw`
+  channel on pc's devnet (still open). Fix: the server finds its channels at the payee's
+  adaptor by key, picks one with room, and reports (or closes) the rest; or at least logs
+  channels it ignores. Server behaviour: needs the user's sign-off.
