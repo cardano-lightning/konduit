@@ -1,6 +1,7 @@
 mod cli;
 mod config;
 mod connector;
+mod edit;
 mod output;
 mod prompt;
 mod store;
@@ -14,6 +15,6 @@ async fn main() -> anyhow::Result<()> {
     konduit_telemetry::init("warn");
     let cli = Cli::parse();
     let fmt = cli.fmt;
-    let out = cli.load()?.run().await?;
+    let out = cli.run().await?;
     output::render(fmt, &out)
 }

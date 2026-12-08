@@ -70,6 +70,13 @@ pub struct Adaptor {
     pub url: String,
 }
 
+/// The named adaptors alone: what `adaptor list` reads, without needing the rest valid.
+#[derive(Debug, Default, Deserialize)]
+pub struct AdaptorsOnly {
+    #[serde(default)]
+    pub adaptors: BTreeMap<String, Adaptor>,
+}
+
 /// What's kept on disk, relative to the working directory.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]

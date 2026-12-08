@@ -30,6 +30,7 @@ use std::{
 
 use crate::{
     config::{self, Config},
+    edit,
     output::{Format, Report},
     store,
 };
@@ -61,12 +62,69 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// The command, with the config it runs under.
-    pub fn load(self) -> anyhow::Result<Ctx> {
-        let sources = self.config.sources(
+    /// Runs the command. The config-writing ones run on the file alone (it may not exist yet,
+    /// or not be complete); the rest run under the loaded config.
+    pub async fn run(self) -> anyhow::Result<Report> {
+        match &self.cmd {
+            Cmd::Init => {
+                let path = self.config_file()?;
+                edit::init(&path)?;
+                eprintln!(
+                    "wrote {}: set the wallet key and a signing key, then `adaptor add <name> <url>`",
+                    path.display()
+                );
+                Ok(Report::Doc(json!({ "wrote": path })))
+            }
+            Cmd::Adaptor(args) => self.run_adaptor(args).map(Report::Doc),
+            _ => self.load()?.run().await,
+        }
+    }
+
+    fn sources(&self) -> konduit_config::Sources {
+        self.config.sources(
             std::path::Path::new(config::DEFAULT_FILE),
             config::ENV_PREFIX,
-        );
+        )
+    }
+
+    /// The one file an edit writes: the `--config` given, else the default.
+    fn config_file(&self) -> anyhow::Result<PathBuf> {
+        match self.config.config.as_slice() {
+            [] => Ok(PathBuf::from(config::DEFAULT_FILE)),
+            [one] => Ok(one.clone()),
+            _ => bail!("this command writes one config file: give `--config` once"),
+        }
+    }
+
+    fn run_adaptor(&self, args: &AdaptorArgs) -> anyhow::Result<Value> {
+        Ok(match &args.cmd {
+            AdaptorCmd::List => {
+                let sources = self.sources();
+                let only: config::AdaptorsOnly =
+                    anyhow::Context::with_context(sources.load(), || {
+                        format!(
+                            "config from {:?}, then env {}*",
+                            sources.files, sources.env_prefix
+                        )
+                    })?;
+                serde_json::to_value(config::named_urls(&only.adaptors))?
+            }
+            AdaptorCmd::Add { name, url } => {
+                let path = self.config_file()?;
+                edit::edit_file(&path, |text| edit::add_adaptor(text, name, url))?;
+                json!({ "added": name, "url": AdaptorConfig::normalize(url) })
+            }
+            AdaptorCmd::Del { name } => {
+                let path = self.config_file()?;
+                edit::edit_file(&path, |text| edit::del_adaptor(text, name))?;
+                json!({ "removed": name })
+            }
+        })
+    }
+
+    /// The command, with the config it runs under.
+    fn load(self) -> anyhow::Result<Ctx> {
+        let sources = self.sources();
         let config: Config = anyhow::Context::with_context(sources.load(), || {
             format!(
                 "config from {:?}, then env {}*",
@@ -109,7 +167,7 @@ pub struct Ctx {
 const LEGACY_CHEQUE_BOOK: &str = ".konduit-cheque-book.cbor";
 
 /// What to do about an adaptor the config lacks.
-const ADD_ADAPTOR: &str = "add it under `[adaptors]` in the config";
+const ADD_ADAPTOR: &str = "add it with `adaptor add <name> <url>`";
 
 pub fn confirm(prompt: &str) -> anyhow::Result<bool> {
     eprint!("\n{} [y/N] ", prompt);
@@ -178,6 +236,11 @@ pub fn prompt_if_incomplete(st: &squash::Response, auto_confirm: bool) -> anyhow
 
 #[derive(Debug, clap::Subcommand)]
 pub enum Cmd {
+    /// Write a commented skeleton config (to `--config`, or `konduit-client.toml`). Never
+    /// overwrites.
+    Init,
+    /// The named adaptors, in the config file. Edits keep its comments and layout.
+    Adaptor(AdaptorArgs),
     /// Show own info: the keys, by name, and the wallet's key. Touches no network.
     Info,
     /// Ask a named adaptor (or, without one, every named adaptor) who it is, and cache the
@@ -197,6 +260,22 @@ pub enum Cmd {
     L1(L1Args),
     /// Konduit server L2 actions.
     L2(L2Args),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct AdaptorArgs {
+    #[command(subcommand)]
+    pub cmd: AdaptorCmd,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum AdaptorCmd {
+    /// The named adaptors and their urls, as configured (env included).
+    List,
+    /// Add `[adaptors.<name>]` to the config file. The name must be new.
+    Add { name: String, url: String },
+    /// Remove `[adaptors.<name>]` from the config file.
+    Del { name: String },
 }
 
 #[derive(Debug, clap::Args)]
@@ -554,6 +633,7 @@ impl Ctx {
                     .collect(),
                 wallet_key: self.wallet_key.to_verification_key().to_string(),
             }),
+            Cmd::Init | Cmd::Adaptor(_) => unreachable!("run by `Cli::run`, without a config"),
             Cmd::Sync { adaptor } => self.run_sync(adaptor.as_deref()).await.map(Report::Doc),
             Cmd::Select { adaptor } => self.run_select(adaptor).await.map(Report::Doc),
             Cmd::Cache(args) => self.run_cache(args).map(Report::Doc),

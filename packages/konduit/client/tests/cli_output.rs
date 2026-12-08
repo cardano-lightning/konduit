@@ -86,3 +86,100 @@ fn nothing_prints_to_stdout_but_render() {
         }
     }
 }
+
+/// A fresh working dir holding `toml` as the default config, for tests that look at the file.
+fn fresh(name: &str, toml: Option<&str>) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("konduit-cli-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    if let Some(toml) = toml {
+        std::fs::write(dir.join("konduit-client.toml"), toml).unwrap();
+    }
+    dir
+}
+
+fn run_in(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_konduit-client-cli"))
+        .current_dir(dir)
+        .env_clear()
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn sync_does_not_touch_the_config() {
+    // Nothing listens on port 9: the adaptor is unreachable, and sync says so on stderr.
+    let toml = format!(
+        "# mine\nwallet_key = \"{KEY}\"\n[adaptors.gone] # unreachable\nurl = \"http://127.0.0.1:9/\"\n"
+    );
+    let dir = fresh("sync", Some(&toml));
+    let out = run_in(&dir, &["sync"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("gone"),
+        "{out:?}"
+    );
+    let file = dir.join("konduit-client.toml");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), toml);
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !left.iter().any(|n| n.contains("config")),
+        "no config store is written: {left:?}"
+    );
+}
+
+#[test]
+fn adaptor_add_and_del_keep_comments() {
+    let toml = format!("# my wallet\nwallet_key = \"{KEY}\" # inline\n");
+    let dir = fresh("adaptor", Some(&toml));
+    let out = run_in(
+        &dir,
+        &["adaptor", "add", "gateway", "http://127.0.0.1:5663/"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let file = dir.join("konduit-client.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with(&toml), "{text}");
+
+    let out = run_in(&dir, &["adaptor", "list"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v, serde_json::json!({ "gateway": "http://127.0.0.1:5663" }));
+
+    let again = run_in(&dir, &["adaptor", "add", "gateway", "http://x"]);
+    assert!(!again.status.success());
+    assert!(
+        run_in(&dir, &["adaptor", "del", "gateway"])
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), toml);
+    assert!(
+        !run_in(&dir, &["adaptor", "del", "gateway"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn init_writes_once() {
+    let dir = fresh("init", None);
+    let out = run_in(&dir, &["init"]);
+    assert!(out.status.success(), "{out:?}");
+    let file = dir.join("konduit-client.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("wallet_key_file"), "{text}");
+    let out = run_in(&dir, &["init"]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    // The skeleton takes an adaptor.
+    assert!(
+        run_in(&dir, &["adaptor", "add", "g", "http://g"])
+            .status
+            .success()
+    );
+}
