@@ -31,7 +31,7 @@
 //! adaptor has its key), `adaptor_ambiguous`, `adaptor_unreachable`, or `failed` (`l2_error`).
 //! Without `fetched`, `l2` is what the cache last had.
 
-use crate::output::{Text, ada};
+use crate::output::{Text, ada, span_secs, utc};
 use konduit_client::cache::L2Snapshot;
 use konduit_core::{Duration, Stage};
 use serde::Serialize;
@@ -212,39 +212,12 @@ pub fn spendable(stage: &Stage, amount: u64, l2: &L2Snapshot) -> Option<u64> {
 
 /// `ms` (since the unix epoch) as a UTC time, and how far off it is from `now_ms`.
 fn when(ms: u64, now_ms: u64) -> String {
-    let secs = ms / 1000;
-    let (days, rem) = (secs / 86_400, secs % 86_400);
-    let (y, m, d) = civil(days as i64);
-    let clock = format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    );
-    let rel = |s: u64| match s {
-        0..60 => format!("{s}s"),
-        60..3600 => format!("{}m {}s", s / 60, s % 60),
-        _ => format!("{}h {}m", s / 3600, s % 3600 / 60),
-    };
+    let clock = utc(ms);
     if ms > now_ms {
-        format!("{clock}, in {}", rel((ms - now_ms).div_ceil(1000)))
+        format!("{clock}, in {}", span_secs((ms - now_ms).div_ceil(1000)))
     } else {
-        format!("{clock}, {} ago", rel((now_ms - ms) / 1000))
+        format!("{clock}, {} ago", span_secs((now_ms - ms) / 1000))
     }
-}
-
-/// Days since the unix epoch as a (proleptic Gregorian) date.
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m, d)
 }
 
 impl Status {
@@ -564,7 +537,7 @@ mod tests {
             "  L1     Closed 8.994677 ada",
             "squash 1.005323 ada at index 2, held 0.000000 ada, spendable 7.989354 ada",
             "adaptor sees it",
-            "elapses it from 2025-12-08 10:35:20 UTC, in 2m 0s (estimate)",
+            "elapses it from 2025-12-08 10:35:20 UTC, in 2m (estimate)",
             "channel ff00 (key consumer, adaptor merchant)",
             "  L2     adaptor unreachable",
         ] {
@@ -583,12 +556,5 @@ mod tests {
         let opened = Stage::Opened(1_000, vec![]);
         assert_eq!(spendable(&opened, 9_000, &l2), Some(9_000 - 2_000 - 500));
         assert_eq!(spendable(&Stage::Responded(0, vec![]), 9_000, &l2), None);
-    }
-
-    #[test]
-    fn dates_are_civil() {
-        assert_eq!(civil(0), (1970, 1, 1));
-        assert_eq!(civil(20_430), (2025, 12, 8));
-        assert_eq!(civil(11_016), (2000, 2, 29));
     }
 }

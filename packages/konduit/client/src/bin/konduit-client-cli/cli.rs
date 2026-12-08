@@ -31,8 +31,8 @@ use std::{
 
 use crate::{
     config::{self, Config},
-    edit,
-    output::{Format, Report},
+    edit, errors,
+    output::{self, Format, Report},
     select, state, status, store,
 };
 
@@ -801,7 +801,10 @@ impl Ctx {
             }),
             Cmd::Status => self.run_status().await.map(|s| Report::Status(Box::new(s))),
             Cmd::Init | Cmd::Adaptor(_) => unreachable!("run by `Cli::run`, without a config"),
-            Cmd::Sync { adaptor } => self.run_sync(adaptor.as_deref()).await.map(Report::Doc),
+            Cmd::Sync { adaptor } => self
+                .run_sync(adaptor.as_deref())
+                .await
+                .map(Report::Adaptors),
             Cmd::Select { adaptor, channel } => self
                 .run_select(adaptor, channel.channel.as_deref())
                 .await
@@ -859,7 +862,10 @@ impl Ctx {
         })
     }
 
-    async fn run_sync(&self, adaptor: Option<&str>) -> anyhow::Result<Value> {
+    async fn run_sync(
+        &self,
+        adaptor: Option<&str>,
+    ) -> anyhow::Result<BTreeMap<String, konduit_l2_dto::info::Response>> {
         let mut session = self.session(Offline)?;
         let named: Vec<(String, String)> = match adaptor {
             Some(given) => {
@@ -874,23 +880,23 @@ impl Ctx {
                 .collect(),
         };
         let mut failed = false;
-        let mut adaptors = serde_json::Map::new();
+        let mut adaptors = BTreeMap::new();
         for (name, url) in named {
             match session.sync_info(&url).await {
                 Ok(info) => {
-                    adaptors.insert(name, serde_json::to_value(&info)?);
+                    adaptors.insert(name, info);
                 }
                 Err(e) if adaptor.is_some() => return Err(e),
                 Err(e) => {
                     failed = true;
-                    eprintln!("{name} ({url}): {e:#}");
+                    eprintln!("{name} ({url}): {}", errors::line(&e));
                 }
             }
         }
         if failed {
             eprintln!("some adaptors could not be reached");
         }
-        Ok(Value::Object(adaptors))
+        Ok(adaptors)
     }
 
     /// The wallet's address, on the network `[cardano]` names (none without it). No network
@@ -1112,10 +1118,7 @@ impl Ctx {
 
     /// What a person should see of a quote, on stderr.
     fn say_quote(quote: &konduit_l2_dto::quote::Response) {
-        eprintln!(
-            "quote: amount {} lovelace (fee {}), cheque index {}, timeout {} ms",
-            quote.amount, quote.fee, quote.index, quote.relative_timeout
-        );
+        eprintln!("quote: {}", output::quote_text(quote));
     }
 
     async fn run_l2(&self, args: &L2Args) -> anyhow::Result<Report> {
@@ -1133,13 +1136,34 @@ impl Ctx {
                 }
                 (None, Err(e)) => return Err(e.into()),
             };
-            let info = session.sync_info(&url).await?;
-            return Ok(Report::Doc(serde_json::to_value(&info)?));
+            let name = self.adaptor_name(&url).unwrap_or(&url).to_string();
+            let info = session
+                .sync_info(&url)
+                .await
+                .map_err(|e| errors::asking(&e, &name, &url))?;
+            return Ok(Report::Adaptor(Box::new(output::Named { name, url, info })));
         }
         let tag = &self.channel(&session, given)?;
-        self.serving(&mut session, tag).await?;
+        let url = self.serving(&mut session, tag).await?;
+        let (key, label) = (tag.split().0, select::tag_label(&tag.split().1));
+        let on = errors::OnChannel {
+            tag: &label,
+            key: self.key_name(&key).unwrap_or("?"),
+            adaptor: self.adaptor_name(&url).unwrap_or(&url),
+        };
+        self.run_l2_on(&mut session, tag, &args.cmd)
+            .await
+            .map_err(|e| errors::explain(e, &on))
+    }
 
-        Ok(match &args.cmd {
+    /// An L2 command on channel `tag`, its adaptor settled.
+    async fn run_l2_on(
+        &self,
+        session: &mut Sess<Offline>,
+        tag: &Keytag,
+        cmd: &L2Cmd,
+    ) -> anyhow::Result<Report> {
+        Ok(match cmd {
             L2Cmd::Info { .. } => unreachable!("handled above"),
 
             // Paying the adaptor itself: konduit's own reserved name,
@@ -1170,7 +1194,7 @@ impl Ctx {
                     .commit(tag, RESERVED_NAME, invoice.lock, &quote, Vec::new())
                     .await?;
 
-                let squashed = self.settle(&mut session, tag).await?;
+                let squashed = self.settle(session, tag).await?;
                 Report::Paid {
                     quote,
                     outcome,
@@ -1191,7 +1215,14 @@ impl Ctx {
 
                 // The invoice comes from the payee, not from the konduit
                 // this client has a channel with.
-                let invoice = cln::request_invoice(&client_json(payee.clone()), *amount).await?;
+                let invoice = cln::request_invoice(&client_json(payee.clone()), *amount)
+                    .await
+                    .map_err(|e| {
+                        errors::NotAdaptor(format!(
+                            "asking payee {payee} for an invoice: {}",
+                            errors::line(&e)
+                        ))
+                    })?;
                 let instruction = cln::quote_instruction(invoice.payee)?;
                 let quote = session
                     .quote(tag, cln::RAIL, invoice.amount, instruction)
@@ -1208,7 +1239,7 @@ impl Ctx {
                     .commit(tag, cln::RAIL, invoice.lock, &quote, commit)
                     .await?;
 
-                let squashed = self.settle(&mut session, tag).await?;
+                let squashed = self.settle(session, tag).await?;
                 Report::Paid {
                     quote,
                     outcome,
@@ -1227,7 +1258,7 @@ impl Ctx {
                 let instruction = bln::quote_instruction(invoice.clone())?;
                 let quote = session.quote(tag, bln::RAIL, *amount, instruction).await?;
 
-                eprintln!("Requested inbound principal: {amount} lovelace");
+                eprintln!("Requested inbound principal: {}", output::ada(*amount));
                 eprintln!("BLN principal: {} msat", parsed.amount_msat);
                 Self::say_quote(&quote);
                 if !self.yes {
@@ -1239,7 +1270,7 @@ impl Ctx {
                     .commit(tag, bln::RAIL, Lock(parsed.payment_hash), &quote, commit)
                     .await?;
 
-                let squashed = self.settle(&mut session, tag).await?;
+                let squashed = self.settle(session, tag).await?;
                 Report::Paid {
                     quote,
                     outcome,
@@ -1286,7 +1317,7 @@ impl Ctx {
         // Every named adaptor, asked afresh: which answer is part of the report.
         let mut adaptors = BTreeMap::new();
         for (name, url) in &self.adaptors {
-            let error = session.sync_info(url).await.err().map(|e| format!("{e:#}"));
+            let error = session.sync_info(url).await.err().map(|e| errors::line(&e));
             let adaptor = status::Adaptor {
                 url: url.clone(),
                 reachable: error.is_none(),
@@ -1351,7 +1382,7 @@ impl Ctx {
                             status::L2Status::NoSquash
                         }
                         Err(e) => {
-                            l2_error = Some(format!("{e:#}"));
+                            l2_error = Some(errors::line(&e));
                             status::L2Status::Failed
                         }
                     }
