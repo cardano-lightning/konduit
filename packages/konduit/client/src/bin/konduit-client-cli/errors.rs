@@ -106,7 +106,8 @@ pub struct OnChannel<'a> {
 
 /// A failure of an L2 command on `on`, with what to do about it where the cause is known:
 /// the adaptor not knowing our channel, the payee not knowing the adaptor's (a relayed
-/// `No channel`), the adaptor unreachable. Anything else as it was.
+/// `No channel`), the adaptor holding no squash from us (`no receipt`), the adaptor
+/// unreachable. Anything else as it was.
 pub fn explain(e: anyhow::Error, on: &OnChannel) -> anyhow::Error {
     if e.is::<NotAdaptor>() {
         return e;
@@ -120,6 +121,10 @@ pub fn explain(e: anyhow::Error, on: &OnChannel) -> anyhow::Error {
     } else if text.contains("No channel") {
         anyhow::anyhow!(
             "adaptor {adaptor} has no open channel {tag} for key {key}: run `l1 open`, then wait for the adaptor to see it (`status` says when)"
+        )
+    } else if text.contains("no receipt") {
+        anyhow::anyhow!(
+            "adaptor {adaptor} has no squash from us on {tag} yet: run `l2 squash` to send the null squash, then try again ({text})"
         )
     } else if text.contains("Transport error") {
         anyhow::anyhow!(
@@ -195,6 +200,21 @@ mod tests {
         );
         assert!(e.contains("not yours (@demo)"), "{e}");
         assert!(!e.contains("Msg:") && !e.contains('\n'), "{e}");
+    }
+
+    /// The T14 run's cln failure on a fresh channel.
+    #[test]
+    fn no_receipt_says_l2_squash() {
+        let raw = status_error(
+            "400 Bad Request",
+            Some("data: channel : no receipt: submit a null squash first"),
+        );
+        let e = explain(anyhow::anyhow!(raw), &ON).to_string();
+        assert!(
+            e.starts_with("adaptor gateway has no squash from us on @demo yet: run `l2 squash`"),
+            "{e}"
+        );
+        assert!(e.ends_with("(400 Bad Request: channel : no receipt: submit a null squash first)"));
     }
 
     #[test]

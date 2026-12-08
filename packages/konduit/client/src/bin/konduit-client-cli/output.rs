@@ -45,13 +45,18 @@ pub enum Report {
         #[serde(skip_serializing_if = "Option::is_none")]
         wallet_address: Option<String>,
     },
-    /// A payment, and the squash that settled it.
+    /// A payment, and the squash that settled it. `null_squash`: the null squash was sent
+    /// first (the adaptor had none from us) and accepted.
     Paid {
+        null_squash: bool,
         quote: quote::Response,
         outcome: commit::Response,
         squashed: Vec<Lock>,
     },
+    /// `l2 squash`. `null_squash`: the null squash it sends was accepted (the adaptor had
+    /// none from us); else it changed nothing, and `squashed` is what was squashed.
     Squashed {
+        null_squash: bool,
         squashed: Vec<Lock>,
     },
     Tx {
@@ -226,6 +231,21 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The null squash, sent and accepted (the adaptor had none from us).
+const NULL_SQUASH_ACCEPTED: &str = "null squash accepted";
+/// `l2 squash` with nothing to do.
+const NOTHING_TO_SQUASH: &str = "nothing to squash";
+
+/// What `l2 squash` did: accepted a null squash, squashed cheques, or nothing.
+fn squash_text(null_squash: bool, squashed: &[Lock]) -> String {
+    match (null_squash, squashed.is_empty()) {
+        (true, true) => NULL_SQUASH_ACCEPTED.to_string(),
+        (true, false) => format!("{NULL_SQUASH_ACCEPTED}\n{}", locks(squashed)),
+        (false, true) => NOTHING_TO_SQUASH.to_string(),
+        (false, false) => locks(squashed),
+    }
+}
+
 fn locks(squashed: &[Lock]) -> String {
     if squashed.is_empty() {
         "nothing squashed".to_string()
@@ -298,16 +318,25 @@ impl Text for Report {
                 lines.join("\n")
             }
             Report::Paid {
+                null_squash,
                 quote,
                 outcome,
                 squashed,
             } => format!(
-                "quoted {}\n{}\n{}",
+                "{}quoted {}\n{}\n{}",
+                if *null_squash {
+                    format!("{NULL_SQUASH_ACCEPTED}\n")
+                } else {
+                    String::new()
+                },
                 quote_text(quote),
                 outcome_text(outcome),
                 locks(squashed)
             ),
-            Report::Squashed { squashed } => locks(squashed),
+            Report::Squashed {
+                null_squash,
+                squashed,
+            } => squash_text(*null_squash, squashed),
             Report::Tx { tx_id } => format!("submitted {tx_id}"),
             Report::Adaptor(named) => adaptor_text(&named.name, Some(&named.url), &named.info),
             Report::Adaptors(infos) if infos.is_empty() => "no adaptor answered".to_string(),
@@ -447,6 +476,25 @@ mod tests {
     }
 
     #[test]
+    fn a_null_squash_reads_as_accepted_not_as_nothing() {
+        let squashed = |null_squash, squashed| Report::Squashed {
+            null_squash,
+            squashed,
+        };
+        assert_eq!(squashed(true, vec![]).text(), "null squash accepted");
+        assert_eq!(squashed(false, vec![]).text(), "nothing to squash");
+        assert!(
+            squashed(false, vec![Lock([1; 32])])
+                .text()
+                .starts_with("squashed 1 cheque(s): ")
+        );
+        assert_eq!(
+            serde_json::to_value(squashed(true, vec![])).unwrap(),
+            json!({"null_squash": true, "squashed": []})
+        );
+    }
+
+    #[test]
     fn text_shows_ada_and_spans() {
         let text = named().text();
         for want in [
@@ -458,15 +506,25 @@ mod tests {
         ] {
             assert!(text.contains(want), "missing {want:?} in:\n{text}");
         }
-        let paid = Report::Paid {
+        let paid = |null_squash| Report::Paid {
+            null_squash,
             quote: quote(),
             outcome: commit::Response::Pending,
             squashed: vec![],
         };
         assert_eq!(
-            paid.text(),
+            paid(false).text(),
             "quoted 1.001441 ada (fee 0.001441 ada), cheque index 3, timeout 5m\npending: resolves by squash\nnothing squashed"
         );
+        assert!(
+            paid(true)
+                .text()
+                .starts_with("null squash accepted\nquoted "),
+            "{}",
+            paid(true).text()
+        );
+        let v = readable(serde_json::to_value(paid(true)).unwrap());
+        assert_eq!(v["null_squash"], true);
         // A doc: durations as spans, times since the epoch as UTC.
         let doc = Report::Doc(json!({
             "close_period": {"secs": 60, "nanos": 0},
