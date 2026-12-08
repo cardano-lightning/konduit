@@ -19,8 +19,11 @@ and per-idea detail in `docs/notes/subbit-port-scope.md`.
 - Merged tree: `cargo test -p konduit-client --features bln` 36 + 22 + 8 pass, clippy clean,
   `cargo check --workspace` clean. **Not run live since `f1b0da0`.** `setup-remote-channels.sh`,
   `test-l2-remote.sh` and the remote how-to still use the old client config and fail until T13.
-- Next: wave 3 (T8 state files by extension, T9 `status`), wave 4 (T10 polish, T13 docs and
-  scripts), wave 5 (T14 live demo run).
+- Wave 3 (merges `609931c` T8, "merge T9"): state files by extension (`human` feature,
+  `.json`/`.toml`/`.cbor`), `state dump`; `status` (wallet, adaptors, per channel L1/L2,
+  whether the adaptor sees it, step estimate); `--channel tag:<hex>|tag:@text`. Tests 37 + 37
+  - 11 pass, clippy clean; `status` checked live.
+- Next: wave 4 (T10 polish, T13 docs and scripts), wave 5 (T14 live demo run).
 
 ## Summary
 
