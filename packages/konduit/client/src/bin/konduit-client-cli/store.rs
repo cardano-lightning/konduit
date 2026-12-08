@@ -28,6 +28,7 @@ where
     S: Encode<()> + for<'b> Decode<'b, ()>,
     C: Encode<()> + for<'b> Decode<'b, ()>,
 {
+    ensure_parent(&path)?;
     let journal_path = {
         let mut p = path.clone().into_os_string();
         p.push(".journal");
@@ -99,8 +100,17 @@ where
     Ok(changes)
 }
 
+/// Makes the directory `path` goes in, if it has one and it is missing.
+fn ensure_parent(path: &Path) -> Result<()> {
+    match path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(dir) => fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display())),
+        None => Ok(()),
+    }
+}
+
 /// Write-then-rename, so a crash leaves the old file or the new, never half.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    ensure_parent(path)?;
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, bytes)?;
     fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))

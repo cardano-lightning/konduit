@@ -12,15 +12,14 @@ fn run(args: &[&str]) -> std::process::Output {
     // The default config file, in the working dir; the store paths by env, over it.
     std::fs::write(
         dir.join("konduit-client.toml"),
-        format!("signing_key = \"{KEY}\"\ntag = \"74657374\"\n"),
+        format!("wallet_key = \"{KEY}\"\n[keys]\nme = \"{KEY}\"\n"),
     )
     .unwrap();
     Command::new(env!("CARGO_BIN_EXE_konduit-client-cli"))
         .current_dir(&dir)
         .env_clear()
-        .env("KONDUIT_CLIENT_STORE__CONFIG", dir.join("config"))
-        .env("KONDUIT_CLIENT_STORE__CACHE", dir.join("cache"))
-        .env("KONDUIT_CLIENT_STORE__CHEQUE_BOOK", dir.join("book"))
+        .env("KONDUIT_CLIENT_STATE__CACHE", dir.join("cache"))
+        .env("KONDUIT_CLIENT_STATE__CHEQUE_BOOK", dir.join("book"))
         .args(args)
         .output()
         .unwrap()
@@ -30,7 +29,7 @@ fn run(args: &[&str]) -> std::process::Output {
 fn offline_commands_print_one_json_document() {
     for args in [
         &["info"][..],
-        &["config", "list"],
+        &["sync"],
         &["cache", "show"],
         &["cache", "log", "l2"],
         &["cache", "gc"],
@@ -43,10 +42,11 @@ fn offline_commands_print_one_json_document() {
 }
 
 #[test]
-fn info_has_a_keytag() {
+fn info_names_the_keys_and_the_wallet() {
     let out = run(&["info"]);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(v["keytag"].as_str().is_some_and(|k| k.len() > 64));
+    assert!(v["keys"]["me"].as_str().is_some_and(|k| k.len() == 64));
+    assert_eq!(v["keys"]["me"], v["wallet_key"]);
 }
 
 #[test]
