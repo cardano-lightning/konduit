@@ -1,37 +1,27 @@
 //! A consumer's session: the stateful instance over what it keeps.
 //!
-//! Fat context, thin methods. The session holds everything an operation
-//! needs — the config, the cache, the cheque book, the signing key, the chain
-//! connector, the live adaptor clients — so each method is little more than
-//! "look up the right client, check, act, record":
+//! Fat context, thin methods. The session holds everything an operation needs (the named
+//! adaptors, the cache, the cheque book, the keys, the chain connector, the live adaptor
+//! clients), so each method is little more than "look up the right client, check, act,
+//! record". [`l1::Client`] and [`l2::Client`] stay stateless and usable on their own.
 //!
-//! - [`l1::Client`] and [`l2::Client`] stay as they are: stateless, and usable
-//!   on their own. The session wraps them.
-//! - Four things are kept. The cheque book, by its [`BookKeeper`], is the one that
-//!   matters: its changes are handed to an `on_change` *before* they are applied, so a
-//!   platform can append each durably, and if that fails the operation fails. The
-//!   [`Config`] (the adaptors we know), the [`Cache`] (what we've learned: adaptor infos, a
-//!   snapshot per channel) and the [`History`] (activity logs) are conveniences: mutated
-//!   directly, and saved by the caller whenever it likes ([`Session::config`],
-//!   [`Session::cache`], [`Session::history`]).
-//! - An adaptor is its url. [`Session::sync_info`] asks it who it is;
-//!   [`Session::sync_l1`] scans the chain for our channels and matches each to
-//!   the known adaptor with its key. Where that isn't exactly one, the caller
-//!   is told, and chooses with [`Session::select`].
-//! - Channels are addressed by [`Keytag`] (our key, and the channel's tag), so one session
-//!   can serve several keys. Which keys are ours is the [`Keyring`], and a scan of the chain
-//!   keeps only channels of those.
-//!
-//! The keyring and the wallet are constructor arguments, and their keys are never recorded.
+//! - Kept: the cheque book, by its [`BookKeeper`], is the one that matters: each change is
+//!   handed to an `on_change` *before* it is applied, so a platform can append it durably,
+//!   and if that fails the operation fails. The [`Cache`], [`History`] and [`Queued`] are
+//!   plain data, saved by the caller whenever it likes.
+//! - An adaptor is a name and a url. A channel's adaptor is the named adaptor whose `/info`
+//!   has the channel's key; two names with one key is an error ([`NoAdaptor::Several`]).
+//! - Channels are addressed by [`Keytag`] (our key and the channel's tag), so one session
+//!   serves several keys. Which keys are ours is the [`Keyring`]; its keys and the wallet's
+//!   are never recorded.
 
 use crate::{
     Adaptor,
     adaptor::Error as AdaptorError,
     book_keeper::BookKeeper,
     cache::{Cache, Info, L1Snapshot, L2Snapshot, Snapshot},
-    config::Config,
     core::{Address, Credential, Duration, Hash, Keytag, Lock, SquashBody, address::kind},
-    history::{Entry, Event, History, StageKind, TxKind, Via},
+    history::{Event, History, StageKind, TxKind, Via},
     keyring::Keyring,
     l1::{self, Intent, OpenIntent, Submission},
     l2,
@@ -87,12 +77,37 @@ fn not_now(queue: &Queue, keytag: &Keytag, intent: Intent, interval: &Interval) 
     }
 }
 
+/// Why no one adaptor serves a channel.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NoAdaptor {
+    #[error("channel {keytag} is not known: the chain hasn't shown it")]
+    Unknown { keytag: Keytag },
+    #[error(
+        "channel {keytag} is with adaptor key {key}, which no named adaptor has{}",
+        if unreachable.is_empty() { String::new() } else { format!(" (unreachable: {})", unreachable.join(", ")) }
+    )]
+    Missing {
+        keytag: Keytag,
+        key: VerifyingKey,
+        unreachable: Vec<String>,
+    },
+    #[error("channel {keytag} is with adaptor key {key}, which several named adaptors have ({}): name each adaptor once", names.join(", "))]
+    Several {
+        keytag: Keytag,
+        key: VerifyingKey,
+        names: Vec<String>,
+    },
+}
+
+/// Urls are compared without a trailing slash, so `http://a/` and `http://a` are one adaptor.
+pub fn normalize(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_string()
+}
+
 pub struct Session<C: CardanoConnector, T: Transport, W: Wallet> {
-    /// Only a convenience: mutated directly, and saved by the caller whenever it likes.
-    config: Config,
-    /// Only a convenience: mutated directly, and saved by the caller whenever it likes.
+    /// The named adaptors: name → url (normalised).
+    named: BTreeMap<String, String>,
     cache: Cache,
-    /// Only a convenience: mutated directly, and saved by the caller whenever it likes.
     history: History,
     /// What's queued for L1. The user's intent: saved by the caller, not rebuilt from the chain.
     queued: Queued,
@@ -110,7 +125,7 @@ pub struct Session<C: CardanoConnector, T: Transport, W: Wallet> {
     host_address: Option<Address<kind::Shelley>>,
     stake_credential: Option<Credential>,
     /// Live clients, by url, for adaptors we've talked to this run.
-    adaptors: Vec<(String, Adaptor<T>)>,
+    live: Vec<(String, Adaptor<T>)>,
     l1_tuning: l1::Tuning,
 }
 
@@ -121,8 +136,9 @@ where
     T::Error: Into<anyhow::Error>,
     W: Wallet,
 {
+    /// `named`: the adaptors, name → url.
     pub fn new(
-        config: Config,
+        named: BTreeMap<String, String>,
         cache: Cache,
         book: BookKeeper,
         keyring: Keyring,
@@ -131,7 +147,7 @@ where
         http: impl Fn(&str) -> http_client::Client<T, codec::Json> + 'static,
     ) -> Self {
         Self {
-            config,
+            named: named.into_iter().map(|(n, u)| (n, normalize(&u))).collect(),
             cache,
             history: History::default(),
             queued: Queued::default(),
@@ -142,7 +158,7 @@ where
             http: Box::new(http),
             host_address: None,
             stake_credential: None,
-            adaptors: Vec::new(),
+            live: Vec::new(),
             l1_tuning: l1::Tuning::default(),
         }
     }
@@ -150,10 +166,6 @@ where
     /// How L1 txs are made. Default: [`l1::Tuning::default`].
     pub fn set_l1_tuning(&mut self, tuning: l1::Tuning) {
         self.l1_tuning = tuning;
-    }
-
-    pub fn l1_tuning(&self) -> &l1::Tuning {
-        &self.l1_tuning
     }
 
     /// Where the konduit validator is deployed. If never said, an adaptor's `/info` is asked.
@@ -186,38 +198,17 @@ where
         &self.keyring
     }
 
-    /// Add and remove keys here.
-    pub fn keyring_mut(&mut self) -> &mut Keyring {
-        &mut self.keyring
+    /// The named adaptors: name → url.
+    pub fn named(&self) -> &BTreeMap<String, String> {
+        &self.named
     }
-
-    pub fn book(&self) -> &BookKeeper {
-        &self.book
-    }
-
-    // ---- config ---------------------------------------------------------
-
-    /// The adaptors we know: [`Config::urls`] for all, [`Config::get`] for one.
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-
-    // ---- cache ----------------------------------------------------------
 
     pub fn cache(&self) -> &Cache {
         &self.cache
     }
 
-    // ---- history --------------------------------------------------------
-
     pub fn history(&self) -> &History {
         &self.history
-    }
-
-    /// Hands over every history entry, oldest first, and keeps none: for callers that store
-    /// them their own way. Numbering carries on.
-    pub fn drain_history(&mut self) -> Vec<Entry> {
-        self.history.drain()
     }
 
     /// Drops history entries older than `before`; returns how many went.
@@ -232,16 +223,18 @@ where
             .time_out(l2::now(), |lock| book.get(lock).is_some());
     }
 
-    /// Asks the adaptor at `url` (which must be in the config) who it is and on what terms,
-    /// and remembers the answer.
-    pub async fn sync_info(&mut self, url: &str) -> Result<info::Response> {
-        let url = Config::normalize(url);
-        if !self.config.contains(&url) {
-            bail!("{url} is not a known adaptor; add it first");
-        }
+    fn url(&self, name: &str) -> Result<String> {
+        self.named
+            .get(name)
+            .cloned()
+            .ok_or_else(|| anyhow!("no adaptor `{name}`"))
+    }
+
+    /// Asks the named adaptor who it is and on what terms, and remembers the answer.
+    pub async fn sync_info(&mut self, name: &str) -> Result<info::Response> {
+        let url = self.url(name)?;
         let adaptor = Adaptor::new((self.http)(&url), None).await?;
         let info = adaptor.info().clone();
-
         self.cache.insert_info(
             &url,
             Info {
@@ -249,37 +242,58 @@ where
                 response: info.clone(),
             },
         );
-
-        self.adaptors.retain(|(u, _)| *u != url);
-        self.adaptors.push((url, adaptor));
+        self.live.retain(|(u, _)| *u != url);
+        self.live.push((url, adaptor));
         Ok(info)
     }
 
-    /// Chooses which adaptor serves the channel `keytag`. The adaptor must be known, its info
-    /// cached, and, if the channel has been seen on chain, hold the key the chain names.
-    pub fn select(&mut self, keytag: &Keytag, url: &str) -> Result<()> {
-        let url = Config::normalize(url);
-        if !self.config.contains(&url) {
-            bail!("{url} is not a known adaptor; add it first");
-        }
+    /// The named adaptors whose cached info has `key`.
+    pub fn named_with_key(&self, key: &VerifyingKey) -> Vec<String> {
+        self.named
+            .iter()
+            .filter(|(_, url)| {
+                self.cache
+                    .info(url)
+                    .is_some_and(|i| i.adaptor_key() == *key)
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// The name of the adaptor serving `keytag`, by what's cached.
+    pub fn adaptor_of(&self, keytag: &Keytag) -> std::result::Result<String, NoAdaptor> {
         let key = self
             .cache
-            .info(&url)
-            .ok_or_else(|| anyhow!("nothing is known of {url} yet; sync its info first"))?
-            .adaptor_key();
+            .snapshot(keytag)
+            .ok_or_else(|| NoAdaptor::Unknown {
+                keytag: keytag.clone(),
+            })?
+            .adaptor_key;
+        let mut names = self.named_with_key(&key);
+        match names.len() {
+            1 => Ok(names.remove(0)),
+            0 => Err(NoAdaptor::Missing {
+                keytag: keytag.clone(),
+                key,
+                unreachable: vec![],
+            }),
+            _ => Err(NoAdaptor::Several {
+                keytag: keytag.clone(),
+                key,
+                names,
+            }),
+        }
+    }
 
-        let keytag = keytag.clone();
-        let mut snapshot = match self.cache.snapshot(&keytag) {
-            Some(known) if known.adaptor_key != key => bail!(
-                "channel {keytag} is with adaptor {:?}, but {url} says it is {key:?}",
-                known.adaptor_key
-            ),
-            Some(known) => known.clone(),
-            None => Snapshot::new(key),
-        };
-        snapshot.adaptor = Some(url);
-        self.cache.insert_snapshot(keytag, snapshot);
-        Ok(())
+    /// Asks every named adaptor not heard from yet who it is; returns those that didn't answer.
+    async fn sync_unheard(&mut self) -> Vec<String> {
+        let mut unreachable = Vec::new();
+        for (name, url) in self.named.clone() {
+            if self.cache.info(&url).is_none() && self.sync_info(&name).await.is_err() {
+                unreachable.push(name);
+            }
+        }
+        unreachable
     }
 
     // ---- l1 -------------------------------------------------------------
@@ -288,24 +302,14 @@ where
         l1::Client::with_tuning(&self.connector, self.l1_tuning.clone())
     }
 
-    /// Scans the chain for our channels (those of any key on the keyring), and matches each to
-    /// the known adaptor with its key.
-    ///
-    /// Adaptors we've never heard from are asked first (those already cached are not: use
-    /// [`Self::sync_info`] to refresh). A channel is settled if exactly one known adaptor
-    /// has its key, or several do and an earlier choice is still among them; else its
-    /// snapshot names no adaptor.
+    /// Scans the chain for our channels (those of any key on the keyring), overwriting their
+    /// snapshots, and asks every named adaptor not heard from yet who it is (so each channel's
+    /// adaptor can be told by its key). One that can't be reached is left for `status` to tell.
     pub async fn sync_l1(&mut self) -> Result<()> {
         if self.keyring.is_empty() {
             bail!("the keyring is empty, so no channel is ours to look for");
         }
-
-        for url in self.config.urls().to_vec() {
-            // One that can't be reached leaves its channels unresolved: `status` says so.
-            if self.cache.info(&url).is_none() {
-                let _ = self.sync_info(&url).await;
-            }
-        }
+        self.sync_unheard().await;
 
         let keyring = &self.keyring;
         let channels: Vec<_> = self
@@ -322,13 +326,7 @@ where
             let amount = channel.amount();
 
             let prior = self.cache.snapshot(&keytag).cloned();
-            let resolution = self.cache.resolve(&self.config, &keytag, &adaptor_key);
-
-            if prior
-                .as_ref()
-                .and_then(|p| p.l1.as_ref())
-                .is_none_or(|p| p.out_ref != out_ref)
-            {
+            if prior.as_ref().is_none_or(|p| p.l1.out_ref != out_ref) {
                 log(
                     &mut self.history,
                     Event::Observed {
@@ -347,40 +345,28 @@ where
                 keytag.clone(),
                 Snapshot {
                     adaptor_key,
-                    adaptor: resolution.adaptor().map(str::to_string),
-                    l1: Some(L1Snapshot {
+                    l1: L1Snapshot {
                         stage: channel.stage().clone(),
                         amount,
                         out_ref,
                         seen_at: now,
-                    }),
+                    },
                     l2,
                 },
             );
-
             seen.insert(keytag);
         }
 
         // What the chain no longer shows is no longer a channel.
-        let gone: Vec<Keytag> = self
+        let gone: Vec<(Keytag, Hash<32>)> = self
             .cache
             .snapshots()
-            .map(|(k, _)| k.clone())
-            .filter(|k| !seen.contains(k))
+            .filter(|(k, _)| !seen.contains(*k))
+            .map(|(k, s)| (k.clone(), s.l1.out_ref.transaction_id()))
             .collect();
-        for keytag in gone {
-            // Only a channel the chain once showed is gone from it.
-            if let Some(l1) = self.cache.snapshot(&keytag).and_then(|s| s.l1.as_ref()) {
-                let txid = l1.out_ref.transaction_id();
-                log(
-                    &mut self.history,
-                    Event::Gone {
-                        keytag: keytag.clone(),
-                        txid,
-                    },
-                );
-            }
+        for (keytag, txid) in gone {
             self.cache.remove_snapshot(&keytag);
+            log(&mut self.history, Event::Gone { keytag, txid });
         }
 
         // A queued tx has landed once every channel it touches is in a utxo it made, or, for
@@ -390,8 +376,7 @@ where
             let made = |k: &Keytag| {
                 cache
                     .snapshot(k)
-                    .and_then(|s| s.l1.as_ref())
-                    .map(|l1| l1.out_ref.transaction_id() == tx.txid)
+                    .map(|s| s.l1.out_ref.transaction_id() == tx.txid)
             };
             tx.steps.keys().all(|k| made(k).unwrap_or(true))
                 && tx.opens.keys().all(|k| made(k).unwrap_or(false))
@@ -406,31 +391,35 @@ where
         if let Some(address) = &self.host_address {
             return Ok(address.clone());
         }
-        let cached = match url {
-            Some(url) => self.cache.info(url),
-            None => self.cache.infos().next().map(|(_, c)| c),
-        }
-        .ok_or_else(|| anyhow!("no host address: where is the validator deployed? sync an adaptor's info, or give it"))?;
+        let cached = url
+            .and_then(|url| self.cache.info(url))
+            .or_else(|| self.cache.infos().next().map(|(_, c)| c))
+            .ok_or_else(|| anyhow!("no host address: where is the validator deployed? sync an adaptor's info, or give it"))?;
         Address::try_from(cached.response.tx_help.host_address.as_str())
+    }
+
+    /// The url of the adaptor serving `keytag`, by what's cached.
+    fn url_of(&self, keytag: &Keytag) -> Option<String> {
+        let name = self.adaptor_of(keytag).ok()?;
+        self.named.get(&name).cloned()
     }
 
     // ---- l1 queue ---------------------------------------------------------
 
-    /// Queues opening the channel `keytag` (so, with its key) with the adaptor at `url`, on the
+    /// Queues opening the channel `keytag` (so, with its key) with the named adaptor, on the
     /// terms it states now: asked afresh, whatever is cached, and kept with the open, so what
     /// is submitted is what was queued. Signs and submits nothing.
-    pub async fn queue_open(&mut self, url: &str, keytag: &Keytag, amount: u64) -> Result<Open> {
-        let url = Config::normalize(url);
+    pub async fn queue_open(&mut self, name: &str, keytag: &Keytag, amount: u64) -> Result<Open> {
         if self.queued.opens.contains_key(keytag) {
             bail!("channel {keytag} is already queued to open");
         }
-        if self.cache.snapshot(keytag).is_some_and(|s| s.l1.is_some()) {
+        if self.cache.snapshot(keytag).is_some() {
             bail!("channel {keytag} is already on chain");
         }
-        let info = self.sync_info(&url).await?;
+        let info = self.sync_info(name).await?;
         let params = &info.channel_parameters;
         let open = Open {
-            adaptor: url,
+            adaptor: self.url(name)?,
             adaptor_key: params.adaptor_key,
             close_period_ms: u64::from(params.close_period),
             amount,
@@ -444,8 +433,7 @@ where
     /// submits nothing.
     pub async fn queue_step(&mut self, keytag: &Keytag, intent: Intent) -> Result<()> {
         let (key, tag) = keytag.split();
-        let url = self.url_of(keytag)?;
-        let mut queue = self.stage(Some(&url)).await?;
+        let mut queue = self.stage(self.url_of(keytag).as_deref()).await?;
         l1::stage(&mut queue, &key, vec![], &BTreeMap::from([(tag, intent)]))?;
         self.queued.steps.insert(keytag.clone(), intent);
         Ok(())
@@ -477,7 +465,7 @@ where
             .queued
             .steps
             .keys()
-            .find_map(|k| self.url_of(k).ok())
+            .find_map(|k| self.url_of(k))
             .or_else(|| self.queued.opens.values().next().map(|o| o.adaptor.clone()));
         let mut queue = self.stage(url.as_deref()).await?;
 
@@ -573,7 +561,7 @@ where
 
     /// Builds what `picked` holds, signs it (wallet, and every keyring key it needs) and
     /// submits it. What it carried leaves the queue and is in flight until a scan of the chain
-    /// shows it landed; an open's adaptor is chosen for the channel.
+    /// shows it landed.
     pub async fn submit_queued(&mut self, picked: Picked) -> Result<Submission> {
         let Picked {
             queue,
@@ -585,10 +573,8 @@ where
         for keytag in steps.keys() {
             self.queued.steps.remove(keytag);
         }
-        for (keytag, open) in &opens {
+        for keytag in opens.keys() {
             self.queued.opens.remove(keytag);
-            // It will be on chain: remember who serves it, until a scan shows it.
-            self.select(keytag, &open.adaptor)?;
         }
         self.queued.in_flight.push(InFlight {
             txid: submission.txid,
@@ -648,34 +634,34 @@ where
 
     // ---- l2 -------------------------------------------------------------
 
-    /// The url of the adaptor chosen to serve `keytag`.
-    fn url_of(&self, keytag: &Keytag) -> Result<String> {
-        match self.cache.snapshot(keytag) {
-            None => {
-                bail!("channel {keytag} is not known; sync with the chain, or select its adaptor")
+    /// The name of the adaptor serving `keytag`, connected. If what's cached doesn't tell one
+    /// adaptor, the named adaptors not heard from yet are asked first.
+    pub async fn serving(&mut self, keytag: &Keytag) -> Result<String> {
+        let name = match self.adaptor_of(keytag) {
+            Err(NoAdaptor::Missing { .. }) => {
+                let unreachable = self.sync_unheard().await;
+                self.adaptor_of(keytag).map_err(|e| match e {
+                    NoAdaptor::Missing { keytag, key, .. } => NoAdaptor::Missing {
+                        keytag,
+                        key,
+                        unreachable,
+                    },
+                    e => e,
+                })?
             }
-            Some(snapshot) => {
-                let url = snapshot.adaptor.clone().ok_or_else(|| {
-                    anyhow!("no adaptor is chosen for channel {keytag}; select one")
-                })?;
-                // A choice of an adaptor we no longer know is no choice.
-                if !self.config.contains(&url) {
-                    bail!(
-                        "channel {keytag} was served by {url}, which is no longer known; select an adaptor"
-                    );
-                }
-                Ok(url)
-            }
+            other => other?,
+        };
+        let url = self.url(&name)?;
+        if !self.live.iter().any(|(u, _)| *u == url) {
+            self.sync_info(&name).await?;
         }
+        Ok(name)
     }
 
-    /// The adaptor serving `keytag`, connected.
-    async fn serving(&mut self, keytag: &Keytag) -> Result<String> {
-        let url = self.url_of(keytag)?;
-        if !self.adaptors.iter().any(|(u, _)| *u == url) {
-            self.sync_info(&url).await?;
-        }
-        Ok(url)
+    /// The url of the adaptor serving `keytag`, connected.
+    async fn connected(&mut self, keytag: &Keytag) -> Result<String> {
+        let name = self.serving(keytag).await?;
+        self.url(&name)
     }
 
     pub async fn quote(
@@ -685,9 +671,9 @@ where
         amount: u64,
         instruction: Vec<u8>,
     ) -> Result<quote::Response> {
-        let url = self.serving(keytag).await?;
+        let url = self.connected(keytag).await?;
         let signer = self.keyring.signer(&keytag.split().0)?;
-        let quoted = l2_for(&mut self.adaptors, &signer, &url, keytag)?
+        let quoted = l2_for(&mut self.live, &signer, &url, keytag)?
             .quote(rail, amount, instruction)
             .await?;
         Ok(quoted)
@@ -703,9 +689,9 @@ where
         quote: &quote::Response,
         instruction: Vec<u8>,
     ) -> Result<commit::Response> {
-        let url = self.serving(keytag).await?;
+        let url = self.connected(keytag).await?;
         let signer = self.keyring.signer(&keytag.split().0)?;
-        let outcome = l2_for(&mut self.adaptors, &signer, &url, keytag)?
+        let outcome = l2_for(&mut self.live, &signer, &url, keytag)?
             .commit(&mut self.book, rail, lock, quote, instruction)
             .await;
         // The commit ran the book's gc, whatever came of it.
@@ -758,18 +744,18 @@ where
     /// Where the inbound leg stands: what the adaptor expects signed next, and
     /// the unlocked cheques a pending payment has resolved into.
     pub async fn squash_status(&mut self, keytag: &Keytag) -> Result<squash::Response> {
-        let url = self.serving(keytag).await?;
+        let url = self.connected(keytag).await?;
         let signer = self.keyring.signer(&keytag.split().0)?;
-        l2_for(&mut self.adaptors, &signer, &url, keytag)?
+        l2_for(&mut self.live, &signer, &url, keytag)?
             .squash_status()
             .await
     }
 
     /// Signs and offers a squash.
     pub async fn squash(&mut self, keytag: &Keytag, body: SquashBody) -> Result<squash::Response> {
-        let url = self.serving(keytag).await?;
+        let url = self.connected(keytag).await?;
         let signer = self.keyring.signer(&keytag.split().0)?;
-        l2_for(&mut self.adaptors, &signer, &url, keytag)?
+        l2_for(&mut self.live, &signer, &url, keytag)?
             .squash(body)
             .await
     }
@@ -825,13 +811,13 @@ where
         self.book.gc(l2::now())?;
         self.note_timeouts();
 
-        let url = self.serving(keytag).await?;
+        let url = self.connected(keytag).await?;
         let signer = self.keyring.signer(&keytag.split().0)?;
         let l2::Synced {
             squashed,
             signed,
             standing,
-        } = l2_for(&mut self.adaptors, &signer, &url, keytag)?
+        } = l2_for(&mut self.live, &signer, &url, keytag)?
             .sync_tracked(status, and_confirm, &self.book)
             .await?;
         if let Some(standing) = &standing {
@@ -1061,8 +1047,6 @@ mod tests {
             commits: Arc::default(),
             quotes: Arc::default(),
         };
-        let mut config = Config::default();
-        config.add(URL);
         let mut keyring = Keyring::new();
         let consumer = keyring.add(cardano_sdk::SigningKey::from(fixtures::CONSUMER));
         assert_eq!(consumer, fixtures::vk(fixtures::CONSUMER));
@@ -1073,7 +1057,7 @@ mod tests {
         );
         let http = fake.clone();
         let session = Session::new(
-            config,
+            BTreeMap::from([("a".to_string(), URL.to_string())]),
             Cache::default(),
             BookKeeper::new(Default::default()),
             keyring,
@@ -1115,9 +1099,9 @@ mod tests {
         on_chain(&chain, 7, 10_000_000);
         session.sync_l1().await.unwrap();
         let snapshot = session.cache().snapshot(&keytag()).unwrap().clone();
-        assert_eq!(snapshot.adaptor.as_deref(), Some(URL));
+        assert_eq!(session.adaptor_of(&keytag()).unwrap(), "a");
         assert_eq!(snapshot.adaptor_key, fixtures::vk(fixtures::ADAPTOR));
-        let l1 = snapshot.l1.unwrap();
+        let l1 = snapshot.l1;
         assert_eq!(
             (l1.stage.label(), l1.amount, l1.out_ref),
             ("Opened", 10_000_000, fixtures::input(7, 0))
@@ -1128,7 +1112,6 @@ mod tests {
         session.sync_l1().await.unwrap();
         assert_eq!(session.cache().snapshots().count(), 1);
         let l1 = session.cache().snapshot(&keytag()).unwrap().l1.clone();
-        let l1 = l1.unwrap();
         assert_eq!((l1.amount, l1.out_ref), (12_000_000, fixtures::input(8, 0)));
         assert_eq!(session.history().len(), 2, "both observed");
 
@@ -1330,7 +1313,7 @@ mod tests {
         assert!(!submitted.contains(&observed[1].0), "someone else's");
 
         // Drained: handed over, none kept, numbering carries on.
-        let drained = session.drain_history();
+        let drained = session.history.drain();
         assert_eq!(drained.iter().map(|e| e.seq).collect::<Vec<_>>(), [0, 1, 2]);
         assert!(session.history().is_empty());
         on_chain(&chain, 9, 9_000_000);
@@ -1404,7 +1387,7 @@ mod tests {
         let (mut session, chain, fake) = session();
         on_chain(&chain, 7, 10_000_000);
         session.sync_l1().await.unwrap();
-        session.drain_history();
+        session.history.drain();
 
         let secret = konduit_core::Secret([9; 32]);
         let paid = Lock::from(secret);
@@ -1438,7 +1421,8 @@ mod tests {
         assert_eq!(error.slug, "unroutable");
 
         let events: Vec<Event> = session
-            .drain_history()
+            .history
+            .drain()
             .into_iter()
             .map(|e| e.event)
             .collect();
@@ -1484,7 +1468,7 @@ mod tests {
         let (mut session, chain, fake) = session();
         on_chain(&chain, 7, 10_000_000);
         session.sync_l1().await.unwrap();
-        session.drain_history();
+        session.history.drain();
 
         fake.quotes.lock().unwrap().push_back(Err(
             "data: channel : no receipt: submit a null squash first",
@@ -1494,7 +1478,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(l2::is_no_receipt(&e), "{e:#}");
-        assert!(session.drain_history().is_empty());
+        assert!(session.history.drain().is_empty());
 
         // Sent: accepted, as a squash at 0, 0, and logged so.
         fake.squashes.lock().unwrap().push_back(null_held());
@@ -1508,7 +1492,8 @@ mod tests {
             }
         );
         let events: Vec<Event> = session
-            .drain_history()
+            .history
+            .drain()
             .into_iter()
             .map(|e| e.event)
             .collect();

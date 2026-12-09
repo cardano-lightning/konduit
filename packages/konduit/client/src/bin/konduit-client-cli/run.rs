@@ -5,13 +5,12 @@
 use crate::{
     args::{AdaptorCmd, ChannelSel, Cli, Cmd, L1Cmd, L2Cmd},
     config::{self, Config},
-    connector, edit,
+    connector,
     errors::{Cause, Error},
     kept::{Kept, Offline, Snapshot, client_json},
     output::{
-        self, AdaptorInfo, AdaptorList, Added, Ask, InFlightTx, Info, Infos, Output, Paid, Preview,
-        Pruned, QueueEntry, QueueView, Quoted, Removed, Selected, Squashed, Submitted, Unqueued,
-        Wrote,
+        self, AdaptorInfo, Ask, InFlightTx, Info, Infos, Offer, Output, Paid, Preview, Pruned,
+        QueueEntry, QueueView, SquashOffer, Squashed, Submitted, Unqueued,
     },
     policy::{Policy, Verdict},
     prompt,
@@ -26,84 +25,29 @@ use cardano_wallet::Embedded;
 use konduit_client::{
     adaptor,
     book_keeper::{BookKeeper, ChequeBook},
-    cache::{Cache, Resolution},
-    config::Config as AdaptorUrls,
+    cache::Cache,
     history::History,
     keyring::Keyring,
     l1::{Intent, StageError},
     l2::{self, SquashOutcome},
     queue::{Open, Queued},
-    session::Session,
+    session::{NoAdaptor, Session},
 };
 use konduit_core::{Duration, Keytag, VerifyingKey};
 use konduit_l2_dto::{commit, quote, squash};
-use konduit_rail::RESERVED_NAME;
 use konduit_tx2::step::Can;
-use serde::de::DeserializeOwned;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 type Result<T> = std::result::Result<T, Error>;
 
 impl Cli {
-    /// Runs the command. The config-writing ones (and `adaptor list`) run on the file alone
-    /// (it may not exist yet, or not be complete); the rest run under the loaded config.
+    /// The command, with the config it runs under.
     pub async fn run(self) -> Result<Output> {
-        match &self.cmd {
-            Cmd::Init => {
-                let path = self.config_file()?;
-                edit::init(&path)?;
-                Ok(Output::Wrote(Wrote { wrote: path }))
-            }
-            Cmd::Adaptor {
-                cmd: AdaptorCmd::List,
-            } => {
-                let only: config::AdaptorsOnly = self.load_as()?;
-                Ok(Output::AdaptorList(AdaptorList(config::named_urls(
-                    &only.adaptors,
-                ))))
-            }
-            Cmd::Adaptor {
-                cmd: AdaptorCmd::Add { name, url },
-            } => {
-                let path = self.config_file()?;
-                edit::edit_file(&path, |text| edit::add_adaptor(text, name, url))?;
-                Ok(Output::Added(Added {
-                    added: name.clone(),
-                    url: AdaptorUrls::normalize(url),
-                }))
-            }
-            Cmd::Adaptor {
-                cmd: AdaptorCmd::Del { name },
-            } => {
-                let path = self.config_file()?;
-                edit::edit_file(&path, |text| edit::del_adaptor(text, name))?;
-                Ok(Output::Removed(Removed {
-                    removed: name.clone(),
-                }))
-            }
-            _ => self.load()?.run().await,
-        }
-    }
-
-    fn sources(&self) -> konduit_config::Sources {
-        self.config.sources(
+        let sources = self.config.sources(
             std::path::Path::new(config::DEFAULT_FILE),
             config::ENV_PREFIX,
-        )
-    }
-
-    /// The one file an edit writes: the `--config` given, else the default.
-    fn config_file(&self) -> Result<PathBuf> {
-        match self.config.config.as_slice() {
-            [] => Ok(PathBuf::from(config::DEFAULT_FILE)),
-            [one] => Ok(one.clone()),
-            _ => Err(anyhow!("this command writes one config file: give `--config` once").into()),
-        }
-    }
-
-    fn load_as<T: DeserializeOwned>(&self) -> Result<T> {
-        let sources = self.sources();
-        sources.load().map_err(|e| Error::Config {
+        );
+        let config: Config = sources.load().map_err(|e| Error::Config {
             files: sources
                 .files
                 .iter()
@@ -111,15 +55,9 @@ impl Cli {
                 .collect::<Vec<_>>()
                 .join(", "),
             cause: Cause(anyhow::Error::from(e)),
-        })
-    }
-
-    /// The command, with the config it runs under.
-    fn load(self) -> Result<Ctx> {
-        let config: Config = self.load_as()?;
-        Ok(Ctx {
+        })?;
+        Ctx {
             l1_tuning: config.l1_tuning(),
-            session_adaptors: config.session_adaptors(),
             names: Resolver {
                 adaptors: config.adaptor_urls(),
                 keys: config.keys,
@@ -131,7 +69,9 @@ impl Cli {
             cardano: config.cardano,
             state: config.state,
             policy: config.policy,
-        })
+        }
+        .run()
+        .await
     }
 }
 
@@ -142,8 +82,6 @@ pub struct Ctx {
     /// The named keys and adaptors.
     names: Resolver,
     wallet_key: SigningKey,
-    /// The adaptor urls, as a session takes them.
-    session_adaptors: AdaptorUrls,
     ref_script_host: Option<Address<Shelley>>,
     cardano: Option<connector::Config>,
     l1_tuning: konduit_client::l1::Tuning,
@@ -169,24 +107,19 @@ fn why(e: &Error) -> String {
 impl Ctx {
     pub async fn run(&self) -> Result<Output> {
         match &self.cmd {
-            Cmd::Info => Ok(Output::Info(self.info())),
-            Cmd::Status => Ok(Output::Status(Box::new(self.status().await?))),
+            Cmd::Info => out(self.info()),
+            Cmd::Status => out(self.status().await?),
             Cmd::Adaptor {
                 cmd: AdaptorCmd::Info { name },
-            } => self.adaptor_info(name.as_deref()).await.map(Output::Infos),
-            Cmd::Select { adaptor, channel } => self
-                .select(adaptor, channel.channel.as_ref())
-                .await
-                .map(Output::Selected),
+            } => out(self.adaptor_info(name.as_deref()).await?),
             Cmd::State {
                 cmd: StateCmd::Dump { which, to },
             } => Ok(Output::Raw(state::dump_to(&self.state, *which, *to)?)),
             Cmd::State {
                 cmd: StateCmd::Prune { older_than_days },
-            } => self.prune(*older_than_days).map(Output::Pruned),
+            } => out(self.prune(*older_than_days)?),
             Cmd::L1 { cmd } => self.l1(cmd).await,
             Cmd::L2 { cmd } => self.l2(cmd).await,
-            Cmd::Init | Cmd::Adaptor { .. } => unreachable!("run by `Cli::run`, without a config"),
         }
     }
 
@@ -212,7 +145,7 @@ impl Ctx {
         let connector = Arc::new(connector);
         let wallet = Embedded::with_key(connector.clone(), self.wallet_key.clone(), None);
         let mut session = Session::new(
-            self.session_adaptors.clone(),
+            self.names.adaptors.clone(),
             cache,
             keeper,
             keyring,
@@ -233,8 +166,17 @@ impl Ctx {
 
     // ---- choosing ---------------------------------------------------------
 
+    /// Our cached channels.
     fn candidates<C: CardanoConnector>(&self, s: &Kept<C>) -> Vec<Candidate> {
-        self.names.candidates(s.cache(), s.config(), s.keyring())
+        s.cache()
+            .snapshots()
+            .filter(|(keytag, _)| s.keyring().has(&keytag.split().0))
+            .map(|(keytag, snapshot)| Candidate {
+                at: self.channel_ref(s, keytag),
+                keytag: keytag.clone(),
+                stage: snapshot.l1.stage.label().to_string(),
+            })
+            .collect()
     }
 
     fn channel<C: CardanoConnector>(
@@ -260,54 +202,22 @@ impl Ctx {
         }
     }
 
+    /// The channel `keytag`, as outputs name it.
     fn channel_ref<C: CardanoConnector>(&self, s: &Kept<C>, keytag: &Keytag) -> ChannelRef {
-        self.names.channel_ref(s.cache(), s.config(), keytag)
-    }
-
-    /// The url of the adaptor serving `keytag`, settled in the cache: the key the channel
-    /// names is matched against the `/info` of the named adaptors (asking those not yet heard
-    /// from).
-    async fn serving<C: CardanoConnector>(
-        &self,
-        s: &mut Kept<C>,
-        keytag: &Keytag,
-    ) -> Result<String> {
-        let snapshot = s
-            .cache()
-            .snapshot(keytag)
-            .cloned()
-            .ok_or_else(|| anyhow!("channel {keytag} is not in the cache"))?;
-        if let Some(url) = snapshot.adaptor.as_deref()
-            && s.config().contains(url)
-        {
-            return Ok(url.to_string());
-        }
-        let mut unreachable = Vec::new();
-        for (name, url) in &self.names.adaptors {
-            if s.cache().info(url).is_none() && s.sync_info(url).await.is_err() {
-                unreachable.push(name.clone());
+        let (key, tag) = keytag.split();
+        let adaptor = match s.adaptor_of(keytag) {
+            Ok(name) => name,
+            Err(NoAdaptor::Unknown { .. }) => "?".to_string(),
+            Err(NoAdaptor::Missing { key, .. }) => {
+                format!("unknown {}", &key.to_string()[..8])
             }
-        }
-        match s.cache().resolve(s.config(), keytag, &snapshot.adaptor_key) {
-            Resolution::Unique(url) | Resolution::Kept(url) => {
-                s.select(keytag, &url)?;
-                Ok(url)
-            }
-            Resolution::Missing => Err(resolve::Error::AdaptorMissing {
-                keytag: keytag.to_string(),
-                key: snapshot.adaptor_key.to_string(),
-                unreachable,
-            }
-            .into()),
-            Resolution::Ambiguous(urls) => Err(resolve::Error::AdaptorAmbiguous {
-                keytag: keytag.to_string(),
-                key: snapshot.adaptor_key.to_string(),
-                names: urls
-                    .iter()
-                    .map(|u| self.names.adaptor_or_url(u).to_string())
-                    .collect(),
-            }
-            .into()),
+            Err(NoAdaptor::Several { .. }) => "ambiguous".to_string(),
+        };
+        ChannelRef {
+            keytag: keytag.to_string(),
+            tag: resolve::tag_label(&tag),
+            key: self.names.key_name(&key).unwrap_or("?").to_string(),
+            adaptor,
         }
     }
 
@@ -352,20 +262,18 @@ impl Ctx {
     async fn adaptor_info(&self, given: Option<&str>) -> Result<Infos> {
         let mut s = self.session(Offline)?;
         let named: Vec<(String, String)> = match given {
-            Some(given) => vec![self.names.adaptor_by(given)?],
-            None => self
-                .names
-                .adaptors
-                .iter()
-                .map(|(n, u)| (n.clone(), u.clone()))
-                .collect(),
+            Some(given) => {
+                let (name, url) = self.names.adaptor(Some(given))?;
+                vec![(name.clone(), url.clone())]
+            }
+            None => self.names.adaptors.clone().into_iter().collect(),
         };
         let mut infos = Infos {
             adaptors: BTreeMap::new(),
             unreachable: BTreeMap::new(),
         };
         for (name, url) in named {
-            match s.sync_info(&url).await {
+            match s.sync_info(&name).await {
                 Ok(info) => {
                     infos.adaptors.insert(name, AdaptorInfo { url, info });
                 }
@@ -389,39 +297,18 @@ impl Ctx {
         Ok(infos)
     }
 
-    async fn select(&self, adaptor: &str, channel: Option<&ChannelSel>) -> Result<Selected> {
-        let (name, url) = self.names.adaptor_by(adaptor)?;
-        let mut s = self.session(Offline)?;
-        let keytag = self.channel(&s, channel)?;
-        if s.cache().info(&url).is_none() {
-            s.sync_info(&url)
-                .await
-                .map_err(|e| Error::lib(e, Some(&name), None))?;
-        }
-        s.select(&keytag, &url)?;
-        Ok(Selected {
-            keytag: keytag.to_string(),
-            selected: url,
-        })
-    }
-
     // ---- L1 ---------------------------------------------------------------
 
     async fn l1(&self, cmd: &L1Cmd) -> Result<Output> {
         // A choice that can't be made fails before the chain is dialled.
         if let L1Cmd::Open { key, adaptor, .. } = cmd {
-            self.names.key(key.key.as_deref(), Some("key"))?;
+            self.names.key(key.key.as_deref())?;
             self.names.adaptor(adaptor.adaptor.as_deref())?;
         }
         // Dropping from the queue reads no chain.
         if let L1Cmd::Unqueue { channel, all, txid } = cmd {
             let mut s = self.session(Offline)?;
-            return Ok(Output::Unqueued(self.unqueue(
-                &mut s,
-                channel.channel.as_ref(),
-                *all,
-                txid.as_ref(),
-            )?));
+            return out(self.unqueue(&mut s, channel.channel.as_ref(), *all, txid.as_ref())?);
         }
         let cardano = self
             .cardano
@@ -438,22 +325,22 @@ impl Ctx {
                 adaptor,
                 amount,
             } => {
-                let (_, key) = self.names.key(key.key.as_deref(), Some("key"))?;
-                let (name, url) = self.names.adaptor(adaptor.adaptor.as_deref())?;
+                let (_, key) = self.names.key(key.key.as_deref())?;
+                let (name, _) = self.names.adaptor(adaptor.adaptor.as_deref())?;
                 let vk = VerifyingKey::from(key.to_verification_key());
                 let keytag = Keytag::new(&vk, tag);
-                s.queue_open(url, &keytag, *amount)
+                s.queue_open(name, &keytag, *amount)
                     .await
                     .map_err(|e| Error::lib(e, Some(name), Some(&resolve::tag_label(tag))))?;
                 let mut channel = self.channel_ref(&s, &keytag);
                 channel.adaptor = name.to_string();
-                return Ok(Output::Queued(output::Queued {
+                return out(output::Queued {
                     queued: QueueEntry {
                         channel,
                         step: "open",
                         amount: Some(*amount),
                     },
-                }));
+                });
             }
             L1Cmd::Add { channel, amount } => (channel, Intent::Add(*amount)),
             L1Cmd::Close { channel } => (channel, Intent::Close),
@@ -463,18 +350,18 @@ impl Ctx {
             L1Cmd::Queue => {
                 // A scan settles what has landed.
                 s.sync_l1().await.map_err(Error::chain)?;
-                return Ok(Output::QueueView(self.queue_view(&s)));
+                return out(self.queue_view(&s));
             }
-            L1Cmd::Submit => return self.submit(&mut s).await.map(Output::Submitted),
+            L1Cmd::Submit => return out(self.submit(&mut s).await?),
             L1Cmd::Unqueue { .. } => unreachable!("run above, offline"),
         };
         let keytag = self.channel_l1(&mut s, channel.channel.as_ref()).await?;
         if let Err(e) = s.queue_step(&keytag, intent).await {
             return Err(self.step_error(&s, e));
         }
-        Ok(Output::Queued(output::Queued {
+        out(output::Queued {
             queued: self.entry(&s, &keytag, intent),
-        }))
+        })
     }
 
     /// A queued step, as outputs show it.
@@ -568,11 +455,7 @@ impl Ctx {
             .collect();
         let matching: Vec<&Keytag> = queued
             .iter()
-            .filter(|k| match given {
-                None => true,
-                Some(ChannelSel::Prefix(prefix)) => k.to_string().starts_with(prefix.as_str()),
-                Some(ChannelSel::Tag(tag)) => &k.split().1 == tag,
-            })
+            .filter(|k| given.is_none_or(|sel| sel.matches(k)))
             .collect();
         let keytag = match matching.as_slice() {
             [one] => (*one).clone(),
@@ -623,10 +506,10 @@ impl Ctx {
             })
             .collect();
         let preview = Preview {
-            carried: carried.clone(),
-            kept: kept.clone(),
+            send: &carried,
+            kept: &kept,
         };
-        if !self.yes && !prompt::ask(preview.to_string().trim_end(), "Sign and submit?")? {
+        if !self.yes && !prompt::ask(&preview, "Sign and submit?")? {
             return Err(Error::Declined("submitted"));
         }
         let submission = s.submit_queued(picked).await?;
@@ -653,7 +536,7 @@ impl Ctx {
             }) => {
                 let now = now_ms();
                 Error::Step {
-                    channel: Box::new(self.channel_ref(s, keytag)),
+                    tag: self.channel_ref(s, keytag).tag,
                     step: intent.label(),
                     stage: stage.clone(),
                     can: can.iter().map(|c| can_text(c, now)).collect(),
@@ -668,33 +551,30 @@ impl Ctx {
     async fn l2(&self, cmd: &L2Cmd) -> Result<Output> {
         let mut s = self.session(Offline)?;
         let given = match cmd {
-            L2Cmd::Quote { channel, .. } | L2Cmd::Squash { channel } => channel,
+            L2Cmd::Squash { channel } => channel,
             #[cfg(feature = "cln")]
             L2Cmd::Cln { channel, .. } => channel,
             #[cfg(feature = "bln")]
             L2Cmd::Bln { channel, .. } => channel,
         };
         let keytag = self.channel(&s, given.channel.as_ref())?;
-        let url = self.serving(&mut s, &keytag).await?;
+        let adaptor = s.serving(&keytag).await?;
         let channel = self.channel_ref(&s, &keytag);
         let on = On {
             keytag,
-            adaptor: self.names.adaptor_or_url(&url).to_string(),
+            adaptor,
             tag: channel.tag.clone(),
         };
 
-        Ok(match cmd {
-            // Paying the adaptor itself: konduit's own reserved name, and no instruction.
-            L2Cmd::Quote { invoice, .. } => Output::Quoted(Quoted(
-                s.quote(&on.keytag, RESERVED_NAME, invoice.amount, Vec::new())
-                    .await
-                    .map_err(|e| on.fail(e))?,
-            )),
-
-            L2Cmd::Squash { .. } => Output::Squashed(Squashed {
-                squash: self.squash(&mut s, &on).await?,
-                channel,
-            }),
+        // Each rail: what we ask, what is sent, and a check just before committing.
+        type Check = Box<dyn FnOnce() -> anyhow::Result<()>>;
+        let (ask, payment, check): (Ask, Payment, Check) = match cmd {
+            L2Cmd::Squash { .. } => {
+                return out(Squashed {
+                    squash: self.squash(&mut s, &on).await?,
+                    channel,
+                });
+            }
 
             #[cfg(feature = "cln")]
             L2Cmd::Cln { payee, amount, .. } => {
@@ -718,18 +598,11 @@ impl Ctx {
                     quote: cln::quote_instruction(invoice.payee)?,
                     commit: cln::commit_instruction(invoice.payee, invoice.amount)?,
                 };
-                let (quote, outcome, squash) = self
-                    .pay(&mut s, &on, &ask, payment, || {
-                        cln::ensure_unexpired(&invoice)
-                    })
-                    .await?;
-                Output::Paid(Box::new(Paid {
-                    channel,
+                (
                     ask,
-                    quote,
-                    outcome,
-                    squash,
-                }))
+                    payment,
+                    Box::new(move || cln::ensure_unexpired(&invoice)),
+                )
             }
 
             #[cfg(feature = "bln")]
@@ -748,16 +621,16 @@ impl Ctx {
                     quote: bln::quote_instruction(invoice.text.clone())?,
                     commit: bln::commit_instruction(invoice.text.clone())?,
                 };
-                let (quote, outcome, squash) =
-                    self.pay(&mut s, &on, &ask, payment, || Ok(())).await?;
-                Output::Paid(Box::new(Paid {
-                    channel,
-                    ask,
-                    quote,
-                    outcome,
-                    squash,
-                }))
+                (ask, payment, Box::new(|| Ok(())))
             }
+        };
+        let (quote, outcome, squash) = self.pay(&mut s, &on, &ask, payment, check).await?;
+        out(Paid {
+            channel,
+            ask,
+            quote,
+            outcome,
+            squash,
         })
     }
 
@@ -801,7 +674,14 @@ impl Ctx {
             return Ok(());
         }
         let question = format!("Pay {}?", output::ada(quote.amount));
-        if prompt::ask(&output::offer(adaptor, ask, quote), &question)? {
+        if prompt::ask(
+            &Offer {
+                adaptor,
+                ask,
+                quote,
+            },
+            &question,
+        )? {
             Ok(())
         } else {
             Err(Error::Declined("paid"))
@@ -835,7 +715,7 @@ impl Ctx {
         }
         if self.yes
             || self.policy.squash() == Verdict::Accept
-            || prompt::ask(&prompt::squash_offer(adaptor, proposal), "Sign squash?")?
+            || prompt::ask(&SquashOffer::new(adaptor, proposal), "Sign squash?")?
         {
             Ok(true)
         } else {
@@ -894,7 +774,7 @@ impl Ctx {
         let mut adaptors = BTreeMap::new();
         for (name, url) in &self.names.adaptors {
             let error = s
-                .sync_info(url)
+                .sync_info(name)
                 .await
                 .err()
                 .map(|e| why(&Error::lib(e, Some(name), None)));
@@ -905,12 +785,6 @@ impl Ctx {
             };
             adaptors.insert(name.clone(), adaptor);
         }
-        let up: Vec<String> = adaptors
-            .values()
-            .filter(|a| a.reachable)
-            .map(|a| a.url.clone())
-            .collect();
-
         if l1_error.is_none()
             && let Err(e) = s.sync_l1().await
         {
@@ -921,50 +795,32 @@ impl Ctx {
         let now = now_ms();
         let mut channels = Vec::new();
         for keytag in keytags {
+            let mut l2_error = None;
+            let l2_status = match s.adaptor_of(&keytag) {
+                Err(NoAdaptor::Several { .. }) => status::L2Status::AdaptorAmbiguous,
+                Err(_) => status::L2Status::AdaptorUnknown,
+                Ok(name) if !adaptors[&name].reachable => status::L2Status::AdaptorUnreachable,
+                Ok(_) => match s.observe_l2(&keytag).await {
+                    Ok(_) => status::L2Status::Fetched,
+                    Err(e) => match adaptor::Error::of(&e) {
+                        Some(adaptor::Error::NoChannel) => status::L2Status::NotSeen,
+                        Some(adaptor::Error::NoReceipt) => status::L2Status::NoSquash,
+                        _ => {
+                            l2_error = Some(Cause(e).to_string());
+                            status::L2Status::Failed
+                        }
+                    },
+                },
+            };
             let Some(snapshot) = s.cache().snapshot(&keytag).cloned() else {
                 continue;
             };
-            let resolution = s
-                .cache()
-                .resolve(s.config(), &keytag, &snapshot.adaptor_key);
-            let mut l2_error = None;
-            let l2_status = match resolution.adaptor() {
-                None if matches!(resolution, Resolution::Ambiguous(_)) => {
-                    status::L2Status::AdaptorAmbiguous
-                }
-                None => status::L2Status::AdaptorUnknown,
-                Some(url) if !up.iter().any(|u| u == url) => status::L2Status::AdaptorUnreachable,
-                Some(url) => {
-                    let asked = match s.select(&keytag, url) {
-                        Ok(()) => s.observe_l2(&keytag).await.map(|_| ()),
-                        Err(e) => Err(e),
-                    };
-                    match asked {
-                        Ok(()) => status::L2Status::Fetched,
-                        Err(e) => match adaptor::Error::of(&e) {
-                            Some(adaptor::Error::NoChannel) => status::L2Status::NotSeen,
-                            Some(adaptor::Error::NoReceipt) => status::L2Status::NoSquash,
-                            _ => {
-                                l2_error = Some(Cause(e).to_string());
-                                status::L2Status::Failed
-                            }
-                        },
-                    }
-                }
-            };
-            let snapshot = s.cache().snapshot(&keytag).cloned().unwrap_or(snapshot);
-            let at = self.channel_ref(&s, &keytag);
-            let tag = keytag.split().1;
             channels.push(status::Channel {
-                keytag: at.keytag,
-                key: at.key,
-                tag: tag.to_string(),
-                tag_text: resolve::tag_text(&tag).map(str::to_string),
-                adaptor: at.adaptor,
-                l1: snapshot.l1.as_ref().map(|l1| status::L1 {
-                    stage: l1.stage.label().to_string(),
-                    amount: l1.amount,
-                }),
+                at: self.channel_ref(&s, &keytag),
+                l1: status::L1 {
+                    stage: snapshot.l1.stage.label().to_string(),
+                    amount: snapshot.l1.amount,
+                },
                 l2: snapshot.l2.as_ref().map(|l2| status::L2 {
                     squash_amount: l2.squash.amount(),
                     squash_index: l2.squash.index(),
@@ -974,9 +830,11 @@ impl Ctx {
                 }),
                 l2_status,
                 l2_error,
-                step: snapshot.l1.as_ref().and_then(|l1| {
-                    status::step(&l1.stage, Duration::from_millis(now), self.l1_tuning.window)
-                }),
+                step: status::step(
+                    &snapshot.l1.stage,
+                    Duration::from_millis(now),
+                    self.l1_tuning.window,
+                ),
             });
         }
 
@@ -1004,7 +862,7 @@ fn can_text(can: &Can, now_ms: u64) -> String {
         Can::Add => "add".into(),
         Can::Close => "close".into(),
         Can::Elapse { after } => {
-            format!("elapse after {}", status::when(u64::from(*after), now_ms))
+            format!("elapse after {}", output::when(u64::from(*after), now_ms))
         }
         Can::End => "end".into(),
         Can::Expire => "expire".into(),
@@ -1034,4 +892,9 @@ struct Payment {
     lock: konduit_core::Lock,
     quote: Vec<u8>,
     commit: Vec<u8>,
+}
+
+/// A command's typed result, ready to render.
+fn out(value: impl serde::Serialize) -> Result<Output> {
+    Ok(Output::of(value)?)
 }

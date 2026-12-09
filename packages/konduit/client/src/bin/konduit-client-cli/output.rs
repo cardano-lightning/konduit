@@ -1,24 +1,17 @@
 //! What each command returns, and the one place it is written.
 //!
-//! Every command returns one [`Output`]; `main` hands it to [`render`], the only write to
-//! stdout. Json is the type's `Serialize`, text its `Display`. Failures never get here.
-//!
-//! Named exceptions: json durations are rewritten as integer ms, fields renamed `<name>_ms`
-//! ([`readable`], T10, until the backlog fixes `Duration` at the type); `state dump` writes the
-//! file's bytes ([`Output::Raw`]), whatever `--fmt`. Text shows ada (D7), spans as `5m`.
+//! A command returns a typed value; [`Output::of`] turns it into json once, with durations as
+//! integer ms (`<name>_ms`, [`readable`]); [`render`] writes that json, or its text. The text
+//! is one generic walk of the same value ([`text`]), so there is no second wording to keep:
+//! keys as written, lovelace fields ([`ADA`]) in ada, `*_at_ms` as UTC times, other `*_ms` as
+//! spans. The one exception is `state dump`, which writes the file's bytes ([`Output::Raw`]).
 
-use crate::{resolve::ChannelRef, status::Status};
+use crate::resolve::ChannelRef;
 use konduit_client::l2::SquashOutcome;
-
 use konduit_l2_dto::{commit, info, quote};
 use serde::Serialize;
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    fmt::{self, Display, Formatter},
-    io::Write,
-    path::PathBuf,
-};
+use std::{collections::BTreeMap, io::Write};
 
 #[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
 pub enum Format {
@@ -29,53 +22,18 @@ pub enum Format {
     Text,
 }
 
-/// One per command.
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
+/// What a command returns, ready to write.
+#[derive(Debug)]
 pub enum Output {
-    Wrote(Wrote),
-    AdaptorList(AdaptorList),
-    Added(Added),
-    Removed(Removed),
-    Infos(Infos),
-    Info(Info),
-    Status(Box<Status>),
-    Selected(Selected),
-    Pruned(Pruned),
-    Queued(Queued),
-    QueueView(QueueView),
-    Unqueued(Unqueued),
-    Submitted(Submitted),
-    Quoted(Quoted),
-    Squashed(Squashed),
-    Paid(Box<Paid>),
+    Value(Value),
     /// Bytes written as they are, whatever the format (`state dump`).
-    #[serde(skip)]
     Raw(Vec<u8>),
 }
 
-/// `init`.
-#[derive(Debug, Serialize)]
-pub struct Wrote {
-    pub wrote: PathBuf,
-}
-
-/// `adaptor list`: name → url.
-#[derive(Debug, Serialize)]
-#[serde(transparent)]
-pub struct AdaptorList(pub BTreeMap<String, String>);
-
-/// `adaptor add`.
-#[derive(Debug, Serialize)]
-pub struct Added {
-    pub added: String,
-    pub url: String,
-}
-
-/// `adaptor del`.
-#[derive(Debug, Serialize)]
-pub struct Removed {
-    pub removed: String,
+impl Output {
+    pub fn of(value: impl Serialize) -> anyhow::Result<Self> {
+        Ok(Self::Value(readable(serde_json::to_value(value)?)))
+    }
 }
 
 /// `adaptor info`: what each adaptor asked said of itself, and those that didn't answer.
@@ -100,13 +58,6 @@ pub struct Info {
     pub wallet_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wallet_address: Option<String>,
-}
-
-/// `select`.
-#[derive(Debug, Serialize)]
-pub struct Selected {
-    pub keytag: String,
-    pub selected: String,
 }
 
 /// `state prune`.
@@ -162,21 +113,12 @@ pub struct Unqueued {
     pub forgot: Vec<String>,
 }
 
-/// What `l1 submit` is about to send, and what stays queued: the offer its prompt shows.
-#[derive(Debug)]
-pub struct Preview {
-    pub carried: Vec<QueueEntry>,
-    pub kept: Vec<Held>,
-}
-
-impl Display for Preview {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        for e in &self.carried {
-            writeln!(f, "{}", e.channel)?;
-            line(f, "send", entry_text(e))?;
-        }
-        held_text(f, &self.kept)
-    }
+/// What `l1 submit` is about to send, and what stays queued: what its prompt shows.
+#[derive(Debug, Serialize)]
+pub struct Preview<'a> {
+    pub send: &'a [QueueEntry],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub kept: &'a [Held],
 }
 
 /// `l1 submit`: the tx submitted (not yet landed).
@@ -191,26 +133,6 @@ pub struct Submitted {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<Held>,
 }
-
-fn entry_text(e: &QueueEntry) -> String {
-    match e.amount {
-        Some(amount) => format!("{} {}", e.step, ada(amount)),
-        None => e.step.to_string(),
-    }
-}
-
-fn held_text(f: &mut Formatter<'_>, held: &[Held]) -> fmt::Result {
-    for h in held {
-        writeln!(f, "{}", h.channel)?;
-        line(f, "kept", format!("{}: {}", h.step, h.why))?;
-    }
-    Ok(())
-}
-
-/// `l2 quote`: the adaptor's quote, as it gave it.
-#[derive(Debug, Serialize)]
-#[serde(transparent)]
-pub struct Quoted(pub quote::Response);
 
 /// `l2 squash`.
 #[derive(Debug, Serialize)]
@@ -234,6 +156,41 @@ pub enum Ask {
     Bln { invoice_msat: u64, amount: u64 },
 }
 
+/// What a prompt to pay shows: the adaptor's offer.
+#[derive(Debug, Serialize)]
+pub struct Offer<'a> {
+    pub adaptor: &'a str,
+    pub ask: &'a Ask,
+    pub quote: &'a quote::Response,
+}
+
+/// What a prompt to sign a squash shows: the adaptor's proposal, against what it holds now.
+#[derive(Debug, Serialize)]
+pub struct SquashOffer<'a> {
+    pub adaptor: &'a str,
+    pub squash_amount: u64,
+    pub squash_index: u64,
+    /// What the adaptor holds from us now.
+    pub current_amount: u64,
+    pub current_index: u64,
+    /// Cheques it unlocked, which the squash takes in.
+    pub unlocked: usize,
+}
+
+impl<'a> SquashOffer<'a> {
+    pub fn new(adaptor: &'a str, proposal: &konduit_core::SquashProposal) -> Self {
+        let (next, now) = (&proposal.proposal, proposal.current.body());
+        Self {
+            adaptor,
+            squash_amount: next.amount(),
+            squash_index: next.index(),
+            current_amount: now.amount(),
+            current_index: now.index(),
+            unlocked: proposal.unlockeds.len(),
+        }
+    }
+}
+
 /// `l2 cln`, `l2 bln`: what we asked, the quote, what came of the commit, and the squash after.
 #[derive(Debug, Serialize)]
 pub struct Paid {
@@ -244,335 +201,6 @@ pub struct Paid {
     pub squash: SquashOutcome,
 }
 
-// ---- text ---------------------------------------------------------------
-
-/// Lovelace as ada, to the lovelace: `8.994677 ada` (D7: text shows ada; json keeps lovelace).
-pub fn ada(lovelace: u64) -> String {
-    format!("{} ada", ada_bare(lovelace))
-}
-
-fn ada_bare(lovelace: u64) -> String {
-    format!("{}.{:06}", lovelace / 1_000_000, lovelace % 1_000_000)
-}
-
-/// Msat as a person reads an invoice's amount: whole sat, else msat.
-fn sat(msat: u64) -> String {
-    if msat.is_multiple_of(1000) {
-        format!("{} sat", msat / 1000)
-    } else {
-        format!("{msat} msat")
-    }
-}
-
-/// Seconds as a person reads them: `30s`, `5m`, `5m 30s`, `1h`, `1h 30m`, `2d 3h`. At most
-/// two units; the smaller dropped past an hour.
-pub fn span_secs(s: u64) -> String {
-    let two = |big: u64, bu: &str, small: u64, su: &str| {
-        if small == 0 {
-            format!("{big}{bu}")
-        } else {
-            format!("{big}{bu} {small}{su}")
-        }
-    };
-    match s {
-        0..60 => format!("{s}s"),
-        60..3600 => two(s / 60, "m", s % 60, "s"),
-        3600..86_400 => two(s / 3600, "h", s % 3600 / 60, "m"),
-        _ => two(s / 86_400, "d", s % 86_400 / 3600, "h"),
-    }
-}
-
-/// Milliseconds as [`span_secs`] reads them; under a second, as `500ms`.
-pub fn span(ms: u64) -> String {
-    if ms < 1000 {
-        format!("{ms}ms")
-    } else {
-        span_secs(ms / 1000)
-    }
-}
-
-/// `ms` since the unix epoch as a UTC time: `2025-12-08 10:35:20 UTC`.
-pub fn utc(ms: u64) -> String {
-    let secs = ms / 1000;
-    let (days, rem) = (secs / 86_400, secs % 86_400);
-    let (y, m, d) = civil(days as i64);
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
-}
-
-/// Days since the unix epoch as a (proleptic Gregorian) date.
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m, d)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Hex shortened to be recognised, not copied: `9f3a12a0b4c1…`.
-pub fn short(hex: &str, n: usize) -> String {
-    if hex.len() <= n {
-        hex.to_string()
-    } else {
-        format!("{}…", &hex[..n])
-    }
-}
-
-/// One exchange in a block: a label column 7 wide, as `status` lays out a channel.
-fn line(f: &mut Formatter<'_>, label: &str, rest: impl Display) -> fmt::Result {
-    writeln!(f, "  {label:<6} {rest}")
-}
-
-/// A squash exchange, as its line reads.
-pub fn squash_text(outcome: &SquashOutcome) -> String {
-    match outcome {
-        SquashOutcome::Unchanged => "nothing to squash".to_string(),
-        SquashOutcome::Squashed {
-            index,
-            amount,
-            locks,
-        } if locks.is_empty() => format!("{} at index {index}", ada(*amount)),
-        SquashOutcome::Squashed {
-            index,
-            amount,
-            locks,
-        } => format!(
-            "{} at index {index} ({} squashed: {})",
-            ada(*amount),
-            cheques(locks.len()),
-            locks
-                .iter()
-                .map(|l| short(&hex(&l.0), 12))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-
-fn cheques(n: usize) -> String {
-    if n == 1 {
-        "1 cheque".to_string()
-    } else {
-        format!("{n} cheques")
-    }
-}
-
-/// A quote as a person reads it: the total, what it is made of, its terms.
-pub fn quote_text(quote: &quote::Response) -> String {
-    format!(
-        "{} = {} + fee {}, timeout {}, cheque index {}",
-        ada(quote.amount),
-        ada_bare(quote.amount.saturating_sub(quote.fee)),
-        ada_bare(quote.fee),
-        span(quote.relative_timeout),
-        quote.index
-    )
-}
-
-impl Display for Ask {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Ask::Cln {
-                payee,
-                payee_key,
-                amount,
-            } => write!(
-                f,
-                "{} to payee {} via cln (invoice from {payee})",
-                ada(*amount),
-                short(payee_key, 6)
-            ),
-            Ask::Bln {
-                invoice_msat,
-                amount,
-            } => write!(
-                f,
-                "invoice {} via bln, for {}",
-                sat(*invoice_msat),
-                ada(*amount)
-            ),
-        }
-    }
-}
-
-/// What a prompt to pay shows first: the adaptor's offer.
-pub fn offer(adaptor: &str, ask: &Ask, quote: &quote::Response) -> String {
-    format!(
-        "{adaptor} quotes {} ({} + fee {}, timeout {}) to pay {ask}.",
-        ada(quote.amount),
-        ada_bare(quote.amount.saturating_sub(quote.fee)),
-        ada_bare(quote.fee),
-        span(quote.relative_timeout)
-    )
-}
-
-fn adaptor_text(
-    f: &mut Formatter<'_>,
-    name: &str,
-    url: &str,
-    info: &info::Response,
-) -> fmt::Result {
-    let tos = &info.tos;
-    let params = &info.channel_parameters;
-    let rails = if tos.rails.is_empty() {
-        "none".to_string()
-    } else {
-        tos.rails.join(", ")
-    };
-    writeln!(f, "adaptor {name} ({url})")?;
-    writeln!(f, "  key           {}", params.adaptor_key)?;
-    writeln!(f, "  rails         {rails}")?;
-    writeln!(f, "  flat fee      {}", ada(tos.flat_fee))?;
-    writeln!(f, "  time margin   {}", span(u64::from(tos.time_margin)))?;
-    writeln!(
-        f,
-        "  close period  {}",
-        span(u64::from(params.close_period))
-    )?;
-    writeln!(f, "  tag length    up to {} bytes", params.tag_length)?;
-    writeln!(f, "  host address  {}", info.tx_help.host_address)?;
-    writeln!(f, "  validator     {}", hex(&info.tx_help.validator))
-}
-
-impl Display for Output {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Output::Wrote(w) => writeln!(f, "wrote {}", w.wrote.display()),
-            Output::AdaptorList(AdaptorList(urls)) => {
-                if urls.is_empty() {
-                    return writeln!(f, "no adaptors configured");
-                }
-                let width = urls.keys().map(String::len).max().unwrap_or(0);
-                for (name, url) in urls {
-                    writeln!(f, "{name:<width$}  {url}")?;
-                }
-                Ok(())
-            }
-            Output::Added(a) => writeln!(f, "added adaptor {}: {}", a.added, a.url),
-            Output::Removed(r) => writeln!(f, "removed adaptor {}", r.removed),
-            Output::Infos(infos) => {
-                let mut first = true;
-                for (name, a) in &infos.adaptors {
-                    if !first {
-                        writeln!(f)?;
-                    }
-                    first = false;
-                    adaptor_text(f, name, &a.url, &a.info)?;
-                }
-                for (name, why) in &infos.unreachable {
-                    if !first {
-                        writeln!(f)?;
-                    }
-                    first = false;
-                    writeln!(f, "adaptor {name}: {why}")?;
-                }
-                if first {
-                    writeln!(f, "no adaptors configured")?;
-                }
-                Ok(())
-            }
-            Output::Info(info) => {
-                for (name, vk) in &info.keys {
-                    writeln!(f, "{:<15} {vk}", format!("key {name}"))?;
-                }
-                writeln!(f, "{:<15} {}", "wallet key", info.wallet_key)?;
-                if let Some(address) = &info.wallet_address {
-                    writeln!(f, "{:<15} {address}", "wallet address")?;
-                }
-                Ok(())
-            }
-            Output::Status(status) => write!(f, "{status}"),
-            Output::Selected(s) => writeln!(f, "channel {} now uses {}", s.keytag, s.selected),
-            Output::Pruned(p) => writeln!(f, "dropped {} history entries", p.dropped),
-            Output::Queued(q) => {
-                writeln!(f, "{}", q.queued.channel)?;
-                line(f, "queued", entry_text(&q.queued))
-            }
-            Output::QueueView(v) => {
-                if v.queued.is_empty() && v.in_flight.is_empty() {
-                    return writeln!(f, "nothing queued");
-                }
-                for e in &v.queued {
-                    writeln!(f, "{}", e.channel)?;
-                    line(f, "queued", entry_text(e))?;
-                }
-                for tx in &v.in_flight {
-                    for e in &tx.carried {
-                        writeln!(f, "{}", e.channel)?;
-                        line(
-                            f,
-                            "sent",
-                            format!("{}, tx {} (not yet seen landing)", entry_text(e), tx.txid),
-                        )?;
-                    }
-                }
-                Ok(())
-            }
-            Output::Unqueued(u) => {
-                if u.dropped.is_empty() && u.forgot.is_empty() {
-                    return writeln!(f, "nothing to drop");
-                }
-                for e in &u.dropped {
-                    writeln!(f, "{}", e.channel)?;
-                    line(f, "dropped", entry_text(e))?;
-                }
-                for txid in &u.forgot {
-                    writeln!(f, "forgot tx {txid}")?;
-                }
-                Ok(())
-            }
-            Output::Submitted(s) => {
-                let what = format!("submitted, tx {}", s.txid);
-                for e in &s.carried {
-                    writeln!(f, "{}", e.channel)?;
-                    line(
-                        f,
-                        e.step,
-                        format!(
-                            "{}{what}",
-                            e.amount.map(|a| format!("{} ", ada(a))).unwrap_or_default()
-                        ),
-                    )?;
-                }
-                held_text(f, &s.kept)
-            }
-            Output::Quoted(Quoted(quote)) => writeln!(f, "quote {}", quote_text(quote)),
-            Output::Squashed(s) => {
-                writeln!(f, "{}", s.channel)?;
-                line(f, "squash", squash_text(&s.squash))
-            }
-            Output::Paid(p) => {
-                writeln!(f, "{}", p.channel)?;
-                line(f, "ask", &p.ask)?;
-                line(f, "quote", quote_text(&p.quote))?;
-                match &p.outcome {
-                    commit::Response::Success(secret) => {
-                        line(f, "paid", format!("secret {}", hex(&secret.0)))?
-                    }
-                    commit::Response::Pending => {
-                        line(f, "pending", "the adaptor resolves it by squash")?
-                    }
-                }
-                line(f, "squash", squash_text(&p.squash))
-            }
-            Output::Raw(bytes) => f.write_str(&String::from_utf8_lossy(bytes)),
-        }
-    }
-}
-
 // ---- json ---------------------------------------------------------------
 
 /// Fields that are milliseconds already, but don't say so.
@@ -580,17 +208,14 @@ const MS_FIELDS: &[&str] = &["relative_timeout"];
 
 /// A duration as serde writes one (`{secs, nanos}`), in milliseconds.
 fn duration_ms(v: &Value) -> Option<u64> {
-    let o = v.as_object()?;
-    if o.len() != 2 {
-        return None;
-    }
+    let o = v.as_object().filter(|o| o.len() == 2)?;
     let secs = o.get("secs")?.as_u64()?;
     let nanos = o.get("nanos")?.as_u64()?;
     Some(secs.saturating_mul(1000).saturating_add(nanos / 1_000_000))
 }
 
-/// Json as written to stdout: every duration as integer ms, its field `<name>_ms` (in an
-/// array, just the number); `relative_timeout` as `relative_timeout_ms`.
+/// Every duration as integer ms, its field `<name>_ms` (in an array, just the number). Until
+/// `Duration` serialises so itself (Backlog).
 pub fn readable(v: Value) -> Value {
     match v {
         Value::Object(fields) => Value::Object(
@@ -614,14 +239,156 @@ pub fn readable(v: Value) -> Value {
         Value::Array(items) => Value::Array(
             items
                 .into_iter()
-                .map(|v| match duration_ms(&v) {
-                    Some(ms) => ms.into(),
-                    None => readable(v),
-                })
+                .map(|v| duration_ms(&v).map_or_else(|| readable(v), Value::from))
                 .collect(),
         ),
         other => other,
     }
+}
+
+// ---- text ---------------------------------------------------------------
+
+/// Fields in lovelace, shown in ada (D7: text shows ada; json keeps lovelace).
+const ADA: &[&str] = &[
+    "current_amount",
+    "amount",
+    "lovelace",
+    "fee",
+    "flat_fee",
+    "held",
+    "spendable",
+    "squash_amount",
+];
+
+/// A json value as text: one `key: value` per line, nested values indented under their key,
+/// list items behind `- `.
+pub fn text(v: &Value) -> String {
+    let mut out = String::new();
+    walk(&mut out, v, 0, now_ms());
+    out
+}
+
+fn walk(out: &mut String, v: &Value, indent: usize, now: u64) {
+    let pad = " ".repeat(indent);
+    match v {
+        Value::Object(fields) => {
+            for (k, v) in fields {
+                if is_leaf(v) {
+                    let (k, v) = scalar(k, v, now);
+                    out.push_str(&format!("{pad}{k}: {v}\n"));
+                } else {
+                    out.push_str(&format!("{pad}{k}:\n"));
+                    walk(out, v, indent + 2, now);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                if is_leaf(item) {
+                    out.push_str(&format!("{pad}- {}\n", scalar("", item, now).1));
+                } else {
+                    let start = out.len();
+                    walk(out, item, indent + 2, now);
+                    out.replace_range(start + indent..start + indent + 2, "- ");
+                }
+            }
+        }
+        v => out.push_str(&format!("{pad}{}\n", scalar("", v, now).1)),
+    }
+}
+
+/// A scalar, or an empty list or object: what fits on its key's line.
+fn is_leaf(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => o.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        _ => true,
+    }
+}
+
+/// A leaf as text, and its key as shown (a `_ms` suffix dropped once the value says the unit).
+fn scalar<'a>(key: &'a str, v: &Value, now: u64) -> (&'a str, String) {
+    let n = v.as_u64();
+    match (n, key.strip_suffix("_ms")) {
+        (Some(ms), Some(k)) if k.ends_with("_at") => (k, when(ms, now)),
+        (Some(ms), Some(k)) => (k, span(ms)),
+        (Some(lovelace), None) if ADA.contains(&key) => (key, ada(lovelace)),
+        _ => (
+            key,
+            match v {
+                Value::Null => "-".to_string(),
+                Value::String(s) => s.clone(),
+                Value::Array(_) | Value::Object(_) => "none".to_string(),
+                v => v.to_string(),
+            },
+        ),
+    }
+}
+
+pub fn now_ms() -> u64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Lovelace as ada, to the lovelace: `8.994677 ada`.
+pub fn ada(lovelace: u64) -> String {
+    format!("{}.{:06} ada", lovelace / 1_000_000, lovelace % 1_000_000)
+}
+
+/// Seconds as a person reads them: `30s`, `5m 30s`, `1h 30m`, `2d 3h`. At most two units.
+pub fn span_secs(s: u64) -> String {
+    let two = |big: u64, bu: &str, small: u64, su: &str| match small {
+        0 => format!("{big}{bu}"),
+        _ => format!("{big}{bu} {small}{su}"),
+    };
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => two(s / 60, "m", s % 60, "s"),
+        3600..86_400 => two(s / 3600, "h", s % 3600 / 60, "m"),
+        _ => two(s / 86_400, "d", s % 86_400 / 3600, "h"),
+    }
+}
+
+/// Milliseconds as [`span_secs`] reads them; under a second, as `500ms`.
+pub fn span(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else {
+        span_secs(ms / 1000)
+    }
+}
+
+/// `ms` since the unix epoch as a UTC time, and how far it is from `now_ms`:
+/// `2025-12-08 10:35:20 UTC, in 5m`.
+pub fn when(ms: u64, now_ms: u64) -> String {
+    let secs = ms / 1000;
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    let (y, m, d) = civil(days as i64);
+    let clock = format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    );
+    if ms > now_ms {
+        format!("{clock}, in {}", span_secs((ms - now_ms).div_ceil(1000)))
+    } else {
+        format!("{clock}, {} ago", span_secs((now_ms - ms) / 1000))
+    }
+}
+
+/// Days since the unix epoch as a (proleptic Gregorian) date.
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
 /// Is stdout a terminal (so no place for binary)?
@@ -634,11 +401,11 @@ pub fn render(fmt: Format, out: &Output) -> anyhow::Result<()> {
     let mut stdout = std::io::stdout().lock();
     match (out, fmt) {
         (Output::Raw(bytes), _) => stdout.write_all(bytes)?,
-        (_, Format::Json) => {
-            serde_json::to_writer_pretty(&mut stdout, &readable(serde_json::to_value(out)?))?;
+        (Output::Value(v), Format::Json) => {
+            serde_json::to_writer_pretty(&mut stdout, v)?;
             writeln!(stdout)?;
         }
-        (_, Format::Text) => write!(stdout, "{out}")?,
+        (Output::Value(v), Format::Text) => write!(stdout, "{}", text(v))?,
     }
     Ok(stdout.flush()?)
 }
@@ -646,252 +413,51 @@ pub fn render(fmt: Format, out: &Output) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use konduit_core::Lock;
     use serde_json::json;
 
     #[test]
-    fn spans_read_in_at_most_two_units() {
-        for (s, want) in [
-            (0, "0s"),
-            (30, "30s"),
-            (300, "5m"),
-            (330, "5m 30s"),
-            (3600, "1h"),
-            (5400, "1h 30m"),
-            (5430, "1h 30m"),
-            (86_400, "1d"),
-            (183_600, "2d 3h"),
-        ] {
-            assert_eq!(span_secs(s), want);
-        }
+    fn spans_and_dates() {
+        assert_eq!(span_secs(30), "30s");
+        assert_eq!(span_secs(330), "5m 30s");
+        assert_eq!(span_secs(5400), "1h 30m");
+        assert_eq!(span_secs(183_600), "2d 3h");
         assert_eq!(span(500), "500ms");
-        assert_eq!(span(30_000), "30s");
-    }
-
-    #[test]
-    fn dates_are_civil() {
         assert_eq!(civil(0), (1970, 1, 1));
-        assert_eq!(civil(20_430), (2025, 12, 8));
         assert_eq!(civil(11_016), (2000, 2, 29));
-        assert_eq!(utc(1_765_190_120_000), "2025-12-08 10:35:20 UTC");
+        let at = 1_765_190_120_000;
+        assert_eq!(when(at, at + 60_000), "2025-12-08 10:35:20 UTC, 1m ago");
+        assert_eq!(when(at, at - 1), "2025-12-08 10:35:20 UTC, in 1s");
     }
 
-    fn info() -> info::Response {
-        info::Response {
-            tos: info::TosInfo {
-                flat_fee: 1_000,
-                time_margin: konduit_core::Duration::from_secs(300),
-                rails: vec!["cln".into(), "bln".into()],
-            },
-            channel_parameters: konduit_l2_dto::AdaptorChannelParameters {
-                adaptor_key: konduit_core::VerifyingKey::from([7; 32]),
-                close_period: konduit_core::Duration::from_secs(86_400),
-                tag_length: 32,
-            },
-            tx_help: info::TxHelp {
-                host_address: "addr_test1xyz".into(),
-                validator: [0x42; 28],
-            },
-        }
-    }
-
-    fn infos() -> Output {
-        Output::Infos(Infos {
-            adaptors: BTreeMap::from([(
-                "gateway".to_string(),
-                AdaptorInfo {
-                    url: "http://g".into(),
-                    info: info(),
-                },
-            )]),
-            unreachable: BTreeMap::from([("merchant".to_string(), "unreachable (refused)".into())]),
-        })
-    }
-
-    fn quote() -> quote::Response {
-        quote::Response {
-            index: 3,
-            amount: 1_001_441,
-            relative_timeout: 300_000,
-            fee: 1_441,
-        }
-    }
-
-    fn channel() -> ChannelRef {
-        ChannelRef {
-            keytag: "ab".repeat(33),
-            tag: "@demo".into(),
-            key: "consumer".into(),
-            adaptor: "gateway".into(),
-        }
-    }
-
-    fn json(out: &Output) -> Value {
-        readable(serde_json::to_value(out).unwrap())
-    }
-
-    /// The json contract for durations: integer ms, the field named `<name>_ms`; no
-    /// `{secs, nanos}` anywhere.
     #[test]
     fn json_durations_are_ms_fields() {
-        let v = json(&infos());
-        let g = &v["adaptors"]["gateway"];
-        assert_eq!(g["tos"]["time_margin_ms"], 300_000);
-        assert_eq!(g["channel_parameters"]["close_period_ms"], 86_400_000);
-        assert_eq!(g["url"], "http://g");
-        assert_eq!(v["unreachable"]["merchant"], "unreachable (refused)");
-        assert!(!v.to_string().contains("nanos"), "{v}");
-
-        assert_eq!(
-            json(&Output::Quoted(Quoted(quote()))),
-            json!({"index": 3, "amount": 1_001_441, "relative_timeout_ms": 300_000, "fee": 1_441})
-        );
-
-        let d = json!({"secs": 1, "nanos": 500_000_000});
-        let v = readable(json!({"a": [d.clone()], "b": {"at_ms": d}, "c": {"secs": 1}}));
-        assert_eq!(
-            v,
-            json!({"a": [1_500], "b": {"at_ms": 1_500}, "c": {"secs": 1}})
-        );
-    }
-
-    #[test]
-    fn a_squash_reads_the_same_null_or_not() {
-        let null = SquashOutcome::Squashed {
-            index: 0,
-            amount: 0,
-            locks: vec![],
-        };
-        assert_eq!(squash_text(&null), "0.000000 ada at index 0");
-        assert_eq!(squash_text(&SquashOutcome::Unchanged), "nothing to squash");
-        let two = SquashOutcome::Squashed {
-            index: 4,
-            amount: 1_007_323,
-            locks: vec![Lock([0x9f; 32]), Lock([0x0b; 32])],
-        };
-        assert_eq!(
-            squash_text(&two),
-            "1.007323 ada at index 4 (2 cheques squashed: 9f9f9f9f9f9f…, 0b0b0b0b0b0b…)"
-        );
-        let out = Output::Squashed(Squashed {
-            channel: channel(),
-            squash: null,
-        });
-        assert_eq!(
-            json(&out)["squash"],
-            json!({"kind": "squashed", "index": 0, "amount": 0, "locks": []})
-        );
-        assert_eq!(
-            out.to_string(),
-            "channel @demo (key consumer, adaptor gateway)\n  squash 0.000000 ada at index 0\n"
-        );
-    }
-
-    #[test]
-    fn a_payment_reads_as_its_exchanges() {
-        let paid = Output::Paid(Box::new(Paid {
-            channel: channel(),
-            ask: Ask::Bln {
-                invoice_msat: 300_000,
-                amount: 1_000_000,
-            },
-            quote: quote(),
-            outcome: commit::Response::Pending,
-            squash: SquashOutcome::Unchanged,
+        let v = readable(json!({
+            "close_period": {"secs": 86_400, "nanos": 0},
+            "relative_timeout": 300_000,
+            "list": [{"secs": 1, "nanos": 0}],
         }));
         assert_eq!(
-            paid.to_string(),
-            "channel @demo (key consumer, adaptor gateway)\n\
-             \x20 ask    invoice 300 sat via bln, for 1.000000 ada\n\
-             \x20 quote  1.001441 ada = 1.000000 + fee 0.001441, timeout 5m, cheque index 3\n\
-             \x20 pending the adaptor resolves it by squash\n\
-             \x20 squash nothing to squash\n"
-        );
-        let v = json(&paid);
-        assert_eq!(
-            v["ask"],
-            json!({"rail": "bln", "invoice_msat": 300_000, "amount": 1_000_000})
-        );
-        assert_eq!(v["outcome"], "Pending");
-        assert_eq!(v["quote"]["relative_timeout_ms"], 300_000);
-        assert_eq!(v["channel"]["tag"], "@demo");
-
-        let ask = Ask::Cln {
-            payee: "http://m".into(),
-            payee_key: "03ab12cd".into(),
-            amount: 1_000,
-        };
-        assert_eq!(
-            offer("gateway", &ask, &quote()),
-            "gateway quotes 1.001441 ada (1.000000 + fee 0.001441, timeout 5m) to pay 0.001000 ada to payee 03ab12… via cln (invoice from http://m)."
+            v,
+            json!({"close_period_ms": 86_400_000, "relative_timeout_ms": 300_000, "list": [1000]})
         );
     }
 
     #[test]
-    fn a_tx_names_what_and_which_channel() {
-        let open = QueueEntry {
-            channel: channel(),
-            step: "open",
-            amount: Some(10_000_000),
-        };
-        let out = Output::Submitted(Submitted {
-            txid: "aa".repeat(32),
-            channels: vec![channel()],
-            carried: vec![open],
-            kept: vec![Held {
-                channel: channel(),
-                step: "elapse",
-                why: "time bound infeasible: too early".into(),
-            }],
+    fn text_is_the_json_walked_with_units() {
+        let v = json!({
+            "channel": {"tag": "@demo", "key": "consumer"},
+            "quote": {"amount": 1_002_882, "relative_timeout_ms": 300_000, "index": 3},
+            "carried": [{"step": "open", "amount": 10_000_000}, {"step": "close"}],
+            "kept": [],
+            "seen_at_ms": 0,
         });
-        assert_eq!(
-            out.to_string(),
-            format!(
-                "channel @demo (key consumer, adaptor gateway)\n  open   10.000000 ada submitted, tx {}\n\
-                 channel @demo (key consumer, adaptor gateway)\n  kept   elapse: time bound infeasible: too early\n",
-                "aa".repeat(32)
-            )
+        let t = text(&v);
+        assert!(t.starts_with("carried:\n  - amount: 10.000000 ada\n    step: open\n  - step: close\nchannel:\n  key: consumer\n  tag: @demo\n"), "{t}");
+        assert!(
+            t.contains("quote:\n  amount: 1.002882 ada\n  index: 3\n  relative_timeout: 5m\n"),
+            "{t}"
         );
-        let v = json(&out);
-        assert_eq!(v["carried"][0]["step"], "open");
-        assert_eq!(v["carried"][0]["amount"], 10_000_000);
-        assert_eq!(v["kept"][0]["step"], "elapse");
-        assert_eq!(v["channels"][0]["key"], "consumer");
-    }
-
-    #[test]
-    fn a_queued_step_says_queued() {
-        let out = Output::Queued(Queued {
-            queued: QueueEntry {
-                channel: channel(),
-                step: "close",
-                amount: None,
-            },
-        });
-        assert_eq!(
-            out.to_string(),
-            "channel @demo (key consumer, adaptor gateway)\n  queued close\n"
-        );
-        assert_eq!(json(&out)["queued"]["step"], "close");
-        let empty = Output::QueueView(QueueView {
-            queued: vec![],
-            in_flight: vec![],
-        });
-        assert_eq!(empty.to_string(), "nothing queued\n");
-    }
-
-    #[test]
-    fn text_shows_ada_and_spans() {
-        let text = infos().to_string();
-        for want in [
-            "adaptor gateway (http://g)",
-            "flat fee      0.001000 ada",
-            "time margin   5m",
-            "close period  1d",
-            "rails         cln, bln",
-            "adaptor merchant: unreachable (refused)",
-        ] {
-            assert!(text.contains(want), "missing {want:?} in:\n{text}");
-        }
+        assert!(t.contains("kept: none\n"), "{t}");
+        assert!(t.contains("seen_at: 1970-01-01 00:00:00 UTC, "), "{t}");
     }
 }

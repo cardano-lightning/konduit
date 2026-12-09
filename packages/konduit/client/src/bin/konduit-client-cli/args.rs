@@ -33,11 +33,7 @@ pub struct Cli {
 
 #[derive(Debug, clap::Subcommand)]
 pub enum Cmd {
-    /// Write a commented skeleton config (to `--config`, or `konduit-client.toml`). Never
-    /// overwrites.
-    Init,
-    /// The named adaptors: the config's list (edits keep its comments and layout), and what
-    /// each says of itself.
+    /// The named adaptors: what each says of itself.
     Adaptor {
         #[command(subcommand)]
         cmd: AdaptorCmd,
@@ -51,13 +47,6 @@ pub enum Cmd {
     /// will work (an estimate). Syncs with the chain and the adaptors first; what can't be
     /// reached is reported, not fatal (without a chain, L1 is as cached). Signs nothing.
     Status,
-    /// Choose which named adaptor serves a channel.
-    Select {
-        /// An adaptor's name (or its url, as configured).
-        adaptor: String,
-        #[command(flatten)]
-        channel: ChannelArg,
-    },
     /// The state files (`[state]`).
     State {
         #[command(subcommand)]
@@ -77,16 +66,10 @@ pub enum Cmd {
 
 #[derive(Debug, clap::Subcommand)]
 pub enum AdaptorCmd {
-    /// The named adaptors and their urls, as configured (env included).
-    List,
-    /// Add `[adaptors.<name>]` to the config file. The name must be new.
-    Add { name: String, url: String },
-    /// Remove `[adaptors.<name>]` from the config file.
-    Del { name: String },
     /// Ask a named adaptor (or, without one, every named adaptor) who it is, and cache the
     /// answer. Never writes the config.
     Info {
-        /// An adaptor's name (or its url, as configured).
+        /// An adaptor's name.
         name: Option<String>,
     },
 }
@@ -153,14 +136,6 @@ pub enum L1Cmd {
 
 #[derive(Debug, clap::Subcommand)]
 pub enum L2Cmd {
-    /// What the channel's adaptor would charge to pay a cln invoice (json, as a payee returns
-    /// it) to the adaptor itself (the `konduit` rail).
-    Quote {
-        #[arg(long, value_parser = parse_cln_invoice)]
-        invoice: ClnInvoice,
-        #[command(flatten)]
-        channel: ChannelArg,
-    },
     /// Squash what the channel's adaptor holds for us (sending the null squash first).
     Squash {
         #[command(flatten)]
@@ -210,19 +185,19 @@ pub struct AdaptorArg {
 /// Which of our channels. Default: the only open one.
 #[derive(Debug, Clone, Default, clap::Args)]
 pub struct ChannelArg {
-    /// The channel's keytag (hex), or enough of its start to tell it apart; or `tag:<hex>` /
-    /// `tag:@text`, its tag exactly (any of our keys).
-    #[arg(long, value_name = "KEYTAG_PREFIX|tag:TAG", value_parser = parse_channel)]
+    /// Its tag (hex, or text after `@`), or its whole keytag (hex).
+    #[arg(long, value_name = "TAG|KEYTAG", value_parser = parse_channel)]
     pub channel: Option<ChannelSel>,
 }
 
-/// How `--channel` names a channel.
+/// How `--channel` names a channel: bytes that are its tag, or its keytag.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChannelSel {
-    /// The start of its keytag, lowercase hex.
-    Prefix(String),
-    /// Its tag, exactly.
-    Tag(Tag),
+pub struct ChannelSel(pub Vec<u8>);
+
+impl ChannelSel {
+    pub fn matches(&self, keytag: &konduit_core::Keytag) -> bool {
+        keytag.split().1.as_ref() == self.0.as_slice() || keytag.as_ref() == self.0.as_slice()
+    }
 }
 
 /// A tag as `--tag` takes it: hex, or text after `@`.
@@ -233,22 +208,9 @@ pub fn parse_tag(s: &str) -> Result<Tag, String> {
 }
 
 fn parse_channel(s: &str) -> Result<ChannelSel, String> {
-    match s.strip_prefix("tag:") {
-        Some(tag) => parse_tag(tag)
-            .map(ChannelSel::Tag)
-            .map_err(|e| format!("not a tag: {e}")),
-        None if !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit()) => {
-            Ok(ChannelSel::Prefix(s.to_lowercase()))
-        }
-        None => Err("not a keytag prefix (hex), nor `tag:<hex|@text>`".to_string()),
-    }
-}
-
-/// A cln invoice, as a payee returns it (json).
-pub type ClnInvoice = konduit_client::rail::cln::invoice::Response;
-
-fn parse_cln_invoice(s: &str) -> Result<ClnInvoice, String> {
-    serde_json::from_str(s).map_err(|e| format!("not a cln invoice (json): {e}"))
+    konduit_config::bytes::parse(s)
+        .map(ChannelSel)
+        .map_err(|e| e.to_string())
 }
 
 /// A BOLT11 invoice: as given, and parsed.
@@ -276,21 +238,4 @@ fn parse_txid(s: &str) -> Result<Hash<32>, String> {
         .try_into()
         .map_err(|_| "a txid is 32 bytes of hex".to_string())?;
     Ok(Hash::from(bytes))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_channel_is_a_keytag_prefix_or_a_tag() {
-        assert_eq!(parse_channel("AB01"), Ok(ChannelSel::Prefix("ab01".into())));
-        assert_eq!(
-            parse_channel("tag:@demo"),
-            Ok(ChannelSel::Tag(Tag::from(b"demo".to_vec())))
-        );
-        assert!(parse_channel("tag:zz").unwrap_err().contains("not a tag"));
-        assert!(parse_channel("demo").is_err());
-        assert!(parse_channel("").is_err());
-    }
 }

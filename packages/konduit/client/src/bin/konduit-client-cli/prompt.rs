@@ -1,12 +1,15 @@
-//! The CLI's prompts, on stderr: a yes/no question, and what is being agreed to.
+//! The CLI's prompts, on stderr: what is being agreed to, as text, then a yes/no question.
 
 use anyhow::Result;
 
-/// Asks a yes/no question on stderr, `offer` (what is being agreed to) on the line before.
+/// Shows `offer` (as [`crate::output::text`] writes it) on stderr, then asks `question`.
 /// Empty or `n` is no.
-pub fn ask(offer: &str, question: &str) -> Result<bool> {
+pub fn ask(offer: &impl serde::Serialize, question: &str) -> Result<bool> {
     use std::io::{BufRead, Write};
-    eprintln!("{offer}");
+    let crate::output::Output::Value(offer) = crate::output::Output::of(offer)? else {
+        unreachable!("a value")
+    };
+    eprint!("{}", crate::output::text(&offer));
     loop {
         eprint!("{question} [y/N] ");
         std::io::stderr().flush()?;
@@ -18,19 +21,4 @@ pub fn ask(offer: &str, question: &str) -> Result<bool> {
             _ => {}
         }
     }
-}
-
-/// A squash proposal, as the prompt to sign it shows it.
-pub fn squash_offer(adaptor: &str, proposal: &konduit_core::SquashProposal) -> String {
-    let now = proposal.current.body();
-    let next = &proposal.proposal;
-    format!(
-        "{adaptor} proposes squash {} at index {} (now {} at index {}): +{} for {} unlocked cheque(s).",
-        crate::output::ada(next.amount()),
-        next.index(),
-        crate::output::ada(now.amount()),
-        now.index(),
-        crate::output::ada(next.amount().saturating_sub(now.amount())),
-        proposal.unlockeds.len()
-    )
 }

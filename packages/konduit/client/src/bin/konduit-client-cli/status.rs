@@ -10,7 +10,7 @@
 //!   "adaptors": { "gateway": { "url": "http://127.0.0.1:5663", "reachable": true } },
 //!   "l1_source": "chain",
 //!   "channels": [{
-//!     "keytag": "…", "key": "consumer", "tag": "736d6f6b65", "tag_text": "smoke",
+//!     "keytag": "…", "key": "consumer", "tag": "@smoke",
 //!     "adaptor": "gateway",
 //!     "l1": { "stage": "Responded", "amount": 8994677 },
 //!     "l2": { "squash_amount": 1005323, "squash_index": 2, "held": 0,
@@ -22,8 +22,8 @@
 //! ```
 //!
 //! Optional fields are left out, never null: `wallet.address` (no network configured),
-//! `wallet.lovelace` (no chain, or `wallet.error`), `wallet.error`, `adaptors.*.error`, `l1_error`, `tag_text` (not printable),
-//! `l1`, `l2`, `spendable`, `l2_error`, `step` (open channels), `step.after_ms`,
+//! `wallet.lovelace` (no chain, or `wallet.error`), `wallet.error`, `adaptors.*.error`, `l1_error`,
+//! `l2`, `spendable`, `l2_error`, `step` (open channels), `step.after_ms`,
 //! `step.end_after_ms`. `l1_source` is `chain` (synced now) or `cache` (the chain couldn't be
 //! asked: `l1_error` says why). `l2_status` is `fetched` (asked now; `l2` is the adaptor's
 //! answer), `not_seen` (the adaptor doesn't know the channel yet), `no_squash` (it knows it,
@@ -31,7 +31,7 @@
 //! adaptor has its key), `adaptor_ambiguous`, `adaptor_unreachable`, or `failed` (`l2_error`).
 //! Without `fetched`, `l2` is what the cache last had.
 
-use crate::output::{ada, span_secs, utc};
+use crate::resolve::ChannelRef;
 use konduit_core::{Duration, Stage};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -76,17 +76,9 @@ pub enum Source {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Channel {
-    pub keytag: String,
-    /// The name of its key.
-    pub key: String,
-    /// Hex.
-    pub tag: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tag_text: Option<String>,
-    /// A name, `unknown <key prefix>`, or `ambiguous`.
-    pub adaptor: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub l1: Option<L1>,
+    #[serde(flatten)]
+    pub at: ChannelRef,
+    pub l1: L1,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub l2: Option<L2>,
     pub l2_status: L2Status,
@@ -200,149 +192,6 @@ pub fn step(stage: &Stage, now: Duration, window: Duration) -> Option<Step> {
     }
 }
 
-/// `ms` (since the unix epoch) as a UTC time, and how far off it is from `now_ms`.
-pub fn when(ms: u64, now_ms: u64) -> String {
-    let clock = utc(ms);
-    if ms > now_ms {
-        format!("{clock}, in {}", span_secs((ms - now_ms).div_ceil(1000)))
-    } else {
-        format!("{clock}, {} ago", span_secs((now_ms - ms) / 1000))
-    }
-}
-
-impl Status {
-    /// The text, as of `now_ms`.
-    pub fn text_at(&self, now_ms: u64) -> String {
-        let mut out = Vec::new();
-        let address = self
-            .wallet
-            .address
-            .as_deref()
-            .unwrap_or("(no network configured)");
-        let balance = self.wallet.lovelace.map_or_else(
-            || match &self.wallet.error {
-                Some(e) => format!("balance unknown ({e})"),
-                None => "balance unknown (no chain)".to_string(),
-            },
-            ada,
-        );
-        out.push(format!("wallet {address}: {balance}"));
-        if self.adaptors.is_empty() {
-            out.push("adaptors: none configured".to_string());
-        }
-        for (name, a) in &self.adaptors {
-            let state = match (&a.error, a.reachable) {
-                (_, true) => "reachable".to_string(),
-                (Some(e), false) => e.clone(),
-                (None, false) => "unreachable".to_string(),
-            };
-            out.push(format!("adaptor {name} ({}): {state}", a.url));
-        }
-        match (self.l1_source, &self.l1_error) {
-            (Source::Chain, _) => {}
-            (Source::Cache, Some(e)) => out.push(format!("chain not asked ({e}): L1 as cached")),
-            (Source::Cache, None) => out.push("chain not asked: L1 as cached".to_string()),
-        }
-        if self.channels.is_empty() {
-            out.push("no channels for our keys".to_string());
-        }
-        for c in &self.channels {
-            out.push(String::new());
-            let name = c
-                .tag_text
-                .as_ref()
-                .map_or_else(|| c.tag.clone(), |t| format!("@{t}"));
-            out.push(format!(
-                "channel {name} (key {}, adaptor {})",
-                c.key, c.adaptor
-            ));
-            out.push(format!("  keytag {}", c.keytag));
-            if c.tag_text.is_some() {
-                out.push(format!("  tag    {}", c.tag));
-            }
-            match &c.l1 {
-                Some(l1) => out.push(format!("  L1     {} {}", l1.stage, ada(l1.amount))),
-                None => out.push("  L1     not on chain yet".to_string()),
-            }
-            let seen = match c.l2_status {
-                L2Status::Fetched => "adaptor sees it".to_string(),
-                L2Status::NotSeen => "adaptor doesn't see it yet".to_string(),
-                L2Status::NoSquash => "adaptor sees it, but has no squash from us yet".to_string(),
-                L2Status::AdaptorUnknown => {
-                    "adaptor unknown: no named adaptor has its key".to_string()
-                }
-                L2Status::AdaptorAmbiguous => {
-                    "adaptor ambiguous: several named adaptors have its key".to_string()
-                }
-                L2Status::AdaptorUnreachable => "adaptor unreachable".to_string(),
-                L2Status::Failed => format!(
-                    "asking the adaptor failed: {}",
-                    c.l2_error.as_deref().unwrap_or("?")
-                ),
-            };
-            match &c.l2 {
-                Some(l2) => {
-                    let spendable = l2
-                        .spendable
-                        .map_or(String::new(), |s| format!(", spendable {}", ada(s)));
-                    let cached = if c.l2_status == L2Status::Fetched {
-                        String::new()
-                    } else {
-                        format!(" (cached, {})", when(l2.seen_at_ms, now_ms))
-                    };
-                    out.push(format!(
-                        "  L2     squash {} at index {}, held {}{spendable}{cached}",
-                        ada(l2.squash_amount),
-                        l2.squash_index,
-                        ada(l2.held)
-                    ));
-                    out.push(format!("         {seen}"));
-                }
-                None => out.push(format!("  L2     {seen}")),
-            }
-            if let Some(step) = &c.step {
-                out.push(format!("  step   {}", step_text(step, now_ms)));
-            }
-        }
-        out.join("\n")
-    }
-}
-
-fn step_text(step: &Step, now_ms: u64) -> String {
-    let est = if step.estimate { " (estimate)" } else { "" };
-    let after = step.after_ms.map(|ms| when(ms, now_ms));
-    match (step.action, step.ready, after) {
-        (StepAction::End, _, _) => "can end now".to_string(),
-        (StepAction::Elapse, true, _) => {
-            format!("can elapse now{est}, unless the adaptor responds first")
-        }
-        (StepAction::Elapse, false, after) => format!(
-            "can elapse from {}{est}, unless the adaptor responds first",
-            after.unwrap_or_default()
-        ),
-        (StepAction::Expire, ready, after) => {
-            let from = if ready {
-                "now".to_string()
-            } else {
-                format!("from {}", after.unwrap_or_default())
-            };
-            let end = step.end_after_ms.map_or(String::new(), |ms| {
-                format!("; ends from {}", when(ms, now_ms))
-            });
-            format!("can expire pending cheques {from}{est}{end}")
-        }
-    }
-}
-
-impl std::fmt::Display for Status {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let now = web_time::SystemTime::now()
-            .duration_since(web_time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        writeln!(f, "{}", self.text_at(now))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,15 +283,16 @@ mod tests {
             l1_error: None,
             channels: vec![
                 Channel {
-                    keytag: "aa".into(),
-                    key: "consumer".into(),
-                    tag: "736d6f6b65".into(),
-                    tag_text: Some("smoke".into()),
-                    adaptor: "gateway".into(),
-                    l1: Some(L1 {
+                    at: ChannelRef {
+                        keytag: "aa".into(),
+                        key: "consumer".into(),
+                        tag: "@smoke".into(),
+                        adaptor: "gateway".into(),
+                    },
+                    l1: L1 {
                         stage: "Closed".into(),
                         amount: 8_994_677,
-                    }),
+                    },
                     l2: Some(L2 {
                         squash_amount: 1_005_323,
                         squash_index: 2,
@@ -459,15 +309,16 @@ mod tests {
                     ),
                 },
                 Channel {
-                    keytag: "bb".into(),
-                    key: "consumer".into(),
-                    tag: "ff00".into(),
-                    tag_text: None,
-                    adaptor: "merchant".into(),
-                    l1: Some(L1 {
+                    at: ChannelRef {
+                        keytag: "bb".into(),
+                        key: "consumer".into(),
+                        tag: "ff00".into(),
+                        adaptor: "merchant".into(),
+                    },
+                    l1: L1 {
                         stage: "Opened".into(),
                         amount: 5_000_000,
-                    }),
+                    },
                     l2: None,
                     l2_status: L2Status::AdaptorUnreachable,
                     l2_error: None,
@@ -497,10 +348,7 @@ mod tests {
         assert_eq!(keys(&v["adaptors"]["merchant"]), "error,reachable,url");
         assert_eq!(v["l1_source"], "chain");
         let c = &v["channels"][0];
-        assert_eq!(
-            keys(c),
-            "adaptor,key,keytag,l1,l2,l2_status,step,tag,tag_text"
-        );
+        assert_eq!(keys(c), "adaptor,key,keytag,l1,l2,l2_status,step,tag");
         assert_eq!(keys(&c["l1"]), "amount,stage");
         assert_eq!(
             keys(&c["l2"]),
@@ -515,24 +363,5 @@ mod tests {
         assert_eq!(keys(c), "adaptor,key,keytag,l1,l2_status,tag");
         assert_eq!(c["l2_status"], "adaptor_unreachable");
         assert!(!serde_json::to_string(&v).unwrap().contains("null"));
-    }
-
-    #[test]
-    fn the_text_reads_in_ada_with_the_step_time() {
-        let text = sample().text_at(NOW);
-        for want in [
-            "wallet addr_test1xyz: 990.000000 ada",
-            "adaptor merchant (http://127.0.0.1:5664): unreachable (connection refused)",
-            "channel @smoke (key consumer, adaptor gateway)",
-            "  tag    736d6f6b65",
-            "  L1     Closed 8.994677 ada",
-            "squash 1.005323 ada at index 2, held 0.000000 ada, spendable 7.989354 ada",
-            "adaptor sees it",
-            "can elapse from 2025-12-08 10:35:20 UTC, in 2m (estimate)",
-            "channel ff00 (key consumer, adaptor merchant)",
-            "  L2     adaptor unreachable",
-        ] {
-            assert!(text.contains(want), "missing {want:?} in:\n{text}");
-        }
     }
 }

@@ -29,14 +29,11 @@
 //! ```
 //!
 //! For a one-off, env: `KONDUIT_CLIENT_ADAPTORS__GATEWAY__URL=... konduit-client-cli adaptor info`.
-//!
-//! The file is only ever written by explicit commands (`init`, `adaptor add|del`): see
-//! [`crate::edit`].
+//! The client never writes the file.
 
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use cardano_sdk::{Address, SigningKey, address::kind::Shelley};
-use konduit_client::config::Config as AdaptorUrls;
 use konduit_config::duration;
 use konduit_tx2::queue::BuildConfig;
 use serde::Deserialize;
@@ -76,13 +73,6 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Adaptor {
     pub url: String,
-}
-
-/// The named adaptors alone: what `adaptor list` reads, without needing the rest valid.
-#[derive(Debug, Default, Deserialize)]
-pub struct AdaptorsOnly {
-    #[serde(default)]
-    pub adaptors: BTreeMap<String, Adaptor>,
 }
 
 /// What's kept on disk, relative to the working directory. Each file's format follows its
@@ -138,24 +128,11 @@ impl Config {
 
     /// Each adaptor's name and url, the url normalised.
     pub fn adaptor_urls(&self) -> BTreeMap<String, String> {
-        named_urls(&self.adaptors)
+        self.adaptors
+            .iter()
+            .map(|(name, a)| (name.clone(), konduit_client::session::normalize(&a.url)))
+            .collect()
     }
-
-    /// What a session is given: the urls of the named adaptors.
-    pub fn session_adaptors(&self) -> AdaptorUrls {
-        let mut urls = AdaptorUrls::default();
-        for url in self.adaptor_urls().values() {
-            urls.add(url);
-        }
-        urls
-    }
-}
-
-pub fn named_urls(adaptors: &BTreeMap<String, Adaptor>) -> BTreeMap<String, String> {
-    adaptors
-        .iter()
-        .map(|(name, a)| (name.clone(), AdaptorUrls::normalize(&a.url)))
-        .collect()
 }
 
 #[cfg(test)]
@@ -232,10 +209,6 @@ queue       = ".konduit/queue.cbor"         # what l1 submit will send: user int
                 ("gateway".into(), "http://127.0.0.1:5663".into()),
                 ("merchant".into(), "http://127.0.0.1:5664".into()),
             ])
-        );
-        assert_eq!(
-            config.session_adaptors().urls(),
-            ["http://127.0.0.1:5663", "http://127.0.0.1:5664"]
         );
         assert!(config.cardano.is_some());
         assert_eq!(config.state, State::default());

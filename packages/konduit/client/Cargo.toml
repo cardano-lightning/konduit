@@ -41,8 +41,6 @@ cli = [
   # ... and where a chain backend gets named.
   "node",
   "dep:hex",
-  # Explicit config edits (`init`, `adaptor add|del`), comments kept.
-  "dep:toml_edit",
 ]
 # The node-backed L1 backends (node, kupo-node). Not in the wasm builds:
 # their transports are native-only.
@@ -87,7 +85,6 @@ konduit-config = { workspace = true, features = ["clap"], optional = true }
 konduit-build-info = { workspace = true, optional = true, features = ["clap"] }
 konduit-telemetry = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
-toml_edit = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

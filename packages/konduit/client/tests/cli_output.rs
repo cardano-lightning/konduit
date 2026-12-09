@@ -30,7 +30,6 @@ fn offline_commands_print_one_json_document() {
     for args in [
         &["info"][..],
         &["adaptor", "info"],
-        &["adaptor", "list"],
         &["state", "prune"],
         &["status"],
     ] {
@@ -69,21 +68,21 @@ fn status_without_a_chain_reports_the_cache() {
     let out = run(&["--fmt", "text", "status"]);
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("no channels for our keys"), "{text}");
+    assert!(text.contains("channels: none\n"), "{text}");
 }
 
 #[test]
 fn a_channel_by_tag_names_the_tag_when_none_matches() {
-    let out = run(&["l2", "squash", "--channel", "tag:@nope"]);
+    let out = run(&["l2", "squash", "--channel", "@nope"]);
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
     let err = String::from_utf8(out.stderr).unwrap();
-    assert!(err.contains("no channel has tag @nope"), "{err}");
+    assert!(err.contains("no channel is @nope"), "{err}");
 
-    let out = run(&["l2", "squash", "--channel", "tag:zz"]);
+    let out = run(&["l2", "squash", "--channel", "zz"]);
     assert!(!out.status.success());
     let err = String::from_utf8(out.stderr).unwrap();
-    assert!(err.contains("not a tag"), "{err}");
+    assert!(err.contains("not hex"), "{err}");
     // A malformed selector is a usage error, as clap reports one.
     assert_eq!(out.status.code(), Some(2));
 }
@@ -173,58 +172,6 @@ fn adaptor_info_does_not_touch_the_config() {
     assert!(
         !left.iter().any(|n| n.contains("config")),
         "no config store is written: {left:?}"
-    );
-}
-
-#[test]
-fn adaptor_add_and_del_keep_comments() {
-    let toml = format!("# my wallet\nwallet_key = \"{KEY}\" # inline\n");
-    let dir = fresh("adaptor", Some(&toml));
-    let out = run_in(
-        &dir,
-        &["adaptor", "add", "gateway", "http://127.0.0.1:5663/"],
-    );
-    assert!(out.status.success(), "{out:?}");
-    let file = dir.join("konduit-client.toml");
-    let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.starts_with(&toml), "{text}");
-
-    let out = run_in(&dir, &["adaptor", "list"]);
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v, serde_json::json!({ "gateway": "http://127.0.0.1:5663" }));
-
-    let again = run_in(&dir, &["adaptor", "add", "gateway", "http://x"]);
-    assert!(!again.status.success());
-    assert!(
-        run_in(&dir, &["adaptor", "del", "gateway"])
-            .status
-            .success()
-    );
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), toml);
-    assert!(
-        !run_in(&dir, &["adaptor", "del", "gateway"])
-            .status
-            .success()
-    );
-}
-
-#[test]
-fn init_writes_once() {
-    let dir = fresh("init", None);
-    let out = run_in(&dir, &["init"]);
-    assert!(out.status.success(), "{out:?}");
-    let file = dir.join("konduit-client.toml");
-    let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains("wallet_key_file"), "{text}");
-    let out = run_in(&dir, &["init"]);
-    assert!(!out.status.success());
-    assert!(out.stdout.is_empty());
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-    // The skeleton takes an adaptor.
-    assert!(
-        run_in(&dir, &["adaptor", "add", "g", "http://g"])
-            .status
-            .success()
     );
 }
 

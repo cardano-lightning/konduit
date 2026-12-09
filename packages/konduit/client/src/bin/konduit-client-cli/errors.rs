@@ -2,7 +2,7 @@
 //! one line on stderr (`error: <message>`), the same in every `--fmt`, and exits 1. No hints:
 //! what to do about a failure is the docs' business.
 
-use crate::resolve::{self, ChannelRef};
+use crate::resolve;
 use konduit_client::adaptor;
 
 #[derive(Debug, thiserror::Error)]
@@ -30,11 +30,11 @@ pub enum Error {
     /// A step the channel's stage can't take: why, and what it can do instead (facts about
     /// the channel, not advice).
     #[error(
-        "{channel}: can't {step}: it is {stage}{}",
+        "channel {tag}: can't {step}: it is {stage}{}",
         if can.is_empty() { String::new() } else { format!("; can: {}", can.join(", ")) }
     )]
     Step {
-        channel: Box<ChannelRef>,
+        tag: String,
         step: &'static str,
         stage: String,
         can: Vec<String>,

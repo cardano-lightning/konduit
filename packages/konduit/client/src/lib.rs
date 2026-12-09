@@ -1,6 +1,5 @@
 pub mod book_keeper;
 pub mod cache;
-pub mod config;
 pub mod history;
 pub mod keyring;
 pub mod session;
