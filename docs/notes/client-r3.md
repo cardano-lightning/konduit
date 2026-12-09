@@ -1,0 +1,68 @@
+# Client R3: fewer representations, not fewer features
+
+Started 2026-12-09, branch `subbitify`. Resume from here: read this file, then `git log`.
+
+## Why
+
+`konduit-client` grew to 10.3k lines (7.2k code, 2.8k tests; CLI binary 3.9k code for ~20
+commands). The bloat is not the feature count: each concept is written down several times,
+with hand-written conversions between the copies.
+
+- Channel state has 4–5 shapes: datum → `Stage` → cache `Snapshot` → `status::{Channel, L1,
+L2, ..}` → hand-written text, then `readable()` rewrites the JSON afterwards.
+- Text output is a second API: ~25 `Output` structs, each with its own prose in a `Display`
+  match, plus helpers (a hand-rolled calendar).
+- `Session` mirrors the CLI: five squash entry points, two adaptor resolvers (the lib's
+  `url_of` + `Resolution`, and the CLI's `serving` + `Resolver`).
+- Process: waves landed +1k–2.5k lines/day through parallel agent lanes, each spec additive,
+  nothing obliged to consolidate.
+
+## Rules for this work
+
+- Net negative. Every commit removes more than it adds (tests included), or says why not.
+- No new features, flags, config or output fields. A field may be dropped or merged.
+- The demo flow is unchanged: `l1 open|add|close|elapse|end|expire|queue|unqueue|submit`,
+  `l2 squash|cln|bln`, `status`, `info`, `adaptor info`, `state dump|prune`.
+- Standing decisions hold (CLI as API, nothing implicit, two layers, History stays, state
+  formats stay (D5)).
+- Serial, by hand, in the main tree: the work is one coupled crate, and parallel lanes on
+  shared types are how the bloat came in. One independent piece (Connector dedup, R3f) goes
+  to a subagent in a worktree.
+- After each step: `cargo test -p konduit-client --all-features`, `cargo clippy -p
+konduit-client --all-features --all-targets -- -D warnings`, commit (title only).
+
+## Steps
+
+Each: status in brackets.
+
+- **R3a Adaptor by key** (was R1d) [todo]. A channel's adaptor is the named adaptor whose
+  `/info` key matches the chain's. Two names with one key: an error. Session takes
+  `name → url`. Gone: lib `config::Config`, `Resolution`, `Snapshot.adaptor`,
+  `Cache::{providers, resolve, forget}`, `Session::select`, the `select` command, CLI
+  `serving`.
+- **R3b Config writes, small CLI cuts** (was R1e, R1f) [todo]. Gone: `init`, `adaptor list`,
+  `adaptor add`, `adaptor del`, `edit.rs`, `toml_edit`; `l2 quote`; `--channel` by keytag
+  prefix (`--channel` takes a tag, `@text` or hex, or a whole keytag: one matcher, shared
+  with `unqueue`); `adaptor_by`'s url form.
+- **R3c One renderer** [todo]. Commands return typed `Serialize` values; `render` normalises
+  once (`readable`) and prints json, or text by one generic walk of the value (field
+  conventions: lovelace fields as ada, `*_at_ms` as UTC, other `*_ms` as spans). Gone: every
+  `Display` on outputs, `Status::text_at`, `step_text`, `Preview`'s Display, `quote_text`,
+  `offer`, `squash_offer` (prompts render the same value). The `Output` enum becomes a value.
+- **R3d One channel shape in outputs** [todo]. `status::Channel` = `ChannelRef` (flattened) +
+  l1/l2/step; `tag_text` and the second tag go.
+- **R3e Narrow `Session`** [todo]. L2: `quote`, `commit`, `squash_status` (also records what
+  it saw), `squash(keytag, null_first, confirm)`. Gone: pub `squash(body)`, `null_squash`,
+  `apply_squash`, `observe_l2`, `drain_history`, unused accessors. The CLI's
+  `squash`/`settle`/`confirm_squash` fold into one.
+- **R3f Connector dedup** (was R2) [subagent, worktree]. One chain-backend `Connector` enum +
+  config for server, client-cli, konduit-cli.
+- **R3g Scripts and docs** [todo]. `flake/heavy/scripts` and docs follow removed commands and
+  fields; `bash -n` only (the devnet is remote).
+
+Held (explicit earlier decisions; reopen only if asked): R1b one state format (−400), History.
+
+## Progress
+
+Baseline 2026-12-09 (HEAD `053d542`): crate 10,288 lines; code 7,166, tests 2,840 (+279 in
+`tests/`).

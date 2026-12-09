@@ -5,6 +5,8 @@ Updated: 2026-12-08, branch `subbitify` (HEAD `aeef430`). Focus: a demo-ready
 Porting subbit's ideas: `docs/notes/subbit-port-scope.md`. How to run the client against pc's
 devnet: `docs/notes/test-against-remote-process-compose.md`.
 
+**In progress (2026-12-09): client R3, fewer representations: `docs/notes/client-r3.md`.**
+
 **The CLI works end to end** (Wave 8 live run, Verification): open, cln and bln payments,
 close, end, by hand. Before a demo: open a gateway→merchant channel (Concerns), or cln quotes
 fail with `no route found`.
