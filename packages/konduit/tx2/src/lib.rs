@@ -14,7 +14,7 @@ pub mod channel;
 pub use channel::Channel;
 
 pub mod queue;
-pub use queue::{Queue, Ref};
+pub use queue::{Queue, Ref, Saved};
 
 pub mod plain;
 

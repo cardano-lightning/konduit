@@ -152,7 +152,7 @@ impl<C: CardanoConnector> Drop for Kept<C> {
                 "store.history_save_failed"
             );
         }
-        if let Err(e) = self.queue.save(self.session.queued()) {
+        if let Err(e) = self.queue.save(self.session.saved()) {
             tracing::warn!(
                 path = %self.queue.path.display(),
                 error = %format_args!("{e:#}"),

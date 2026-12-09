@@ -195,6 +195,7 @@ pub fn step(stage: &Stage, now: Duration, window: Duration) -> Option<Step> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use konduit_core::Keytag;
     use konduit_core::{Lock, Pending};
 
     const NOW: u64 = 1_765_190_000_000;
@@ -284,7 +285,7 @@ mod tests {
             channels: vec![
                 Channel {
                     at: ChannelRef {
-                        keytag: "aa".into(),
+                        keytag: Keytag::try_from(vec![0xaa; 33]).unwrap(),
                         key: "consumer".into(),
                         tag: "@smoke".into(),
                         adaptor: "gateway".into(),
@@ -310,7 +311,7 @@ mod tests {
                 },
                 Channel {
                     at: ChannelRef {
-                        keytag: "bb".into(),
+                        keytag: Keytag::try_from(vec![0xbb; 33]).unwrap(),
                         key: "consumer".into(),
                         tag: "ff00".into(),
                         adaptor: "merchant".into(),

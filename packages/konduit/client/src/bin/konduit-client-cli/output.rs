@@ -6,8 +6,8 @@
 //! keys as written, lovelace fields ([`ADA`]) in ada, `*_at_ms` as UTC times, other `*_ms` as
 //! spans. The one exception is `state dump`, which writes the file's bytes ([`Output::Raw`]).
 
-use crate::resolve::ChannelRef;
 use konduit_client::l2::SquashOutcome;
+use konduit_client::view::{ChannelRef, Entry};
 use konduit_l2_dto::{commit, info, quote};
 use serde::Serialize;
 use serde_json::Value;
@@ -66,72 +66,10 @@ pub struct Pruned {
     pub dropped: usize,
 }
 
-/// One thing queued: a step on a channel, or an open.
-#[derive(Debug, Clone, Serialize)]
-pub struct QueueEntry {
-    pub channel: ChannelRef,
-    /// `open`, `add`, `close`, `elapse`, `end` or `expire`.
-    pub step: &'static str,
-    /// Lovelace put in (open, add).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub amount: Option<u64>,
-}
-
 /// `l1 open|add|close|elapse|end|expire`: queued, nothing signed or submitted.
 #[derive(Debug, Serialize)]
 pub struct Queued {
-    pub queued: QueueEntry,
-}
-
-/// Something queued that stays queued, and why.
-#[derive(Debug, Clone, Serialize)]
-pub struct Held {
-    pub channel: ChannelRef,
-    pub step: &'static str,
-    pub why: String,
-}
-
-/// A tx submitted from the queue, not yet seen landing.
-#[derive(Debug, Serialize)]
-pub struct InFlightTx {
-    pub txid: String,
-    pub carried: Vec<QueueEntry>,
-}
-
-/// `l1 queue`.
-#[derive(Debug, Serialize)]
-pub struct QueueView {
-    pub queued: Vec<QueueEntry>,
-    pub in_flight: Vec<InFlightTx>,
-}
-
-/// `l1 unqueue`.
-#[derive(Debug, Serialize)]
-pub struct Unqueued {
-    pub dropped: Vec<QueueEntry>,
-    /// In-flight txs forgotten.
-    pub forgot: Vec<String>,
-}
-
-/// What `l1 submit` is about to send, and what stays queued: what its prompt shows.
-#[derive(Debug, Serialize)]
-pub struct Preview<'a> {
-    pub send: &'a [QueueEntry],
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    pub kept: &'a [Held],
-}
-
-/// `l1 submit`: the tx submitted (not yet landed).
-#[derive(Debug, Serialize)]
-pub struct Submitted {
-    pub txid: String,
-    /// Ours it touches.
-    pub channels: Vec<ChannelRef>,
-    /// What it carried from the queue.
-    pub carried: Vec<QueueEntry>,
-    /// What stays queued, and why.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub kept: Vec<Held>,
+    pub queued: Entry,
 }
 
 /// `l2 squash`.

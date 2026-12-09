@@ -6,7 +6,8 @@
 
 use crate::{config, store};
 use anyhow::{Context, Result, bail};
-use konduit_client::{book_keeper::ChequeBook, cache::Cache, history::History, queue::Queued};
+use konduit_client::{book_keeper::ChequeBook, cache::Cache, history::History};
+use konduit_tx2::Saved;
 use minicbor::{Decode, Encode};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{fmt, path::Path};
@@ -175,7 +176,7 @@ fn dump(state: &config::State, which: Which, to: Format) -> Result<Vec<u8>> {
         ),
         Which::Cache => encode(to, &read::<Cache>(&state.cache)?),
         Which::History => encode(to, &read::<History>(&state.history)?),
-        Which::Queue => encode(to, &read::<Queued>(&state.queue)?),
+        Which::Queue => encode(to, &read::<Saved>(&state.queue)?),
     }
 }
 
@@ -289,33 +290,24 @@ mod tests {
             minicbor::to_vec(value).unwrap()
         }
 
-        fn queued() -> Queued {
-            use konduit_client::{
-                l1::Intent,
-                queue::{InFlight, Open},
-            };
-            let open = Open {
-                adaptor: "http://adaptor".into(),
-                adaptor_key: konduit_core::SigningKey::from([2; 32]).verifying_key(),
-                close_period_ms: 3_600_000,
-                amount: 5_000_000,
-            };
-            Queued {
-                steps: [(keytag(1), Intent::Close), (keytag(2), Intent::Add(7))].into(),
-                opens: [(keytag(3), open.clone())].into(),
-                in_flight: vec![InFlight {
-                    txid: Hash::from([5; 32]),
-                    steps: [(keytag(4), Intent::Elapse)].into(),
-                    opens: [(keytag(5), open)].into(),
-                }],
-            }
+        /// A queue with a step and an open staged, as tx2 saves it.
+        fn queued() -> Saved {
+            use konduit_tx2::{Queue, fixtures::*, queue::Settings, step::Want};
+            let opened = |tag, amount| channel(tag, amount, konduit_core::Stage::Opened(0, vec![]));
+            let mut queue = Queue::new(Settings::new(network_parameters()));
+            queue.replace_view(&[(input(0, 0), output(&opened(1, 5_000_000)))].into());
+            queue
+                .propose_keytag(opened(1, 0).keytag(), Want::Close)
+                .unwrap();
+            queue.add_open(opened(2, 7_000_000));
+            queue.save()
         }
 
         #[test]
         fn the_queue_round_trips_in_each_format() {
             let q = queued();
             for format in [Format::Json, Format::Toml, Format::Cbor] {
-                let back: Queued = decode(format, &encode(format, &q).unwrap())
+                let back: Saved = decode(format, &encode(format, &q).unwrap())
                     .unwrap_or_else(|e| panic!("{format}: {e:#}"));
                 assert_eq!(back, q, "{format}");
             }

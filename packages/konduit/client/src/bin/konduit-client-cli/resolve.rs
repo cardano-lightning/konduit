@@ -4,8 +4,8 @@
 
 use crate::args::ChannelSel;
 use cardano_sdk::SigningKey;
-use konduit_core::{Keytag, Tag, VerifyingKey};
-use serde::Serialize;
+pub use konduit_client::view::{ChannelRef, tag_label};
+use konduit_core::{Keytag, Tag};
 use std::collections::BTreeMap;
 
 /// Why nothing, or not one thing, was chosen.
@@ -25,10 +25,43 @@ pub enum Error {
         flag: &'static str,
         names: Vec<String>,
     },
-    #[error("no channel {wanted}: {}", if known.is_empty() { "none known for our keys".to_string() } else { format!("ours are {}", known.join(", ")) })]
-    NoChannel { wanted: String, known: Vec<String> },
+    #[error("{}", no_channel(wanted, known, opening.as_deref(), *cached))]
+    NoChannel {
+        wanted: String,
+        known: Vec<String>,
+        /// An open of the channel wanted, queued or sent: why none of ours is it yet.
+        opening: Option<Box<Opening>>,
+        /// Whether ours are as the cache last had them, with no chain configured to ask.
+        cached: bool,
+    },
     #[error("several channels {wanted}: {}", known.join(", "))]
     SeveralChannels { wanted: String, known: Vec<String> },
+}
+
+fn no_channel(wanted: &str, known: &[String], opening: Option<&Opening>, cached: bool) -> String {
+    match opening {
+        Some(Opening {
+            tag,
+            txid: Some(txid),
+            ..
+        }) => format!("{tag} is opening in tx {txid}, not seen on chain yet"),
+        Some(Opening {
+            tag, txid: None, ..
+        }) => format!("{tag} is queued to open; l1 submit"),
+        None => format!(
+            "no channel {wanted}: {}{}",
+            if known.is_empty() {
+                "none known for our keys".to_string()
+            } else {
+                format!("ours are {}", known.join(", "))
+            },
+            if cached {
+                "; the cache may be out of date (run status with a chain configured)"
+            } else {
+                ""
+            }
+        ),
+    }
 }
 
 /// The entry of `items` named `given`, or, without one, the only entry; `flag` chooses among
@@ -59,18 +92,6 @@ pub fn named<'a, T>(
     }
 }
 
-/// A channel of ours, as outputs name it: its keytag, its tag as `--tag` takes it, and its
-/// key and adaptor by name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ChannelRef {
-    pub keytag: String,
-    /// `@text` if printable, else hex.
-    pub tag: String,
-    pub key: String,
-    /// A name, `unknown <key prefix>`, `ambiguous`, or `?` (not known yet).
-    pub adaptor: String,
-}
-
 /// One of our channels, as a choice is made among them.
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -80,17 +101,29 @@ pub struct Candidate {
     pub stage: String,
 }
 
-/// A tag as `--tag` and `--channel` take it: `@text` if printable UTF-8, else hex.
-pub fn tag_label(tag: &Tag) -> String {
-    match std::str::from_utf8(tag.as_ref()) {
-        Ok(s) if !s.is_empty() && !s.chars().any(char::is_control) => format!("@{s}"),
-        _ => tag.to_string(),
-    }
+/// A channel not on chain yet: queued to open, or sent in tx `txid`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opening {
+    pub keytag: Keytag,
+    /// As `--channel` takes it.
+    pub tag: String,
+    /// The tx it was sent in; none while it's only queued.
+    pub txid: Option<String>,
 }
 
-/// The channel `given` names among `candidates` (its tag, or its keytag), open or not.
-/// Without `given`, the only open one.
-pub fn channel(candidates: &[Candidate], given: Option<&ChannelSel>) -> Result<Keytag, Error> {
+/// What a channel is chosen among: ours, and, to say why one wanted isn't there, the opens
+/// not on chain yet.
+pub struct Known<'a> {
+    pub channels: &'a [Candidate],
+    pub opening: &'a [Opening],
+    /// Whether `channels` are the cache's, with no chain configured to ask.
+    pub cached: bool,
+}
+
+/// The channel `given` names among ours (its tag, or its keytag), open or not. Without
+/// `given`, the only open one.
+pub fn channel(known: &Known, given: Option<&ChannelSel>) -> Result<Keytag, Error> {
+    let candidates = known.channels;
     let describe = |c: &&Candidate| {
         format!(
             "{} (key {}, tag {}, adaptor {}, {})",
@@ -115,6 +148,14 @@ pub fn channel(candidates: &[Candidate], given: Option<&ChannelSel>) -> Result<K
         [] => Err(Error::NoChannel {
             wanted,
             known: candidates.iter().map(|c| describe(&c)).collect(),
+            opening: given.and_then(|sel| {
+                known
+                    .opening
+                    .iter()
+                    .find(|o| sel.matches(&o.keytag))
+                    .map(|o| Box::new(o.clone()))
+            }),
+            cached: known.cached,
         }),
         many => Err(Error::SeveralChannels {
             wanted,
@@ -140,22 +181,6 @@ impl Resolver {
     /// The adaptor named, or the only one: its name and url.
     pub fn adaptor(&self, given: Option<&str>) -> Result<(&String, &String), Error> {
         named(&self.adaptors, given, "adaptor", "adaptor")
-    }
-
-    /// The name an adaptor url is configured under, else the url.
-    pub fn adaptor_or_url<'a>(&'a self, url: &'a str) -> &'a str {
-        self.adaptors
-            .iter()
-            .find(|(_, u)| *u == url)
-            .map_or(url, |(n, _)| n.as_str())
-    }
-
-    /// The name of one of our keys.
-    pub fn key_name(&self, key: &VerifyingKey) -> Option<&str> {
-        self.keys
-            .iter()
-            .find(|(_, k)| VerifyingKey::from(k.to_verification_key()) == *key)
-            .map(|(n, _)| n.as_str())
     }
 }
 
@@ -196,16 +221,24 @@ mod tests {
 
     fn candidate(key: u8, tag: &[u8], stage: &str) -> Candidate {
         let tag = Tag::from(tag.to_vec());
-        let keytag = Keytag::new(&VerifyingKey::from([key; 32]), &tag);
+        let keytag = Keytag::new(&konduit_core::VerifyingKey::from([key; 32]), &tag);
         Candidate {
             at: ChannelRef {
-                keytag: keytag.to_string(),
+                keytag: keytag.clone(),
                 tag: tag_label(&tag),
                 key: format!("k{key}"),
                 adaptor: "gateway".to_string(),
             },
             keytag,
             stage: stage.to_string(),
+        }
+    }
+
+    fn ours(channels: &[Candidate]) -> Known<'_> {
+        Known {
+            channels,
+            opening: &[],
+            cached: false,
         }
     }
 
@@ -219,18 +252,18 @@ mod tests {
             candidate(0xaa, b"a", "Closed"),
             candidate(0xbb, b"b", "Opened"),
         ];
-        assert_eq!(channel(&cs, None).unwrap(), cs[1].keytag);
+        assert_eq!(channel(&ours(&cs), None).unwrap(), cs[1].keytag);
         let cs = [
             candidate(0xaa, b"a", "Opened"),
             candidate(0xbb, b"b", "Opened"),
         ];
-        let e = channel(&cs, None).unwrap_err().to_string();
+        let e = channel(&ours(&cs), None).unwrap_err().to_string();
         assert!(
             e.contains("key k170") && e.contains("tag @a") && e.contains("tag @b"),
             "{e}"
         );
         assert_eq!(
-            channel(&[], None).unwrap_err().to_string(),
+            channel(&ours(&[]), None).unwrap_err().to_string(),
             "no channel is open: none known for our keys"
         );
     }
@@ -242,15 +275,55 @@ mod tests {
             candidate(0xbb, b"demo", "Opened"),
             candidate(0xcc, b"smoke", "Responded"),
         ];
-        assert_eq!(channel(&cs, Some(&sel(b"smoke"))).unwrap(), cs[2].keytag);
         assert_eq!(
-            channel(&cs, Some(&sel(cs[1].keytag.as_ref()))).unwrap(),
+            channel(&ours(&cs), Some(&sel(b"smoke"))).unwrap(),
+            cs[2].keytag
+        );
+        assert_eq!(
+            channel(&ours(&cs), Some(&sel(cs[1].keytag.as_ref()))).unwrap(),
             cs[1].keytag
         );
-        let e = channel(&cs, Some(&sel(b"demo"))).unwrap_err();
+        let e = channel(&ours(&cs), Some(&sel(b"demo"))).unwrap_err();
         assert!(matches!(e, Error::SeveralChannels { .. }));
-        let e = channel(&cs, Some(&sel(b"nope"))).unwrap_err().to_string();
+        let e = channel(&ours(&cs), Some(&sel(b"nope")))
+            .unwrap_err()
+            .to_string();
         assert!(e.starts_with("no channel is @nope: ours are"), "{e}");
+    }
+
+    #[test]
+    fn a_channel_not_on_chain_yet_says_why() {
+        let cs = [candidate(0xaa, b"demo", "Opened")];
+        let opening = |tag: &[u8], txid: Option<&str>| Opening {
+            keytag: candidate(0xaa, tag, "").keytag,
+            tag: tag_label(&Tag::from(tag.to_vec())),
+            txid: txid.map(str::to_string),
+        };
+        let pending = [opening(b"demo2", Some("a47f")), opening(b"demo3", None)];
+        let known = Known {
+            channels: &cs,
+            opening: &pending,
+            cached: false,
+        };
+        let e = |given: &[u8]| channel(&known, Some(&sel(given))).unwrap_err().to_string();
+        assert_eq!(
+            e(b"demo2"),
+            "@demo2 is opening in tx a47f, not seen on chain yet"
+        );
+        assert_eq!(e(b"demo3"), "@demo3 is queued to open; l1 submit");
+        assert!(e(b"demo4").starts_with("no channel is @demo4: ours are"));
+        // Without a chain to ask, the cache may just be behind.
+        let known = Known {
+            cached: true,
+            ..known
+        };
+        let e = channel(&known, Some(&sel(b"demo4")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.ends_with("; the cache may be out of date (run status with a chain configured)"),
+            "{e}"
+        );
     }
 
     #[test]

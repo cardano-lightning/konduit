@@ -15,10 +15,15 @@
 //!   can't serve stays staged.
 //! - **In flight.** [`Queue::build`] builds the picked batch. If the real signed size is over
 //!   the limit it re-picks under a smaller budget ([`back_off`]). A built batch is held under
-//!   the tx id until [`Queue::finalize`] (it landed) or [`Queue::rollback`] (it didn't: back to
-//!   staged, where anything staged since wins).
+//!   the tx id, with the channel utxos it spends, until [`Queue::settle`] sees it land (or
+//!   [`Queue::finalize`] says so) or [`Queue::rollback`] (it didn't: back to staged, where
+//!   anything staged since wins). A pick never spends a utxo an in-flight batch spends.
+//! - **Kept.** [`Queue::save`] and [`Queue::restore`] carry staged and in-flight work across
+//!   processes; the view is the caller's to fetch afresh.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use minicbor::{Decode, Encode};
 
 use cardano_sdk::{
     Address, ChangeStrategy, Hash, Input, Output, PosixMilliseconds, SlotBound, Transaction, Value,
@@ -133,19 +138,35 @@ impl Settings {
 }
 
 /// Which channel a want is for.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Ref {
     /// Exactly this utxo.
-    ByInput(Input),
+    #[n(0)]
+    ByInput(#[n(0)] Input),
     /// Whichever utxo backs the channel at pick time.
-    ByKeytag(Keytag),
+    #[n(1)]
+    ByKeytag(#[n(0)] Keytag),
 }
 
 /// Wants and opens, staged, picked or in flight together.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Encode, Decode)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Batch {
+    #[n(0)]
+    #[cfg_attr(feature = "serde", serde(default, with = "pairs"))]
     wants: BTreeMap<Ref, Want>,
+    #[n(1)]
+    #[cfg_attr(feature = "serde", serde(default))]
     opens: BTreeMap<Keytag, Channel>,
+    /// The channel utxos it spends, once built.
+    #[n(2)]
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeSet::is_empty")
+    )]
+    spent: BTreeSet<Input>,
 }
 
 impl Batch {
@@ -159,6 +180,33 @@ impl Batch {
 
     pub fn opens(&self) -> &BTreeMap<Keytag, Channel> {
         &self.opens
+    }
+
+    /// The channel utxos it spends, once built.
+    pub fn spent(&self) -> &BTreeSet<Input> {
+        &self.spent
+    }
+
+    /// The channels it names by keytag: stepped, and opened.
+    pub fn keytags(&self) -> impl Iterator<Item = Keytag> + '_ {
+        let stepped = self.wants.keys().filter_map(|r| match r {
+            Ref::ByKeytag(k) => Some(k.clone()),
+            Ref::ByInput(_) => None,
+        });
+        stepped.chain(self.opens.keys().cloned())
+    }
+
+    /// Takes out what it holds for `keytag` (a step named by keytag, an open), as a batch.
+    pub fn take_channel(&mut self, keytag: &Keytag) -> Batch {
+        let mut taken = Batch::default();
+        let r = Ref::ByKeytag(keytag.clone());
+        if let Some(want) = self.wants.remove(&r) {
+            taken.wants.insert(r, want);
+        }
+        if let Some(open) = self.opens.remove(keytag) {
+            taken.opens.insert(keytag.clone(), open);
+        }
+        taken
     }
 
     /// Puts `other` back under `self`: what `self` already holds is newer and wins.
@@ -386,6 +434,15 @@ impl Queue {
         if !self.picked.batch.is_empty() {
             return Err(BuildError::AlreadyPicked);
         }
+        // A utxo a sent tx spends can't be spent again.
+        let exclude: BTreeSet<Input> = exclude
+            .into_iter()
+            .chain(
+                self.in_flight
+                    .values()
+                    .flat_map(|b| b.spent.iter().cloned()),
+            )
+            .collect();
 
         enum Item {
             Will(Ref, Input, Will),
@@ -458,6 +515,11 @@ impl Queue {
     pub fn unpick(&mut self) {
         let picked = std::mem::take(&mut self.picked);
         self.staged.restage(picked.batch);
+    }
+
+    /// The picked batch: what goes in the tx.
+    pub fn picked(&self) -> &Batch {
+        &self.picked.batch
     }
 
     pub fn picked_wills(&self) -> &BTreeMap<Input, Will> {
@@ -538,7 +600,9 @@ impl Queue {
             let actual = tx.to_cbor().len() + self.picked_signers().len() * VKEY_WITNESS_BYTES;
             if actual <= limit {
                 let picked = std::mem::take(&mut self.picked);
-                self.in_flight.insert(tx.id(), picked.batch);
+                let mut batch = picked.batch;
+                batch.spent = picked.wills.into_keys().collect();
+                self.in_flight.insert(tx.id(), batch);
                 return Ok(tx);
             }
             if retries == 0 || budget <= 1 {
@@ -704,11 +768,125 @@ impl Queue {
 
     /// The tx won't land: its batch goes back to staged, under anything staged since.
     pub fn rollback(&mut self, id: &Hash<32>) -> bool {
-        let Some(batch) = self.in_flight.remove(id) else {
+        let Some(mut batch) = self.in_flight.remove(id) else {
             return false;
         };
+        batch.spent.clear();
         self.staged.restage(batch);
         true
+    }
+
+    /// Finalizes every in-flight batch the view shows landed, and returns their tx ids. Landed:
+    /// a channel in view sits in a utxo the tx made, or the tx spent channel utxos and none is
+    /// in view any more (an elapse or end makes none; a utxo someone else spent counts too: the
+    /// stage moved on either way). A batch that only opens waits for its channel.
+    pub fn settle(&mut self) -> Vec<Hash<32>> {
+        let made: BTreeSet<Hash<32>> = self.channels.keys().map(Input::transaction_id).collect();
+        let channels = &self.channels;
+        let landed: Vec<Hash<32>> = self
+            .in_flight
+            .iter()
+            .filter(|(id, batch)| {
+                made.contains(*id)
+                    || (!batch.spent.is_empty()
+                        && batch.spent.iter().all(|i| !channels.contains_key(i)))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &landed {
+            self.in_flight.remove(id);
+        }
+        landed
+    }
+
+    /// Why each staged want can't go in a tx under `interval`: its channel is out of view, a
+    /// sent tx spends it, or the step itself says (a time bound). A want not listed could go,
+    /// room permitting.
+    pub fn blocked(&self, interval: &Interval) -> Vec<(Ref, Blocked)> {
+        self.staged
+            .wants
+            .iter()
+            .filter_map(|(r, want)| {
+                let Some((input, channel)) = resolve(r, &self.channels) else {
+                    return Some((r.clone(), Blocked::NotInView));
+                };
+                if let Some((id, _)) = self
+                    .in_flight
+                    .iter()
+                    .find(|(_, b)| b.spent.contains(&input))
+                {
+                    return Some((r.clone(), Blocked::InFlight(*id)));
+                }
+                let blocked = channel.resolve(want.clone(), interval).err()?;
+                Some((r.clone(), Blocked::Step(blocked)))
+            })
+            .collect()
+    }
+
+    // --- Kept ---
+
+    /// Staged (a picked batch included) and in-flight work, to carry to another process.
+    pub fn save(&self) -> Saved {
+        let mut staged = self.staged.clone();
+        staged.restage(self.picked.batch.clone());
+        Saved {
+            staged,
+            in_flight: self.in_flight.clone(),
+        }
+    }
+
+    /// Takes up `saved` in place of what is staged and in flight. Call after
+    /// [`Queue::replace_view`].
+    pub fn restore(&mut self, saved: Saved) {
+        self.unpick();
+        self.staged = saved.staged;
+        self.in_flight = saved.in_flight;
+    }
+}
+
+/// Why a staged want can't be picked.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum Blocked {
+    #[error("not on chain")]
+    NotInView,
+    #[error("tx {0} is in flight on it")]
+    InFlight(Hash<32>),
+    #[error(transparent)]
+    Step(step::Error),
+}
+
+/// What [`Queue::save`] keeps.
+#[derive(Debug, Clone, Default, PartialEq, Encode, Decode)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Saved {
+    #[n(0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub staged: Batch,
+    #[n(1)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub in_flight: BTreeMap<Hash<32>, Batch>,
+}
+
+/// A map whose keys aren't strings, as a list of pairs (json and toml want string keys).
+#[cfg(feature = "serde")]
+mod pairs {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<K: Serialize, V: Serialize, S: Serializer>(
+        map: &BTreeMap<K, V>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        s.collect_seq(map.iter())
+    }
+
+    pub fn deserialize<'de, K, V, D>(d: D) -> Result<BTreeMap<K, V>, D::Error>
+    where
+        K: Deserialize<'de> + Ord,
+        V: Deserialize<'de>,
+        D: Deserializer<'de>,
+    {
+        Ok(Vec::<(K, V)>::deserialize(d)?.into_iter().collect())
     }
 }
 
@@ -1044,6 +1222,82 @@ mod tests {
             queue.build(&fuel(100_000_000), &Utxos::new()),
             Err(BuildError::MissingReference)
         ));
+    }
+
+    #[test]
+    fn a_sent_step_blocks_its_channel_until_it_settles() {
+        let mut queue = queue_with(&[opened(1, 5_000_000)]);
+        queue
+            .propose_keytag(opened(1, 0).keytag(), Want::Close)
+            .unwrap();
+        let tx = queue
+            .pick_and_build(interval(), &fuel(100_000_000), &Utxos::new())
+            .unwrap();
+        // Staged again on the same channel: it waits for the sent tx.
+        queue
+            .propose_keytag(opened(1, 0).keytag(), Want::Add { amount: 1 })
+            .unwrap();
+        assert!(matches!(queue.pick(interval()), Err(BuildError::Empty)));
+        let blocked = queue.blocked(&interval());
+        assert!(matches!(blocked[..], [(_, Blocked::InFlight(id))] if id == tx.id()));
+        // Same view: not landed. The channel in a utxo the tx made: landed.
+        assert!(queue.settle().is_empty());
+        let closed = channel(
+            1,
+            5_000_000,
+            Stage::Closed(0, vec![], Duration::from_secs(NOW)),
+        );
+        queue.replace_view(&Utxos::from([(Input::new(tx.id(), 0), output(&closed))]));
+        assert_eq!(queue.settle(), vec![tx.id()]);
+        assert_eq!(queue.in_flight().count(), 0);
+    }
+
+    #[test]
+    fn an_open_settles_when_its_channel_shows_and_a_spend_when_its_utxo_goes() {
+        let mut queue = Queue::new(settings());
+        queue.add_open(opened(1, 20_000_000));
+        let open = queue
+            .pick_and_build(interval(), &fuel(100_000_000), &Utxos::new())
+            .unwrap();
+        assert!(queue.settle().is_empty(), "nothing spent, nothing made yet");
+
+        let mut queue = queue_with(&[elapsed(2)]);
+        queue.propose_input(input(0, 0), Want::Elapse).unwrap();
+        let end = queue
+            .pick_and_build(interval(), &fuel(100_000_000), &Utxos::new())
+            .unwrap();
+        queue.replace_view(&Utxos::new());
+        assert_eq!(queue.settle(), vec![end.id()]);
+        assert_ne!(open.id(), end.id());
+    }
+
+    #[test]
+    fn saved_work_round_trips_and_restores() {
+        let mut queue = queue_with(&[opened(1, 5_000_000), elapsed(2)]);
+        queue.propose_input(input(1, 0), Want::Elapse).unwrap();
+        queue
+            .pick_and_build(interval(), &fuel(100_000_000), &Utxos::new())
+            .unwrap();
+        queue
+            .propose_keytag(opened(1, 0).keytag(), Want::Close)
+            .unwrap();
+        queue.add_open(opened(3, 20_000_000));
+        let saved = queue.save();
+
+        let back: Saved = minicbor::decode(&minicbor::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(back, saved);
+        #[cfg(feature = "serde")]
+        {
+            let json = serde_json::to_string(&saved).unwrap();
+            assert_eq!(serde_json::from_str::<Saved>(&json).unwrap(), saved);
+        }
+
+        let mut fresh = queue_with(&[opened(1, 5_000_000), elapsed(2)]);
+        fresh.restore(back);
+        assert_eq!(fresh.wants().len(), 1);
+        assert_eq!(fresh.opens().len(), 1);
+        assert_eq!(fresh.in_flight().count(), 1);
+        assert_eq!(fresh.save(), saved);
     }
 
     #[test]

@@ -39,6 +39,19 @@ pub enum Error {
         stage: String,
         can: Vec<String>,
     },
+    /// The invoice's lock is already on a live cheque: one the channel's latest squash covers
+    /// (paid), or one on another channel. Found before quoting.
+    #[error(
+        "invoice already {} on {on} at index {index}{}",
+        if *squashed { "paid" } else { "committed" },
+        if *squashed { "; get a new invoice" } else { ", not yet squashed" }
+    )]
+    LockTaken {
+        /// The channel holding it, as `--channel` takes it.
+        on: String,
+        index: u64,
+        squashed: bool,
+    },
     /// A no at a prompt: a script that asked for something must not take nothing for success.
     #[error("declined: nothing was {0}")]
     Declined(&'static str),
@@ -139,6 +152,28 @@ mod tests {
         // Not the adaptor's: as it came.
         let e = Error::lib(anyhow!("current squash does not verify"), Some("g"), None);
         assert_eq!(e.to_string(), "current squash does not verify");
+    }
+
+    #[test]
+    fn a_taken_lock_says_where() {
+        let paid = Error::LockTaken {
+            on: "@demo2".into(),
+            index: 1,
+            squashed: true,
+        };
+        assert_eq!(
+            paid.to_string(),
+            "invoice already paid on @demo2 at index 1; get a new invoice"
+        );
+        let elsewhere = Error::LockTaken {
+            on: "@demo1".into(),
+            index: 4,
+            squashed: false,
+        };
+        assert_eq!(
+            elsewhere.to_string(),
+            "invoice already committed on @demo1 at index 4, not yet squashed"
+        );
     }
 
     #[test]

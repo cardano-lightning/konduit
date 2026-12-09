@@ -35,6 +35,8 @@ impl std::error::Error for KeyringError {}
 #[derive(Default)]
 pub struct Keyring {
     keys: BTreeMap<VerifyingKey, Sign>,
+    /// What a person calls each key, where it has been said.
+    names: BTreeMap<VerifyingKey, String>,
 }
 
 impl fmt::Debug for Keyring {
@@ -79,8 +81,21 @@ impl Keyring {
         );
     }
 
+    /// As [`Self::add`], under `name`, which outputs show for it.
+    pub fn add_named<S: Signer + 'static>(&mut self, name: &str, signer: S) -> VerifyingKey {
+        let key = self.add(signer);
+        self.names.insert(key, name.to_string());
+        key
+    }
+
+    /// The name a key was added under.
+    pub fn name(&self, key: &VerifyingKey) -> Option<&str> {
+        self.names.get(key).map(String::as_str)
+    }
+
     /// Takes a key off the ring. Returns whether it was there.
     pub fn rm(&mut self, key: &VerifyingKey) -> bool {
+        self.names.remove(key);
         self.keys.remove(key).is_some()
     }
 

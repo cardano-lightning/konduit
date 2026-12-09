@@ -104,6 +104,11 @@ impl ChequeBook {
         }
     }
 
+    /// The stub `lock` was signed on, if it's still live (as [`Self::admit`] counts it).
+    pub fn live_stub(&self, lock: &Lock, now: Duration) -> Option<Stub> {
+        self.get(lock).filter(|stub| self.live(stub, now))
+    }
+
     /// Is `lock` expected to turn up unlocked on `(keytag, index)`?
     pub fn expects(&self, lock: &Lock, keytag: &Keytag, index: u64, now: Duration) -> bool {
         self.get(lock)
@@ -257,6 +262,19 @@ mod tests {
             book.admit(&lock, &keytag(2), 3, now).is_err(),
             "other channel"
         );
+    }
+
+    #[test]
+    fn a_stub_is_live_until_its_timeout_and_grace() {
+        let lock = Lock([7; 32]);
+        let mut book = ChequeBook::new(Duration::from_millis(10));
+        assert_eq!(book.live_stub(&lock, Duration::from_millis(0)), None);
+        book.record(lock, issued(1, 3, 1000));
+        assert_eq!(
+            book.live_stub(&lock, Duration::from_millis(1009)),
+            Some(issued(1, 3, 1000))
+        );
+        assert_eq!(book.live_stub(&lock, Duration::from_millis(1010)), None);
     }
 
     #[test]

@@ -9,12 +9,11 @@ use crate::{
     errors::{Cause, Error},
     kept::{Kept, Offline, Snapshot, client_json},
     output::{
-        self, AdaptorInfo, Ask, InFlightTx, Info, Infos, Offer, Output, Paid, Preview, Pruned,
-        QueueEntry, QueueView, SquashOffer, Squashed, Submitted, Unqueued,
+        self, AdaptorInfo, Ask, Info, Infos, Offer, Output, Paid, Pruned, SquashOffer, Squashed,
     },
     policy::{Policy, Verdict},
     prompt,
-    resolve::{self, Candidate, ChannelRef, Resolver},
+    resolve::{self, Candidate, Known, Opening, Resolver},
     state::{self, StateCmd},
     status, store,
 };
@@ -30,12 +29,12 @@ use konduit_client::{
     keyring::Keyring,
     l1::{Intent, StageError},
     l2::{self, SquashOutcome},
-    queue::{Open, Queued},
-    session::{NoAdaptor, Session},
+    session::{NoAdaptor, Session, Unqueue},
+    view::{Step, tag_label},
 };
 use konduit_core::{Duration, Keytag, VerifyingKey};
 use konduit_l2_dto::{commit, quote, squash};
-use konduit_tx2::step::Can;
+use konduit_tx2::{Saved, step::Can};
 use std::{collections::BTreeMap, sync::Arc};
 
 type Result<T> = std::result::Result<T, Error>;
@@ -127,13 +126,13 @@ impl Ctx {
     /// whatever it guards goes ahead; the cache and history are saved when it is dropped.
     fn session<C: CardanoConnector>(&self, connector: C) -> Result<Kept<C>> {
         let mut keyring = Keyring::new();
-        for key in self.names.keys.values() {
-            keyring.add(key.clone());
+        for (name, key) in &self.names.keys {
+            keyring.add_named(name, key.clone());
         }
         let (cache, cache_file) = Snapshot::load::<Cache>(&self.state.cache, true)?;
         let (history, history_file) = Snapshot::load::<History>(&self.state.history, true)?;
         // The queue is the user's intent: one that won't decode is refused, not dropped.
-        let (queued, queue_file) = Snapshot::load::<Queued>(&self.state.queue, false)?;
+        let (saved, queue_file) = Snapshot::load::<Saved>(&self.state.queue, false)?;
         let book_path = &self.state.cheque_book;
         let (book, append_book) =
             store::open(book_path.clone(), ChequeBook::default, ChequeBook::apply)?;
@@ -154,7 +153,7 @@ impl Ctx {
             |url| client_json(url.to_string()),
         )
         .with_history(history)
-        .with_queued(queued);
+        .with_saved(saved);
         session.set_l1_tuning(self.l1_tuning.clone());
         Ok(Kept {
             session,
@@ -172,19 +171,58 @@ impl Ctx {
             .snapshots()
             .filter(|(keytag, _)| s.keyring().has(&keytag.split().0))
             .map(|(keytag, snapshot)| Candidate {
-                at: self.channel_ref(s, keytag),
+                at: s.channel_ref(keytag),
                 keytag: keytag.clone(),
                 stage: snapshot.l1.stage.label().to_string(),
             })
             .collect()
     }
 
+    /// The opens not on chain yet: sent (with their tx), then queued.
+    fn opening<C: CardanoConnector>(&self, s: &Kept<C>) -> Vec<Opening> {
+        let view = s.queue_view();
+        let sent = view.in_flight.into_iter().flat_map(|sent| {
+            let txid = sent.txid;
+            sent.carried
+                .into_iter()
+                .map(move |e| (e, Some(txid.clone())))
+        });
+        let queued = view.queued.into_iter().map(|e| (e, None));
+        sent.chain(queued)
+            .filter(|(e, _)| matches!(e.step, Step::Open { .. }))
+            .map(|(e, txid)| Opening {
+                keytag: e.channel.keytag,
+                tag: e.channel.tag,
+                txid,
+            })
+            .collect()
+    }
+
+    /// The channel `given` names among ours as cached, or why there's none.
     fn channel<C: CardanoConnector>(
         &self,
         s: &Kept<C>,
         given: Option<&ChannelSel>,
     ) -> std::result::Result<Keytag, resolve::Error> {
-        resolve::channel(&self.candidates(s), given)
+        let known = Known {
+            channels: &self.candidates(s),
+            opening: &self.opening(s),
+            cached: self.cardano.is_none(),
+        };
+        resolve::channel(&known, given)
+    }
+
+    /// A session that reaches the chain, by the `[cardano]` table.
+    async fn chain_session(&self) -> Result<Kept<cardano_connector_any::Connector>> {
+        let cardano = self
+            .cardano
+            .as_ref()
+            .ok_or_else(|| Error::chain(anyhow!("no `cardano` table in the config")))?;
+        let mut s = self.session(cardano.connect().await.map_err(Error::chain)?)?;
+        if let Some(host) = &self.ref_script_host {
+            s.set_host_address(host.clone());
+        }
+        Ok(s)
     }
 
     /// As [`Self::channel`], but if the cache shows none, the chain is asked first.
@@ -199,25 +237,6 @@ impl Ctx {
                 Ok(self.channel(s, given)?)
             }
             other => Ok(other?),
-        }
-    }
-
-    /// The channel `keytag`, as outputs name it.
-    fn channel_ref<C: CardanoConnector>(&self, s: &Kept<C>, keytag: &Keytag) -> ChannelRef {
-        let (key, tag) = keytag.split();
-        let adaptor = match s.adaptor_of(keytag) {
-            Ok(name) => name,
-            Err(NoAdaptor::Unknown { .. }) => "?".to_string(),
-            Err(NoAdaptor::Missing { key, .. }) => {
-                format!("unknown {}", &key.to_string()[..8])
-            }
-            Err(NoAdaptor::Several { .. }) => "ambiguous".to_string(),
-        };
-        ChannelRef {
-            keytag: keytag.to_string(),
-            tag: resolve::tag_label(&tag),
-            key: self.names.key_name(&key).unwrap_or("?").to_string(),
-            adaptor,
         }
     }
 
@@ -308,16 +327,14 @@ impl Ctx {
         // Dropping from the queue reads no chain.
         if let L1Cmd::Unqueue { channel, all, txid } = cmd {
             let mut s = self.session(Offline)?;
-            return out(self.unqueue(&mut s, channel.channel.as_ref(), *all, txid.as_ref())?);
+            let which = match (all, txid) {
+                (true, _) => Unqueue::All,
+                (false, Some(txid)) => Unqueue::Tx(*txid),
+                (false, None) => Unqueue::Channel(self.queued(&s, channel.channel.as_ref())?),
+            };
+            return out(s.unqueue(which)?);
         }
-        let cardano = self
-            .cardano
-            .as_ref()
-            .ok_or_else(|| Error::chain(anyhow!("no `cardano` table in the config")))?;
-        let mut s = self.session(cardano.connect().await.map_err(Error::chain)?)?;
-        if let Some(host) = &self.ref_script_host {
-            s.set_host_address(host.clone());
-        }
+        let mut s = self.chain_session().await?;
         let (channel, intent) = match cmd {
             L1Cmd::Open {
                 key,
@@ -327,202 +344,63 @@ impl Ctx {
             } => {
                 let (_, key) = self.names.key(key.key.as_deref())?;
                 let (name, _) = self.names.adaptor(adaptor.adaptor.as_deref())?;
-                let vk = VerifyingKey::from(key.to_verification_key());
-                let keytag = Keytag::new(&vk, tag);
-                s.queue_open(name, &keytag, *amount)
+                let keytag = Keytag::new(&VerifyingKey::from(key.to_verification_key()), tag);
+                let queued = s
+                    .queue_open(name, &keytag, *amount)
                     .await
-                    .map_err(|e| Error::lib(e, Some(name), Some(&resolve::tag_label(tag))))?;
-                let mut channel = self.channel_ref(&s, &keytag);
-                channel.adaptor = name.to_string();
-                return out(output::Queued {
-                    queued: QueueEntry {
-                        channel,
-                        step: "open",
-                        amount: Some(*amount),
-                    },
-                });
+                    .map_err(|e| Error::lib(e, Some(name), Some(&tag_label(tag))))?;
+                return out(output::Queued { queued });
             }
             L1Cmd::Add { channel, amount } => (channel, Intent::Add(*amount)),
             L1Cmd::Close { channel } => (channel, Intent::Close),
             L1Cmd::Elapse { channel } => (channel, Intent::Elapse),
             L1Cmd::End { channel } => (channel, Intent::End),
             L1Cmd::Expire { channel } => (channel, Intent::Expire),
-            L1Cmd::Queue => {
-                // A scan settles what has landed.
-                s.sync_l1().await.map_err(Error::chain)?;
-                return out(self.queue_view(&s));
+            L1Cmd::Queue => return out(s.sync_queue().await.map_err(Error::chain)?),
+            L1Cmd::Submit => {
+                let picked = s.pick_queued().await?;
+                if !self.yes && !prompt::ask(&picked.preview, "Sign and submit?")? {
+                    return Err(Error::Declined("submitted"));
+                }
+                return out(s.submit_queued(picked).await?);
             }
-            L1Cmd::Submit => return out(self.submit(&mut s).await?),
             L1Cmd::Unqueue { .. } => unreachable!("run above, offline"),
         };
         let keytag = self.channel_l1(&mut s, channel.channel.as_ref()).await?;
-        if let Err(e) = s.queue_step(&keytag, intent).await {
-            return Err(self.step_error(&s, e));
-        }
-        out(output::Queued {
-            queued: self.entry(&s, &keytag, intent),
-        })
+        let queued = s
+            .queue_step(&keytag, intent)
+            .await
+            .map_err(|e| self.step_error(&s, e))?;
+        out(output::Queued { queued })
     }
 
-    /// A queued step, as outputs show it.
-    fn entry<C: CardanoConnector>(
+    /// The queued channel `given` names; without one, the only one queued.
+    fn queued<C: CardanoConnector>(
         &self,
         s: &Kept<C>,
-        keytag: &Keytag,
-        intent: Intent,
-    ) -> QueueEntry {
-        QueueEntry {
-            channel: self.channel_ref(s, keytag),
-            step: intent.label(),
-            amount: match intent {
-                Intent::Add(amount) => Some(amount),
-                _ => None,
-            },
-        }
-    }
-
-    /// A queued open, as outputs show it: its adaptor named from the open (the cache has no
-    /// snapshot of it until it is submitted).
-    fn open_entry<C: CardanoConnector>(
-        &self,
-        s: &Kept<C>,
-        keytag: &Keytag,
-        open: &Open,
-    ) -> QueueEntry {
-        let mut channel = self.channel_ref(s, keytag);
-        channel.adaptor = self.names.adaptor_or_url(&open.adaptor).to_string();
-        QueueEntry {
-            channel,
-            step: "open",
-            amount: Some(open.amount),
-        }
-    }
-
-    fn queue_view<C: CardanoConnector>(&self, s: &Kept<C>) -> QueueView {
-        let q = s.queued();
-        let carried = |steps: &BTreeMap<Keytag, Intent>, opens: &BTreeMap<Keytag, Open>| {
-            steps
-                .iter()
-                .map(|(k, i)| self.entry(s, k, *i))
-                .chain(opens.iter().map(|(k, o)| self.open_entry(s, k, o)))
-                .collect::<Vec<_>>()
-        };
-        QueueView {
-            queued: carried(&q.steps, &q.opens),
-            in_flight: q
-                .in_flight
-                .iter()
-                .map(|tx| InFlightTx {
-                    txid: tx.txid.to_string(),
-                    carried: carried(&tx.steps, &tx.opens),
-                })
-                .collect(),
-        }
-    }
-
-    /// `l1 unqueue`: by channel (its keytag prefix or tag, among what's queued), all, or an
-    /// in-flight txid.
-    fn unqueue<C: CardanoConnector>(
-        &self,
-        s: &mut Kept<C>,
         given: Option<&ChannelSel>,
-        all: bool,
-        txid: Option<&Hash<32>>,
-    ) -> Result<Unqueued> {
-        let before = self.queue_view(s);
-        if all {
-            s.unqueue_all();
-            return Ok(Unqueued {
-                dropped: before.queued,
-                forgot: before.in_flight.into_iter().map(|tx| tx.txid).collect(),
-            });
-        }
-        if let Some(txid) = txid {
-            if !s.forget(txid) {
-                return Err(anyhow!("no tx {txid} is in flight").into());
-            }
-            return Ok(Unqueued {
-                dropped: vec![],
-                forgot: vec![txid.to_string()],
-            });
-        }
-        let queued: Vec<Keytag> = s
-            .queued()
-            .steps
-            .keys()
-            .chain(s.queued().opens.keys())
-            .cloned()
-            .collect();
-        let matching: Vec<&Keytag> = queued
-            .iter()
-            .filter(|k| given.is_none_or(|sel| sel.matches(k)))
-            .collect();
-        let keytag = match matching.as_slice() {
-            [one] => (*one).clone(),
-            [] => return Err(anyhow!("nothing queued matches").into()),
-            many => {
-                let tags: Vec<String> = many
-                    .iter()
-                    .map(|k| resolve::tag_label(&k.split().1))
-                    .collect();
-                return Err(anyhow!(
-                    "{} queued channels match: {}; name one with --channel",
-                    many.len(),
-                    tags.join(", ")
-                )
-                .into());
-            }
-        };
-        let dropped = before
+    ) -> Result<Keytag> {
+        let queued: Vec<Candidate> = s
+            .queue_view()
             .queued
             .into_iter()
-            .filter(|e| e.channel.keytag == keytag.to_string())
-            .collect();
-        s.unqueue(&keytag);
-        Ok(Unqueued {
-            dropped,
-            forgot: vec![],
-        })
-    }
-
-    /// `l1 submit`: pick what's queued, show it, ask (unless `-y`), build, sign, submit.
-    async fn submit<C: CardanoConnector>(&self, s: &mut Kept<C>) -> Result<Submitted> {
-        // A scan settles what has landed, so its channels can be picked again.
-        s.sync_l1().await.map_err(Error::chain)?;
-        let picked = s.pick_queued().await?;
-        let carried: Vec<QueueEntry> = picked
-            .steps
-            .iter()
-            .map(|(k, i)| self.entry(s, k, *i))
-            .chain(picked.opens.iter().map(|(k, o)| self.open_entry(s, k, o)))
-            .collect();
-        let kept: Vec<output::Held> = picked
-            .kept
-            .iter()
-            .map(|h| output::Held {
-                channel: self.channel_ref(s, &h.keytag),
-                step: h.what,
-                why: h.why.clone(),
+            .map(|e| Candidate {
+                keytag: e.channel.keytag.clone(),
+                at: e.channel,
+                stage: "queued".to_string(),
             })
             .collect();
-        let preview = Preview {
-            send: &carried,
-            kept: &kept,
-        };
-        if !self.yes && !prompt::ask(&preview, "Sign and submit?")? {
-            return Err(Error::Declined("submitted"));
+        match (given, queued.as_slice()) {
+            (None, [one]) => Ok(one.keytag.clone()),
+            _ => Ok(resolve::channel(
+                &Known {
+                    channels: &queued,
+                    opening: &[],
+                    cached: false,
+                },
+                given,
+            )?),
         }
-        let submission = s.submit_queued(picked).await?;
-        Ok(Submitted {
-            txid: submission.txid.to_string(),
-            channels: submission
-                .keytags
-                .iter()
-                .map(|keytag| self.channel_ref(s, keytag))
-                .collect(),
-            carried,
-            kept,
-        })
     }
 
     /// A failure to queue a step: the channel's, typed, if its stage can't take it.
@@ -536,7 +414,7 @@ impl Ctx {
             }) => {
                 let now = now_ms();
                 Error::Step {
-                    tag: self.channel_ref(s, keytag).tag,
+                    tag: s.channel_ref(keytag).tag,
                     step: intent.label(),
                     stage: stage.clone(),
                     can: can.iter().map(|c| can_text(c, now)).collect(),
@@ -548,8 +426,9 @@ impl Ctx {
 
     // ---- L2 ---------------------------------------------------------------
 
+    /// An L2 command: on the cache, unless it shows no channel `--channel` names and a chain is
+    /// configured; then on a session that reaches it, resolved as L1 commands are.
     async fn l2(&self, cmd: &L2Cmd) -> Result<Output> {
-        let mut s = self.session(Offline)?;
         let given = match cmd {
             L2Cmd::Squash { channel } => channel,
             #[cfg(feature = "cln")]
@@ -557,9 +436,28 @@ impl Ctx {
             #[cfg(feature = "bln")]
             L2Cmd::Bln { channel, .. } => channel,
         };
-        let keytag = self.channel(&s, given.channel.as_ref())?;
+        let given = given.channel.as_ref();
+        let s = self.session(Offline)?;
+        match self.channel(&s, given) {
+            Err(resolve::Error::NoChannel { .. }) if self.cardano.is_some() => {
+                // One session over the state files at a time: this one changed nothing.
+                drop(s);
+                let mut s = self.chain_session().await?;
+                let keytag = self.channel_l1(&mut s, given).await?;
+                self.l2_on(s, keytag, cmd).await
+            }
+            keytag => self.l2_on(s, keytag?, cmd).await,
+        }
+    }
+
+    async fn l2_on<C: CardanoConnector>(
+        &self,
+        mut s: Kept<C>,
+        keytag: Keytag,
+        cmd: &L2Cmd,
+    ) -> Result<Output> {
         let adaptor = s.serving(&keytag).await?;
-        let channel = self.channel_ref(&s, &keytag);
+        let channel = s.channel_ref(&keytag);
         let on = On {
             keytag,
             adaptor,
@@ -637,14 +535,22 @@ impl Ctx {
     /// A payment on any rail: squash first if `-y` or the policy says so (otherwise an adaptor
     /// that needs one refuses the quote, saying so), quote, agree, `check` (the invoice is still
     /// good, after however long the prompt took), commit, then settle.
-    async fn pay(
+    async fn pay<C: CardanoConnector>(
         &self,
-        s: &mut Kept<Offline>,
+        s: &mut Kept<C>,
         on: &On,
         ask: &Ask,
         payment: Payment,
         check: impl FnOnce() -> anyhow::Result<()>,
     ) -> Result<(quote::Response, commit::Response, SquashOutcome)> {
+        // A lock already paid, or on another channel, is refused before any squash or quote.
+        if let Some(stub) = s.lock_taken(&on.keytag, &payment.lock) {
+            return Err(Error::LockTaken {
+                on: s.channel_ref(&stub.keytag).tag,
+                index: stub.index,
+                squashed: s.is_squashed(&stub.keytag, stub.index),
+            });
+        }
         if self.yes || self.policy.squash() == Verdict::Accept {
             self.squash(s, on, true).await?;
         }
@@ -692,9 +598,9 @@ impl Ctx {
     /// opening do), signing what the adaptor proposes only if there is something to sign and
     /// `-y`, the policy or the user says yes; a no is [`Error::Declined`]. A pending payment's
     /// secret arrives this way, as an unlocked cheque.
-    async fn squash(
+    async fn squash<C: CardanoConnector>(
         &self,
-        s: &mut Kept<Offline>,
+        s: &mut Kept<C>,
         on: &On,
         null_first: bool,
     ) -> Result<SquashOutcome> {
@@ -805,7 +711,7 @@ impl Ctx {
                 continue;
             };
             channels.push(status::Channel {
-                at: self.channel_ref(&s, &keytag),
+                at: s.channel_ref(&keytag),
                 l1: status::L1 {
                     stage: snapshot.l1.stage.label().to_string(),
                     amount: snapshot.l1.amount,

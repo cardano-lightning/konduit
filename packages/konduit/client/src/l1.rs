@@ -119,7 +119,7 @@ pub fn stage(
             .filter(|(_, c)| c.constants().add_vkey == *consumer && &c.constants().tag == tag)
             .map(|(i, c)| (i.clone(), c.clone()))
             .collect();
-        let (input, channel) = match ours.as_slice() {
+        let (_, channel) = match ours.as_slice() {
             [] => return Err(StageError::NoChannel(tag.clone())),
             [one] => one.clone(),
             many => {
@@ -130,7 +130,7 @@ pub fn stage(
             }
         };
         queue
-            .propose_input(input, intent.want())
+            .propose_keytag(channel.keytag(), intent.want())
             .map_err(|_| StageError::Refused {
                 keytag: channel.keytag(),
                 intent: *intent,
