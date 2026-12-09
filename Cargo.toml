@@ -5,6 +5,7 @@ members = [
   "packages/bln/rail",
   "packages/bln/sdk",
   "packages/cardano/connector",
+  "packages/cardano/connector-any",
   "packages/cardano/connector-client",
   "packages/cardano/connector-direct",
   "packages/cardano/connector-node",
@@ -146,6 +147,7 @@ cln-dto = { path = "packages/cln/dto", default-features = false }
 cardano-wallet = { path = "packages/cardano/wallet", default-features = false }
 cardano-keys = { path = "packages/cardano/keys", default-features = false }
 cardano-connector = { path = "packages/cardano/connector" }
+cardano-connector-any = { path = "packages/cardano/connector-any" }
 cardano-connector-client = { path = "packages/cardano/connector-client" }
 cardano-connector-direct = { path = "packages/cardano/connector-direct" }
 cardano-connector-node = { path = "packages/cardano/connector-node" }

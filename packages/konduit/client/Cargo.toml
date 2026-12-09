@@ -34,7 +34,7 @@ cli = [
   "dep:tokio",
   "http-client/reqwest",
   "serde_json",
-  "cardano-connector-direct",
+  "dep:cardano-connector-any",
   "konduit-core/serde",
   # The executable is where a rail gets named, so it carries the rails.
   "cln",
@@ -44,7 +44,7 @@ cli = [
 ]
 # The node-backed L1 backends (node, kupo-node). Not in the wasm builds:
 # their transports are native-only.
-node = ["dep:cardano-connector-node", "dep:cardano-connector-kupo-node"]
+node = ["cardano-connector-any?/node"]
 # The cln rail, consumer side: its instruction and its name.
 cln = [
   "dep:cln-dto",
@@ -64,10 +64,7 @@ bln = [
 
 [dependencies]
 anyhow.workspace = true
-cardano-connector-direct = { workspace = true, optional = true }
-# -F node
-cardano-connector-node = { workspace = true, optional = true }
-cardano-connector-kupo-node = { workspace = true, optional = true }
+cardano-connector-any = { workspace = true, optional = true }
 cardano-connector.workspace = true
 cardano-wallet.workspace = true
 cardano-sdk.workspace = true

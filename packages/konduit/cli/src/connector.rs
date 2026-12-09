@@ -2,100 +2,86 @@ use crate::config::connector::{
     Blockfrost as BlockfrostConfig, Connector as ConnectorConfig, KupoNode as KupoNodeConfig,
     Node as NodeConfig, UtxoRpc as UtxoRpcConfig,
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, anyhow};
 use cardano_connector::CardanoConnector;
+pub use cardano_connector_any::Connector;
 use cardano_connector_direct::Blockfrost;
 use cardano_connector_node::{Config as NodeRuntimeConfig, Node as NodeBackend};
 use cardano_connector_utxorpc::{
     Config as UtxoRpcRuntimeConfig, UtxoRpc, ensure_network_matches, live_network,
 };
-use cardano_sdk::{
-    Credential, Input, Network, Output, ProtocolParameters, Transaction,
-    transaction::state::ReadyForSigning,
-};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-pub enum Connector {
-    Blockfrost(Blockfrost),
-    UtxoRpc(Box<UtxoRpc>),
-    Node(Box<NodeBackend>),
-    KupoNode(Box<cardano_connector_kupo_node::KupoNode>),
+pub async fn from_config(config: &ConnectorConfig) -> anyhow::Result<Connector> {
+    match config {
+        ConnectorConfig::Blockfrost(config) => new_blockfrost(config),
+        ConnectorConfig::UtxoRpc(config) => new_utxorpc(config).await,
+        ConnectorConfig::Node(config) => new_node(config).await,
+        ConnectorConfig::KupoNode(config) => new_kupo_node(config).await,
+    }
 }
 
-impl Connector {
-    pub async fn from_config(config: &ConnectorConfig) -> anyhow::Result<Self> {
-        match config {
-            ConnectorConfig::Blockfrost(config) => Self::new_blockfrost(config),
-            ConnectorConfig::UtxoRpc(config) => Self::new_utxorpc(config).await,
-            ConnectorConfig::Node(config) => Self::new_node(config).await,
-            ConnectorConfig::KupoNode(config) => Self::new_kupo_node(config).await,
-        }
-    }
+fn new_blockfrost(config: &BlockfrostConfig) -> anyhow::Result<Connector> {
+    let project_id = validated_blockfrost_project_id(config)?;
 
-    fn new_blockfrost(config: &BlockfrostConfig) -> anyhow::Result<Self> {
-        let project_id = validated_blockfrost_project_id(config)?;
+    Ok(Connector::Blockfrost(Blockfrost::new(
+        project_id.to_string(),
+    )))
+}
 
-        Ok(Self::Blockfrost(Blockfrost::new(project_id.to_string())))
-    }
+async fn new_utxorpc(config: &UtxoRpcConfig) -> anyhow::Result<Connector> {
+    let endpoint = config
+        .uri
+        .as_deref()
+        .ok_or_else(|| anyhow!("Cardano backend utxorpc requires KONDUIT_UTXORPC_URI"))?;
 
-    async fn new_utxorpc(config: &UtxoRpcConfig) -> anyhow::Result<Self> {
-        let endpoint = config
-            .uri
-            .as_deref()
-            .ok_or_else(|| anyhow!("Cardano backend utxorpc requires KONDUIT_UTXORPC_URI"))?;
+    let runtime_config = UtxoRpcRuntimeConfig::new(endpoint.to_string(), config.network);
+    let connector = UtxoRpc::connect(runtime_config.clone())
+        .await
+        .with_context(|| format!("failed to initialize UTxO RPC backend at {endpoint}"))?;
 
-        let runtime_config = UtxoRpcRuntimeConfig::new(endpoint.to_string(), config.network);
-        let connector = UtxoRpc::connect(runtime_config.clone())
-            .await
-            .with_context(|| format!("failed to initialize UTxO RPC backend at {endpoint}"))?;
+    connector
+        .health()
+        .await
+        .with_context(|| format!("failed to reach UTxO RPC backend at {endpoint}"))?;
 
-        connector
-            .health()
-            .await
-            .with_context(|| format!("failed to reach UTxO RPC backend at {endpoint}"))?;
+    let live = live_network(endpoint).await?;
+    ensure_network_matches(config.network, live, endpoint)?;
 
-        let live = live_network(endpoint).await?;
-        ensure_network_matches(config.network, live, endpoint)?;
+    Ok(Connector::UtxoRpc(Box::new(connector)))
+}
 
-        Ok(Self::UtxoRpc(Box::new(connector)))
-    }
+async fn new_node(config: &NodeConfig) -> anyhow::Result<Connector> {
+    let socket = &config.socket;
+    let magic = u64::from(config.network);
 
-    async fn new_node(config: &NodeConfig) -> anyhow::Result<Self> {
-        let socket = &config.socket;
-        let magic = u64::from(config.network);
+    let runtime_config = NodeRuntimeConfig::new(PathBuf::from(socket), magic);
+    let connector = NodeBackend::connect(runtime_config)
+        .await
+        .with_context(|| {
+            format!("failed to connect to local Cardano node at {socket} (network magic {magic})")
+        })?;
 
-        let runtime_config = NodeRuntimeConfig::new(PathBuf::from(socket), magic);
-        let connector = NodeBackend::connect(runtime_config)
-            .await
-            .with_context(|| {
-                format!(
-                    "failed to connect to local Cardano node at {socket} (network magic {magic})"
-                )
-            })?;
+    connector
+        .health()
+        .await
+        .with_context(|| format!("failed to reach local Cardano node at {socket}"))?;
 
-        connector
-            .health()
-            .await
-            .with_context(|| format!("failed to reach local Cardano node at {socket}"))?;
+    Ok(Connector::Node(Box::new(connector)))
+}
 
-        Ok(Self::Node(Box::new(connector)))
-    }
-
-    async fn new_kupo_node(config: &KupoNodeConfig) -> anyhow::Result<Self> {
-        let magic = u64::from(config.network);
-        let node_config = NodeRuntimeConfig::new(PathBuf::from(&config.socket), magic);
-        let connector =
-            cardano_connector_kupo_node::KupoNode::connect(&config.kupo_uri, node_config)
-                .await
-                .with_context(|| {
-                    format!(
-                        "failed to connect Kupo + node backend at {}",
-                        config.kupo_uri
-                    )
-                })?;
-        Ok(Self::KupoNode(Box::new(connector)))
-    }
+async fn new_kupo_node(config: &KupoNodeConfig) -> anyhow::Result<Connector> {
+    let magic = u64::from(config.network);
+    let node_config = NodeRuntimeConfig::new(PathBuf::from(&config.socket), magic);
+    let connector = cardano_connector_kupo_node::KupoNode::connect(&config.kupo_uri, node_config)
+        .await
+        .with_context(|| {
+            format!(
+                "failed to connect Kupo + node backend at {}",
+                config.kupo_uri
+            )
+        })?;
+    Ok(Connector::KupoNode(Box::new(connector)))
 }
 
 fn validated_blockfrost_project_id(config: &BlockfrostConfig) -> anyhow::Result<&str> {
@@ -110,60 +96,9 @@ fn validated_blockfrost_project_id(config: &BlockfrostConfig) -> anyhow::Result<
     Ok(project_id)
 }
 
-impl CardanoConnector for Connector {
-    fn network(&self) -> Network {
-        match self {
-            Self::Blockfrost(c) => c.network(),
-            Self::UtxoRpc(c) => c.network(),
-            Self::Node(c) => c.network(),
-            Self::KupoNode(c) => c.network(),
-        }
-    }
-
-    async fn health(&self) -> Result<String> {
-        match self {
-            Self::Blockfrost(c) => c.health().await,
-            Self::UtxoRpc(c) => c.health().await,
-            Self::Node(c) => c.health().await,
-            Self::KupoNode(c) => c.health().await,
-        }
-    }
-
-    async fn protocol_parameters(&self) -> Result<ProtocolParameters> {
-        match self {
-            Self::Blockfrost(c) => c.protocol_parameters().await,
-            Self::UtxoRpc(c) => c.protocol_parameters().await,
-            Self::Node(c) => c.protocol_parameters().await,
-            Self::KupoNode(c) => c.protocol_parameters().await,
-        }
-    }
-
-    async fn utxos_at(
-        &self,
-        payment: &Credential,
-        delegation: Option<&Credential>,
-    ) -> Result<BTreeMap<Input, Output>> {
-        match self {
-            Self::Blockfrost(c) => c.utxos_at(payment, delegation).await,
-            Self::UtxoRpc(c) => c.utxos_at(payment, delegation).await,
-            Self::Node(c) => c.utxos_at(payment, delegation).await,
-            Self::KupoNode(c) => c.utxos_at(payment, delegation).await,
-        }
-    }
-
-    async fn submit(&self, transaction: &Transaction<ReadyForSigning>) -> Result<()> {
-        match self {
-            Self::Blockfrost(c) => c.submit(transaction).await,
-            Self::UtxoRpc(c) => c.submit(transaction).await,
-            Self::Node(c) => c.submit(transaction).await,
-            Self::KupoNode(c) => c.submit(transaction).await,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Connector, validated_blockfrost_project_id};
+    use super::{from_config, validated_blockfrost_project_id};
     use crate::config::connector::{Blockfrost, Connector as ConnectorConfig, Node, UtxoRpc};
     use cardano_sdk::PublicNetwork;
 
@@ -175,7 +110,7 @@ mod tests {
         });
 
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let error = match runtime.block_on(Connector::from_config(&config)) {
+        let error = match runtime.block_on(from_config(&config)) {
             Ok(_) => panic!("missing project id should fail"),
             Err(error) => error,
         };
@@ -191,7 +126,7 @@ mod tests {
         });
 
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let error = match runtime.block_on(Connector::from_config(&config)) {
+        let error = match runtime.block_on(from_config(&config)) {
             Ok(_) => panic!("missing URI should fail"),
             Err(error) => error,
         };
@@ -207,7 +142,7 @@ mod tests {
         });
 
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let error = match runtime.block_on(Connector::from_config(&config)) {
+        let error = match runtime.block_on(from_config(&config)) {
             Ok(_) => panic!("unreachable socket should fail"),
             Err(error) => error,
         };
@@ -231,7 +166,7 @@ mod tests {
         });
 
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let error = match runtime.block_on(Connector::from_config(&config)) {
+        let error = match runtime.block_on(from_config(&config)) {
             Ok(_) => panic!("network mismatch should fail"),
             Err(error) => error,
         };

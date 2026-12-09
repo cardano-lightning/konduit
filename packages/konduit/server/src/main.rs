@@ -96,7 +96,7 @@ async fn serve(
     }
 
     // CARDANO
-    let cardano = Arc::new(config.cardano.build().await?);
+    let cardano = Arc::new(config.cardano.connect().await?);
 
     // DB
     let db = Arc::new(konduit_server::db::Db::open(&config.db.path)?);
