@@ -1,5 +1,5 @@
 //! What a command runs on: a [`Session`] over the state files, saving the cache and history
-//! when it is dropped (the cheque book records itself as it changes), and the chain connector
+//! when it is dropped (the stubs record themselves as they change), and the chain connector
 //! for commands that need none.
 
 use crate::{state, store};
@@ -114,7 +114,7 @@ impl Snapshot {
 }
 
 /// A session that saves the cache when it is done with: it is only a snapshot, and a command
-/// is one run. (The cheque book is not: it is recorded as it changes. The config is never
+/// is one run. (The stubs are not: they are recorded as they change. The config is never
 /// written by a session: the adaptors it knows come from the TOML.)
 pub struct Kept<C: CardanoConnector> {
     pub session: Session<Arc<C>, Reqwest, Embedded<C>>,

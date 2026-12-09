@@ -46,7 +46,7 @@ pub enum Error {
         if *squashed { "paid" } else { "committed" },
         if *squashed { "; get a new invoice" } else { ", not yet squashed" }
     )]
-    LockTaken {
+    LockUsed {
         /// The channel holding it, as `--channel` takes it.
         on: String,
         index: u64,
@@ -155,8 +155,8 @@ mod tests {
     }
 
     #[test]
-    fn a_taken_lock_says_where() {
-        let paid = Error::LockTaken {
+    fn a_used_lock_says_where() {
+        let paid = Error::LockUsed {
             on: "@demo2".into(),
             index: 1,
             squashed: true,
@@ -165,7 +165,7 @@ mod tests {
             paid.to_string(),
             "invoice already paid on @demo2 at index 1; get a new invoice"
         );
-        let elsewhere = Error::LockTaken {
+        let elsewhere = Error::LockUsed {
             on: "@demo1".into(),
             index: 4,
             squashed: false,

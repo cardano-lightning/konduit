@@ -23,13 +23,13 @@ use cardano_sdk::{Address, Credential, Hash, NetworkId, SigningKey, address::kin
 use cardano_wallet::Embedded;
 use konduit_client::{
     adaptor,
-    book_keeper::{BookKeeper, ChequeBook},
     cache::Cache,
     history::History,
     keyring::Keyring,
     l1::{Intent, StageError},
     l2::{self, SquashOutcome},
     session::{NoAdaptor, Session, Unqueue},
+    stubs::Stubs,
     view::{Step, tag_label},
 };
 use konduit_core::{Duration, Keytag, VerifyingKey};
@@ -122,8 +122,8 @@ impl Ctx {
         }
     }
 
-    /// A session over what's kept on disk. The cheque book is recorded as it changes, before
-    /// whatever it guards goes ahead; the cache and history are saved when it is dropped.
+    /// A session over what's kept on disk. The stubs are recorded as they change, before
+    /// whatever they guard goes ahead; the cache and history are saved when it is dropped.
     fn session<C: CardanoConnector>(&self, connector: C) -> Result<Kept<C>> {
         let mut keyring = Keyring::new();
         for (name, key) in &self.names.keys {
@@ -133,11 +133,6 @@ impl Ctx {
         let (history, history_file) = Snapshot::load::<History>(&self.state.history, true)?;
         // The queue is the user's intent: one that won't decode is refused, not dropped.
         let (saved, queue_file) = Snapshot::load::<Saved>(&self.state.queue, false)?;
-        let book_path = &self.state.cheque_book;
-        let (book, append_book) =
-            store::open(book_path.clone(), ChequeBook::default, ChequeBook::apply)?;
-        let mut keeper = BookKeeper::new(book);
-        keeper.on_change(append_book);
 
         // One connector, shared: the session reads the chain through it, and the wallet
         // submits through it.
@@ -146,7 +141,7 @@ impl Ctx {
         let mut session = Session::new(
             self.names.adaptors.clone(),
             cache,
-            keeper,
+            store::open(self.state.stubs.clone(), Stubs::default, Stubs::apply)?,
             keyring,
             wallet,
             connector,
@@ -544,8 +539,8 @@ impl Ctx {
         check: impl FnOnce() -> anyhow::Result<()>,
     ) -> Result<(quote::Response, commit::Response, SquashOutcome)> {
         // A lock already paid, or on another channel, is refused before any squash or quote.
-        if let Some(stub) = s.lock_taken(&on.keytag, &payment.lock) {
-            return Err(Error::LockTaken {
+        if let Some(stub) = s.lock_used(&on.keytag, &payment.lock) {
+            return Err(Error::LockUsed {
                 on: s.channel_ref(&stub.keytag).tag,
                 index: stub.index,
                 squashed: s.is_squashed(&stub.keytag, stub.index),

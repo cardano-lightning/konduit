@@ -62,6 +62,17 @@ Each: status in brackets.
 
 Held (explicit earlier decisions; reopen only if asked): R1b one state format (−400), History.
 
+After R3 (2026-12-09):
+
+- **Lock and channel fixes** [done, `b14e89a`]. `pay` refuses a lock already used (on another
+  channel, or squashed) before quoting; `l2` reads the chain when `--channel` misses the
+  cache; "no channel" says when the channel is opening or queued.
+- **Stubs** [done, uncommitted; `proposal-stubs.md`]. `book_keeper.rs` → `stubs.rs`:
+  `ChequeBook` → `Stubs`, `BookChange` → `StubChange`, `BookKeeper` gone (`Stubs::commit(change,
+save)`; the session holds `save`). wasm `Lockeds` → `Stubs`. `[state] cheque_book` →
+  `stubs` (`.konduit/stubs.cbor`, `state dump stubs`); old files moved by hand, bytes unchanged.
+  `lock_taken` → `lock_used`. Net −32.
+
 ## Progress
 
 Baseline 2026-12-09 (HEAD `053d542`): crate 10,288 lines; code 7,166, tests 2,840 (+279 in
@@ -90,5 +101,6 @@ Not done:
   pc's devnet, and the T14 flow by hand with `--fmt text`.
 - Considered and left: `status::step` vs tx2 `Can` (Can has no window margin or expire/end
   times; Wave 9 reworks it). `Keyring::add_with` (it is what `add` is built on).
+- `rail::{bln,cln}::commit` have no callers (wasm and the session call `l2::Client::commit`).
 - Next candidates by size: the held items above; `session.rs` `pick_queued` (~100 lines of
   `Held` bookkeeping); `run.rs` queue views.

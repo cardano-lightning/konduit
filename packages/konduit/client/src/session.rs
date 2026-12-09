@@ -1,14 +1,14 @@
 //! A consumer's session: the stateful instance over what it keeps.
 //!
 //! Fat context, thin methods. The session holds everything an operation needs (the named
-//! adaptors, the cache, the cheque book, the keys, the chain connector, the live adaptor
+//! adaptors, the cache, the stubs, the keys, the chain connector, the live adaptor
 //! clients), so each method is little more than "look up the right client, check, act,
 //! record". [`l1::Client`] and [`l2::Client`] stay stateless and usable on their own.
 //!
-//! - Kept: the cheque book, by its [`BookKeeper`], is the one that matters: each change is
-//!   handed to an `on_change` *before* it is applied, so a platform can append it durably,
-//!   and if that fails the operation fails. The [`Cache`], [`History`] and the queue ([`Saved`]) are
-//!   plain data, saved by the caller whenever it likes.
+//! - Kept: the [`Stubs`] are the one that matters: each change is handed to `save`
+//!   *before* it is applied, so a platform can append it durably, and if that fails the
+//!   operation fails. The [`Cache`], [`History`] and the queue ([`Saved`]) are plain data,
+//!   saved by the caller whenever it likes.
 //! - An adaptor is a name and a url. A channel's adaptor is the named adaptor whose `/info`
 //!   has the channel's key; two names with one key is an error ([`NoAdaptor::Several`]).
 //! - Channels are addressed by [`Keytag`] (our key and the channel's tag), so one session
@@ -18,7 +18,6 @@
 use crate::{
     Adaptor,
     adaptor::Error as AdaptorError,
-    book_keeper::{BookKeeper, Stub},
     cache::{Cache, Info, L1Snapshot, L2Snapshot, Snapshot},
     core::{Address, Duration, Hash, Keytag, Lock, SquashBody, address::kind},
     history::{Event, History, StageKind, TxKind, Via},
@@ -26,6 +25,7 @@ use crate::{
     l1::{self, Intent, OpenIntent},
     l2,
     signer::Signer,
+    stubs::{Save, Stub, StubChange, Stubs},
     view::{self, ChannelRef, Entry, Kept, Preview, QueueView, Sent, Step, Submitted, Unqueued},
 };
 use anyhow::{Result, anyhow, bail};
@@ -91,8 +91,9 @@ pub struct Session<C: CardanoConnector, T: Transport, W: Wallet> {
     /// The L1 queue: what's staged and sent. The user's intent: saved by the caller, not
     /// rebuilt from the chain.
     saved: Saved,
-    /// The cheques we've signed, kept by its own guard.
-    book: BookKeeper,
+    /// The stubs of the cheques we've signed, each change handed to `save` before it's applied.
+    stubs: Stubs,
+    save: Save,
     /// The keys we sign with, and so which channels are ours: held, never recorded.
     keyring: Keyring,
     /// Who pays for transactions: fuel, collateral, change, submission. Not the keyring:
@@ -115,11 +116,12 @@ where
     T::Error: Into<anyhow::Error>,
     W: Wallet,
 {
-    /// `named`: the adaptors, name → url.
+    /// `named`: the adaptors, name → url. `stubs`: the stubs, and where each change to them is
+    /// saved before it is applied.
     pub fn new(
         named: BTreeMap<String, String>,
         cache: Cache,
-        book: BookKeeper,
+        (stubs, save): (Stubs, impl FnMut(&StubChange) -> Result<()> + 'static),
         keyring: Keyring,
         wallet: W,
         connector: C,
@@ -130,7 +132,8 @@ where
             cache,
             history: History::default(),
             saved: Saved::default(),
-            book,
+            stubs,
+            save: Box::new(save),
             keyring,
             wallet,
             connector,
@@ -184,11 +187,11 @@ where
         self.history.prune(before)
     }
 
-    /// Records the cheques the book has dropped without our seeing them resolved.
+    /// Records the cheques the stubs have dropped without our seeing them resolved.
     fn note_timeouts(&mut self) {
-        let book = &self.book;
+        let stubs = &self.stubs;
         self.history
-            .time_out(l2::now(), |lock| book.get(lock).is_some());
+            .time_out(l2::now(), |lock| stubs.get(lock).is_some());
     }
 
     fn url(&self, name: &str) -> Result<String> {
@@ -639,11 +642,9 @@ where
     /// The live stub that rules out paying `lock` on `keytag`, checked before quoting: one on
     /// another channel, or one its channel's latest cached squash covers. A stub on `keytag`
     /// not yet squashed doesn't: re-signing the same (keytag, index) is a retry, and the
-    /// commit's [`ChequeBook::admit`] still refuses another index.
-    ///
-    /// [`ChequeBook::admit`]: crate::book_keeper::ChequeBook::admit
-    pub fn lock_taken(&self, keytag: &Keytag, lock: &Lock) -> Option<Stub> {
-        self.book
+    /// commit's [`Stubs::admit`] still refuses another index.
+    pub fn lock_used(&self, keytag: &Keytag, lock: &Lock) -> Option<Stub> {
+        self.stubs
             .live_stub(lock, l2::now())
             .filter(|stub| stub.keytag != *keytag || self.is_squashed(&stub.keytag, stub.index))
     }
@@ -676,9 +677,16 @@ where
         let url = self.connected(keytag).await?;
         let signer = self.keyring.signer(&keytag.split().0)?;
         let outcome = l2_for(&mut self.live, &signer, &url, keytag)?
-            .commit(&mut self.book, rail, lock, quote, instruction)
+            .commit(
+                &mut self.stubs,
+                &mut self.save,
+                rail,
+                lock,
+                quote,
+                instruction,
+            )
             .await;
-        // The commit ran the book's gc, whatever came of it.
+        // The commit ran the stubs' gc, whatever came of it.
         self.note_timeouts();
         let outcome = match outcome {
             Ok(outcome) => outcome,
@@ -743,7 +751,7 @@ where
     /// Squashes: asks where the channel stands (or, `null_first`, sends the null squash, which
     /// an adaptor needs before it takes a quote, and changes nothing once it holds a later
     /// one), then signs what the adaptor proposes if `confirm` says so, accepting only unlocked
-    /// cheques the book shows we signed. What was signed: the squash and the cheques it took
+    /// cheques the stubs show we signed. What was signed: the squash and the cheques it took
     /// in (a first null squash is `Squashed` at 0, 0), or nothing.
     pub async fn squash(
         &mut self,
@@ -787,7 +795,8 @@ where
         };
         let and_confirm = confirm(&status)?;
 
-        self.book.gc(l2::now())?;
+        let now = l2::now();
+        self.stubs.commit(StubChange::Gc { now }, &mut self.save)?;
         self.note_timeouts();
         let url = self.connected(keytag).await?;
         let signer = self.keyring.signer(&keytag.split().0)?;
@@ -796,7 +805,7 @@ where
             signed,
             standing,
         } = l2_for(&mut self.live, &signer, &url, keytag)?
-            .sync_tracked(status, and_confirm, &self.book)
+            .sync_tracked(status, and_confirm, &self.stubs)
             .await?;
         if let Some(standing) = &standing {
             self.record_l2(keytag, standing);
@@ -1024,7 +1033,7 @@ mod tests {
         let session = Session::new(
             BTreeMap::from([("a".to_string(), URL.to_string())]),
             Cache::default(),
-            BookKeeper::new(Default::default()),
+            (Stubs::default(), |_: &StubChange| Ok(())),
             keyring,
             wallet,
             chain.clone(),
@@ -1058,7 +1067,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lock_is_taken_by_another_channel_or_a_squashed_stub() {
+    async fn a_lock_is_used_by_another_channel_or_a_squashed_stub() {
         let (mut session, chain, _) = session();
         on_chain(&chain, 7, 10_000_000);
         session.sync_l1().await.unwrap();
@@ -1069,16 +1078,16 @@ mod tests {
             index: 1,
             timeout: l2::now().saturating_add(Duration::from_secs(3600)),
         };
-        assert_eq!(session.lock_taken(&keytag(), &lock), None, "new");
-        session.book.record(lock, stub.clone()).unwrap();
+        assert_eq!(session.lock_used(&keytag(), &lock), None, "new");
+        session.stubs.record(lock, stub.clone());
 
         assert_eq!(
-            session.lock_taken(&keytag(), &lock),
+            session.lock_used(&keytag(), &lock),
             None,
             "not squashed: a retry"
         );
         assert_eq!(
-            session.lock_taken(&other, &lock),
+            session.lock_used(&other, &lock),
             Some(stub.clone()),
             "other channel"
         );
@@ -1091,7 +1100,7 @@ mod tests {
         );
         assert!(session.is_squashed(&keytag(), 1));
         assert_eq!(
-            session.lock_taken(&keytag(), &lock),
+            session.lock_used(&keytag(), &lock),
             Some(stub),
             "squashed: paid"
         );

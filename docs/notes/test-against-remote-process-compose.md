@@ -87,14 +87,14 @@ magic 42 and the absolute socket path, and `[state]`. It refuses to overwrite wi
 Under `.konduit/` in the client dir (paths in `[state]`; `.json` / `.toml` paths are written in
 that format, anything else CBOR):
 
-| File                              | Holds                                               | If you delete it                                     |
-| --------------------------------- | --------------------------------------------------- | ---------------------------------------------------- |
-| `cheque-book.cbor` (+ `.journal`) | the cheques we have signed, by lock                 | the client could sign a lock it already signed       |
-| `cache.cbor`                      | adaptor infos, one snapshot per channel (L1 and L2) | nothing lost: `adaptor info` and `status` refetch it |
-| `history.cbor`                    | events (submitted txs, observed stages, payments)   | the record is gone; nothing else depends on it       |
-| `queue.cbor`                      | queued L1 steps and opens, and txs in flight        | what was queued and not submitted is lost            |
+| File                        | Holds                                               | If you delete it                                     |
+| --------------------------- | --------------------------------------------------- | ---------------------------------------------------- |
+| `stubs.cbor` (+ `.journal`) | the cheques we have signed, by lock                 | the client could sign a lock it already signed       |
+| `cache.cbor`                | adaptor infos, one snapshot per channel (L1 and L2) | nothing lost: `adaptor info` and `status` refetch it |
+| `history.cbor`              | events (submitted txs, observed stages, payments)   | the record is gone; nothing else depends on it       |
+| `queue.cbor`                | queued L1 steps and opens, and txs in flight        | what was queued and not submitted is lost            |
 
-`state dump <cheque-book|cache|history|queue> --to json|toml|cbor` prints one to stdout.
+`state dump <stubs|cache|history|queue> --to json|toml|cbor` prints one to stdout.
 
 **Recreating the devnet** changes adaptor keys, the host address and which channels exist.
 Delete the cache before the next run.

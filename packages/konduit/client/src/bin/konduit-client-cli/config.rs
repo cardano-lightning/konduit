@@ -18,7 +18,7 @@
 //! network_magic = 42
 //!
 //! [state]
-//! cheque_book = ".konduit/cheque-book.cbor"   # unrecoverable: back it up
+//! stubs       = ".konduit/stubs.cbor"         # unrecoverable: back it up
 //! cache       = ".konduit/cache.cbor"         # recoverable: delete any time
 //! history     = ".konduit/history.cbor"       # unrecoverable, not critical
 //! queue       = ".konduit/queue.cbor"         # what l1 submit will send: user intent
@@ -80,8 +80,8 @@ pub struct Adaptor {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct State {
-    /// The signed cheques. It stops the same invoice being paid twice: back it up.
-    pub cheque_book: PathBuf,
+    /// The stubs of signed cheques. They stop an invoice being paid twice: back them up.
+    pub stubs: PathBuf,
     /// What we've learned: adaptor info, and a snapshot of each channel. Losing it only
     /// costs a refetch.
     pub cache: PathBuf,
@@ -95,7 +95,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            cheque_book: ".konduit/cheque-book.cbor".into(),
+            stubs: ".konduit/stubs.cbor".into(),
             cache: ".konduit/cache.cbor".into(),
             history: ".konduit/history.cbor".into(),
             queue: ".konduit/queue.cbor".into(),
@@ -184,7 +184,7 @@ socket = ".run/testnet/state-cluster9/bft1.socket"
 network_magic = 42
 
 [state]
-cheque_book = ".konduit/cheque-book.cbor"   # unrecoverable: back it up
+stubs       = ".konduit/stubs.cbor"         # unrecoverable: back it up
 cache       = ".konduit/cache.cbor"         # recoverable: delete any time
 history     = ".konduit/history.cbor"       # unrecoverable, not critical: drain or prune
 queue       = ".konduit/queue.cbor"         # what l1 submit will send: user intent

@@ -1,8 +1,8 @@
 use crate::{
     Adaptor,
-    book_keeper::{BookKeeper, ChequeBook, Stub},
     core::{ChequeBody, Duration, Keytag, Lock, Locked, Squash, SquashBody},
     signer::Signer,
+    stubs::{Stub, StubChange, Stubs},
 };
 use anyhow::anyhow;
 use http_client::Transport;
@@ -60,33 +60,34 @@ where
     /// Hands over a cheque for `quote`, with the same `rail` and
     /// `instruction` that quote was taken against.
     ///
-    /// `book` is consulted first, and written to before anything is sent: a
-    /// lock already committed elsewhere (another channel, or another index)
-    /// is refused. Only the very same cheque may be signed again.
+    /// `stubs` are consulted first, and the new stub is handed to `save` before anything is
+    /// sent: a lock already committed elsewhere (another channel, or another index) is
+    /// refused. Only the very same cheque may be signed again.
     ///
     /// Callers that keep their own state use [`Self::prepare`] and
     /// [`Self::send`] directly, saving in between.
     pub async fn commit(
         &self,
-        book: &mut BookKeeper,
+        stubs: &mut Stubs,
+        save: &mut impl FnMut(&StubChange) -> anyhow::Result<()>,
         rail: &str,
         lock: Lock,
         quote: &quote::Response,
         instruction: Vec<u8>,
     ) -> anyhow::Result<commit::Response> {
         let now = now();
-        book.gc(now)?;
-        let (locked, stub) = self.prepare(book, lock, quote, now).await?;
-        book.record(lock, stub)?;
+        stubs.commit(StubChange::Gc { now }, save)?;
+        let (locked, stub) = self.prepare(stubs, lock, quote, now).await?;
+        stubs.commit(StubChange::Issue { lock, stub }, save)?;
         self.send(rail, locked, instruction).await
     }
 
-    /// Checks `book` allows it, then signs the cheque for `quote`. Nothing is
+    /// Checks `stubs` allow it, then signs the cheque for `quote`. Nothing is
     /// recorded and nothing is sent: record the returned stub *before*
     /// [`Self::send`], or a crash can lose a payment that went out.
     pub async fn prepare(
         &self,
-        book: &ChequeBook,
+        stubs: &Stubs,
         lock: Lock,
         quote: &quote::Response,
         now: Duration,
@@ -104,7 +105,7 @@ where
         let tag = self.adaptor.tag().ok_or(anyhow!("no tag set on adaptor"))?;
         let keytag = Keytag::new(&self.signer.verifying_key(), tag);
 
-        book.admit(&lock, &keytag, quote.index, now)?;
+        stubs.admit(&lock, &keytag, quote.index, now)?;
 
         let signature = self
             .signer
@@ -141,7 +142,7 @@ where
             .await
     }
 
-    /// Synchronize with an adaptor. Only unlocked cheques `book` shows we signed, on this
+    /// Synchronize with an adaptor. Only unlocked cheques `stubs` show we signed, on this
     /// channel at that index and not yet expired, are squashed; anything else the adaptor
     /// offers is left out, and the amount check below then rejects the proposal.
     ///
@@ -153,9 +154,12 @@ where
         &self,
         squash: squash::Response,
         and_confirm: bool,
-        book: &ChequeBook,
+        stubs: &Stubs,
     ) -> anyhow::Result<Vec<Lock>> {
-        Ok(self.sync_tracked(squash, and_confirm, book).await?.squashed)
+        Ok(self
+            .sync_tracked(squash, and_confirm, stubs)
+            .await?
+            .squashed)
     }
 
     /// [`Self::sync`], also saying where the channel stands after it, as far as the
@@ -164,7 +168,7 @@ where
         &self,
         squash: squash::Response,
         and_confirm: bool,
-        book: &ChequeBook,
+        stubs: &Stubs,
     ) -> anyhow::Result<Synced> {
         let tag = self.adaptor.tag().ok_or(anyhow!("no tag set on adaptor"))?;
         match squash {
@@ -235,7 +239,7 @@ where
                 // currently available balance: a consumer needs to be able to rely on the cheque
                 // to timeout eventually so that it can update its own reported state.
                 //
-                // FIXME :: expired-but-secret-known unlockeds are refused here (`book.expects`), so
+                // FIXME :: expired-but-secret-known unlockeds are refused here (`stubs.expects`), so
                 // the consumer's reported balance can disagree with what the adaptor squashes. Not
                 // fixed on this branch: it waits on the wire change in docs/adrs/xx-wire.md, which
                 // is still a stub with no decision.
@@ -248,7 +252,7 @@ where
                             "l2.unlocked_replayed"
                         );
                         Ok::<u64, anyhow::Error>(value)
-                    } else if !book.expects(&unlocked.lock(), &keytag, unlocked.index(), now) {
+                    } else if !stubs.expects(&unlocked.lock(), &keytag, unlocked.index(), now) {
                         // NOTE: No error raised here, because it'll be raised below as the squash
                         // amount wouldn't match.
                         tracing::warn!(
@@ -284,7 +288,7 @@ where
 
                 // Synchronize again with the adaptor, in case there are now  more squashes to do.
                 // In most cases, this should simply hit the Complete case.
-                let extra = Box::pin(self.sync_tracked(res, and_confirm, book)).await?;
+                let extra = Box::pin(self.sync_tracked(res, and_confirm, stubs)).await?;
 
                 Ok(Synced {
                     squashed: squashed_unlockeds

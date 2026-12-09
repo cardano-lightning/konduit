@@ -21,7 +21,8 @@ pub fn commit_instruction(invoice: String) -> anyhow::Result<Vec<u8>> {
 /// Commits this stage of the pay flow through `/pay/{RAIL}/commit`.
 pub async fn commit<T: http_client::Transport, S: crate::signer::Signer>(
     l2: &crate::l2::Client<'_, T, S>,
-    book: &mut crate::book_keeper::BookKeeper,
+    stubs: &mut crate::stubs::Stubs,
+    save: &mut impl FnMut(&crate::stubs::StubChange) -> anyhow::Result<()>,
     lock: konduit_core::Lock,
     quote: &payment_quote::Response,
     instruction: Vec<u8>,
@@ -29,5 +30,5 @@ pub async fn commit<T: http_client::Transport, S: crate::signer::Signer>(
 where
     T::Error: Into<anyhow::Error>,
 {
-    l2.commit(book, RAIL, lock, quote, instruction).await
+    l2.commit(stubs, save, RAIL, lock, quote, instruction).await
 }

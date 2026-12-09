@@ -158,7 +158,7 @@ pub enum Event {
         #[n(3)]
         resolved: u64,
     },
-    /// The cheque book dropped the stub of a cheque never seen resolved.
+    /// The stub of a cheque never seen resolved was dropped.
     #[n(8)]
     TimedOut {
         #[n(0)]
@@ -199,7 +199,7 @@ pub struct History {
     /// Oldest first.
     #[n(1)]
     entries: Vec<Entry>,
-    /// Cheques committed and not yet seen resolved or refused, so a stub the book drops can be
+    /// Cheques committed and not yet seen resolved or refused, so a dropped stub can be
     /// told timed out. Survives a drain; bounded by the cheques out.
     #[n(2)]
     #[cfg_attr(feature = "serde", serde(default))]
@@ -243,12 +243,12 @@ impl History {
     }
 
     /// Records [`Event::TimedOut`] for each cheque committed and not seen resolved whose stub
-    /// the cheque book no longer has (`in_book` says false). Returns how many.
-    pub fn time_out(&mut self, at: Duration, in_book: impl Fn(&Lock) -> bool) -> usize {
+    /// the stubs no longer have (`in_stubs` says false). Returns how many.
+    pub fn time_out(&mut self, at: Duration, in_stubs: impl Fn(&Lock) -> bool) -> usize {
         let gone: Vec<(Lock, Keytag)> = self
             .pending
             .iter()
-            .filter(|(lock, _)| !in_book(lock))
+            .filter(|(lock, _)| !in_stubs(lock))
             .map(|(lock, keytag)| (*lock, keytag.clone()))
             .collect();
         for (lock, keytag) in &gone {
@@ -361,7 +361,7 @@ mod tests {
             },
         );
         history.drain();
-        // The book has dropped 1 and 2, kept 3. 1 was resolved: only 2 timed out.
+        // The stubs have dropped 1 and 2, kept 3. 1 was resolved: only 2 timed out.
         assert_eq!(history.time_out(at(3), |l| *l == Lock([3; 32])), 1);
         assert_eq!(
             history.entries()[0].event,

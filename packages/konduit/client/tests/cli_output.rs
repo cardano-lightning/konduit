@@ -19,7 +19,7 @@ fn run(args: &[&str]) -> std::process::Output {
         .current_dir(&dir)
         .env_clear()
         .env("KONDUIT_CLIENT_STATE__CACHE", dir.join("cache"))
-        .env("KONDUIT_CLIENT_STATE__CHEQUE_BOOK", dir.join("book"))
+        .env("KONDUIT_CLIENT_STATE__STUBS", dir.join("stubs"))
         .args(args)
         .output()
         .unwrap()
@@ -180,19 +180,19 @@ fn adaptor_info_does_not_touch_the_config() {
 #[test]
 fn state_files_by_extension() {
     let toml = format!(
-        "wallet_key = \"{KEY}\"\n[keys]\nme = \"{KEY}\"\n[state]\ncheque_book = \"s/book.toml\"\ncache = \"s/cache.json\"\nhistory = \"s/history.toml\"\n"
+        "wallet_key = \"{KEY}\"\n[keys]\nme = \"{KEY}\"\n[state]\nstubs = \"s/stubs.toml\"\ncache = \"s/cache.json\"\nhistory = \"s/history.toml\"\n"
     );
     let dir = fresh("state", Some(&toml));
     let out = run_in(&dir, &["state", "prune"]);
     assert!(out.status.success(), "{out:?}");
-    // The cheque book was opened: its journal sits beside it, whatever the book's format.
-    assert!(dir.join("s/book.toml.journal").exists());
+    // The stubs were opened: their journal sits beside them, whatever their format.
+    assert!(dir.join("s/stubs.toml.journal").exists());
 
     let out = run_in(&dir, &["state", "dump", "history", "--to", "toml"]);
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("next_seq = 0"), "{text}");
-    let out = run_in(&dir, &["state", "dump", "cheque-book", "--to", "json"]);
+    let out = run_in(&dir, &["state", "dump", "stubs", "--to", "json"]);
     assert!(out.status.success(), "{out:?}");
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(v["stubs"].is_object(), "{v}");

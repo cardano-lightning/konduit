@@ -6,11 +6,11 @@
 //! rewritten when the store is opened, folding the journal into it.
 //!
 //! Generic over the state `S` and its changes `C`, so the same store keeps the
-//! session state and the cheque book.
+//! session state and the stubs.
 //!
 //! The snapshot is in the format its path's extension names ([`state::Format`]). The journal
 //! is CBOR whatever the snapshot's format: it is internal and append-only, and folded into the
-//! snapshot on the next open. So `cheque-book.json` sits beside a `cheque-book.json.journal`
+//! snapshot on the next open. So `stubs.json` sits beside a `stubs.json.journal`
 //! of CBOR, and the JSON lags the journal until then; [`read`] replays it without writing.
 
 use crate::state::{self, Stored};

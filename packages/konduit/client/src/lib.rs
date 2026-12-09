@@ -1,9 +1,9 @@
-pub mod book_keeper;
 pub mod cache;
 pub mod history;
 pub mod keyring;
 pub mod session;
 pub mod signer;
+pub mod stubs;
 pub use adaptor::Adaptor;
 pub mod adaptor;
 

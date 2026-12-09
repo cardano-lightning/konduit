@@ -1,4 +1,4 @@
-//! The state files (`[state] cheque_book`, `cache`, `history`, `queue`) and their formats.
+//! The state files (`[state] stubs`, `cache`, `history`, `queue`) and their formats.
 //!
 //! A file's format follows its path's extension: `.json` and `.toml` are JSON and TOML (with
 //! the `human` feature; without it they are refused, never misread), anything else is CBOR, as
@@ -6,7 +6,7 @@
 
 use crate::{config, store};
 use anyhow::{Context, Result, bail};
-use konduit_client::{book_keeper::ChequeBook, cache::Cache, history::History};
+use konduit_client::{cache::Cache, history::History, stubs::Stubs};
 use konduit_tx2::Saved;
 use minicbor::{Decode, Encode};
 use serde::{Serialize, de::DeserializeOwned};
@@ -132,7 +132,7 @@ fn toml_range(value: &serde_json::Value, at: &mut String) -> Result<()> {
 pub enum StateCmd {
     /// Write a state file to stdout, in any format. Changes nothing.
     ///
-    /// The file as the client would load it: the cheque book with its journal replayed, a
+    /// The file as the client would load it: the stubs with their journal replayed, a
     /// missing file as empty. `--fmt` doesn't apply. CBOR is refused on a terminal.
     Dump {
         /// Which file, as `[state]` names it.
@@ -150,7 +150,7 @@ pub enum StateCmd {
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum Which {
-    ChequeBook,
+    Stubs,
     Cache,
     History,
     Queue,
@@ -170,9 +170,9 @@ pub fn dump_to(state: &config::State, which: Which, to: Format) -> Result<Vec<u8
 /// cache, which a session would drop).
 fn dump(state: &config::State, which: Which, to: Format) -> Result<Vec<u8>> {
     match which {
-        Which::ChequeBook => encode(
+        Which::Stubs => encode(
             to,
-            &store::read(&state.cheque_book, ChequeBook::default, ChequeBook::apply)?,
+            &store::read(&state.stubs, Stubs::default, Stubs::apply)?,
         ),
         Which::Cache => encode(to, &read::<Cache>(&state.cache)?),
         Which::History => encode(to, &read::<History>(&state.history)?),
@@ -221,9 +221,9 @@ mod tests {
             assert!(e.contains("`human` feature"), "{e}");
         }
         // Not misread as CBOR either: the store refuses before touching the file.
-        let path = dir("refuse").join("book.json");
+        let path = dir("refuse").join("stubs.json");
         fs::write(&path, "{}").unwrap();
-        let e = store::open(path, ChequeBook::default, ChequeBook::apply)
+        let e = store::open(path, Stubs::default, Stubs::apply)
             .err()
             .unwrap();
         assert!(format!("{e:#}").contains("`human` feature"), "{e:#}");
@@ -236,8 +236,8 @@ mod tests {
         use super::*;
         use cardano_sdk::Hash;
         use konduit_client::{
-            book_keeper::{BookKeeper, Stub},
             history::{Event, StageKind},
+            stubs::{Stub, StubChange},
         };
         use konduit_core::{Duration, Keytag, Lock};
 
@@ -271,10 +271,10 @@ mod tests {
             history
         }
 
-        fn book() -> ChequeBook {
-            let mut book = ChequeBook::default();
+        fn stubs() -> Stubs {
+            let mut stubs = Stubs::default();
             for n in 1..3 {
-                book.record(
+                stubs.record(
                     Lock([n; 32]),
                     Stub {
                         keytag: keytag(n),
@@ -283,7 +283,7 @@ mod tests {
                     },
                 );
             }
-            book
+            stubs
         }
 
         fn cbor<T: Stored>(value: &T) -> Vec<u8> {
@@ -315,11 +315,11 @@ mod tests {
 
         #[test]
         fn each_format_round_trips() {
-            let (h, b) = (history(10), book());
+            let (h, b) = (history(10), stubs());
             for format in [Format::Json, Format::Toml, Format::Cbor] {
                 let back: History = decode(format, &encode(format, &h).unwrap()).unwrap();
                 assert_eq!(back, h, "{format}");
-                let back: ChequeBook = decode(format, &encode(format, &b).unwrap()).unwrap();
+                let back: Stubs = decode(format, &encode(format, &b).unwrap()).unwrap();
                 assert_eq!(cbor(&back), cbor(&b), "{format}");
                 let back: Cache = decode(format, &encode(format, &Cache::default()).unwrap())
                     .unwrap_or_else(|e| panic!("{format}: {e:#}"));
@@ -341,40 +341,36 @@ mod tests {
             encode(Format::Cbor, &big).unwrap();
         }
 
-        /// The cheque book in each format, journal and all: what `open` appends, a fresh
+        /// The stubs in each format, journal and all: what `open` appends, a fresh
         /// `open` folds into the snapshot in the snapshot's own format.
         #[test]
-        fn the_cheque_book_keeps_its_format_and_its_journal() {
-            let d = dir("book");
-            for name in ["book.json", "book.toml", "book.cbor"] {
+        fn the_stubs_keep_their_format_and_their_journal() {
+            let d = dir("stubs");
+            for name in ["stubs.json", "stubs.toml", "stubs.cbor"] {
                 let path = d.join(name);
                 let format = Format::of(&path).unwrap();
-                let (b, append) =
-                    store::open(path.clone(), ChequeBook::default, ChequeBook::apply).unwrap();
-                let mut keeper = BookKeeper::new(b);
-                keeper.on_change(append);
-                keeper
-                    .record(
-                        Lock([9; 32]),
-                        Stub {
-                            keytag: keytag(9),
-                            index: 4,
-                            timeout: Duration::from_millis(1_800_000_000_000),
-                        },
-                    )
-                    .unwrap();
-                drop(keeper);
+                let (mut b, mut save) =
+                    store::open(path.clone(), Stubs::default, Stubs::apply).unwrap();
+                let stub = Stub {
+                    keytag: keytag(9),
+                    index: 4,
+                    timeout: Duration::from_millis(1_800_000_000_000),
+                };
+                let issue = StubChange::Issue {
+                    lock: Lock([9; 32]),
+                    stub,
+                };
+                b.commit(issue, &mut save).unwrap();
+                drop(save);
 
                 // Only journalled so far: `read` sees it, and writes nothing.
-                let seen: ChequeBook =
-                    store::read(&path, ChequeBook::default, ChequeBook::apply).unwrap();
+                let seen: Stubs = store::read(&path, Stubs::default, Stubs::apply).unwrap();
                 assert!(seen.get(&Lock([9; 32])).is_some(), "{name}");
                 assert!(!path.exists(), "{name}");
 
                 // A fresh open folds it in, in the path's format.
-                let (b, _) =
-                    store::open(path.clone(), ChequeBook::default, ChequeBook::apply).unwrap();
-                let on_disk: ChequeBook = decode(format, &fs::read(&path).unwrap()).unwrap();
+                let (b, _) = store::open(path.clone(), Stubs::default, Stubs::apply).unwrap();
+                let on_disk: Stubs = decode(format, &fs::read(&path).unwrap()).unwrap();
                 assert_eq!(cbor(&on_disk), cbor(&b), "{name}");
                 assert!(on_disk.get(&Lock([9; 32])).is_some(), "{name}");
             }

@@ -1,8 +1,8 @@
 use crate::{
     Adaptor, Connector, core, l1, l2,
     wasm::{
-        self, AdaptorInfo, ChannelOutput, Hash32, Invoice, Lock, Lockeds, NetworkId, Quote,
-        ShelleyAddress, SigningKey, Tag, Wallet,
+        self, AdaptorInfo, ChannelOutput, Hash32, Invoice, Lock, NetworkId, Quote, ShelleyAddress,
+        SigningKey, Stubs, Tag, Wallet,
     },
 };
 use anyhow::anyhow;
@@ -66,12 +66,12 @@ impl Konduit {
         client: l2::Client<'_>,
         _tag: &core::Tag, // FIXME : Why is this part of the signature
         squash_status: core::squash::Response,
-        lockeds: &mut Lockeds,
+        stubs: &mut Stubs,
     ) -> wasm::Result<SyncStatus> {
         let mut sync_status = SyncStatus {
             owed: 0,
             squashed: client
-                .sync(squash_status, true, lockeds.book())
+                .sync(squash_status, true, &stubs.stubs)
                 .await?
                 .into_iter()
                 .map(From::from)
@@ -297,12 +297,12 @@ impl Konduit {
 
     /// Synchronize the channel with the adaptor.
     #[wasm_bindgen(js_name = "syncChannel")]
-    pub async fn sync_channel(&self, lockeds: &mut Lockeds) -> wasm::Result<SyncStatus> {
+    pub async fn sync_channel(&self, stubs: &mut Stubs) -> wasm::Result<SyncStatus> {
         if let Some(tag) = self.adaptor.as_ref()?.tag() {
             tracing::debug!(%tag, "l2.sync");
             let client = self.l2_client()?;
             let squash_status = client.squash(core::SquashBody::default()).await?;
-            self.squash(client, tag, squash_status, lockeds).await
+            self.squash(client, tag, squash_status, stubs).await
         } else {
             tracing::debug!("l2.sync_no_tag");
             Ok(SyncStatus::default())
@@ -315,7 +315,7 @@ impl Konduit {
         &self,
         invoice: &Invoice,
         quote: &Quote,
-        lockeds: &mut Lockeds,
+        stubs: &mut Stubs,
     ) -> wasm::Result<SyncStatus> {
         if let Some(tag) = self.adaptor.as_ref()?.tag() {
             tracing::debug!(%tag, "l2.pay");
@@ -328,7 +328,8 @@ impl Konduit {
             }
             let outcome = client
                 .commit(
-                    lockeds.keeper(),
+                    &mut stubs.stubs,
+                    &mut stubs.save,
                     RESERVED_NAME,
                     invoice.lock,
                     quote,
@@ -339,7 +340,7 @@ impl Konduit {
             tracing::debug!("l2.paid");
             // Resolved or pending, the inbound leg is settled by squash.
             let squash_status = client.squash_status().await?;
-            self.squash(client, tag, squash_status, lockeds).await
+            self.squash(client, tag, squash_status, stubs).await
         } else {
             Err(anyhow!("pay: no tag set; is the channel open?").into())
         }

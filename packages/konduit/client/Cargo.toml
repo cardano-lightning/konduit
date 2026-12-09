@@ -19,8 +19,13 @@ doc = false
 required-features = ["cli"]
 
 [features]
-# Serialisable cheque book, for callers that persist it.
-serde = ["dep:serde", "konduit-core/serde", "cardano-sdk/serde"]
+# Serialisable stubs and views, for callers that persist or show them.
+serde = [
+  "dep:serde",
+  "konduit-core/serde",
+  "konduit-tx2/serde",
+  "cardano-sdk/serde",
+]
 default = ["cli", "human"]
 # JSON and TOML state files (by extension) beside CBOR, in the executable.
 human = ["serde", "serde_json", "dep:toml"]
@@ -30,7 +35,6 @@ cli = [
   "dep:konduit-config",
   "dep:konduit-build-info",
   "dep:konduit-telemetry",
-  "konduit-tx2/serde",
   "dep:tokio",
   "http-client/reqwest",
   "serde_json",

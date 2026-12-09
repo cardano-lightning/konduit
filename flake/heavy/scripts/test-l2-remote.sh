@@ -5,7 +5,7 @@
 #
 # Run from anywhere; needs the tunnels up and the channels open (setup-remote-channels.sh).
 # Pays from the consumer's client dir (.run/client, written by write-client-config.sh if
-# missing), on its Opened channel tagged $CONSUMER_TAG; its state (cheque book, cache,
+# missing), on its Opened channel tagged $CONSUMER_TAG; its state (stubs, cache,
 # history) is the client dir's, as for a demo.
 #   flake/heavy/scripts/test-l2-remote.sh [--no-bln] [--no-cln]
 # Overrides: GATEWAY=http://127.0.0.1:5663 MERCHANT=http://127.0.0.1:5664,

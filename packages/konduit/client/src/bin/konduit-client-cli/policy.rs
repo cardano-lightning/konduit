@@ -23,7 +23,7 @@ pub enum Squash {
     #[default]
     Manual,
     /// A payment squashes first (the null squash, or what the adaptor proposes); proposals are
-    /// signed (only ever cheques the book shows we signed).
+    /// signed (only ever cheques the stubs show we signed).
     Auto,
 }
 

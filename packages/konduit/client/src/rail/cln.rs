@@ -67,7 +67,8 @@ pub fn ensure_unexpired(invoice: &invoice::Response) -> anyhow::Result<()> {
 /// Commits this stage of the pay flow through `/pay/{rail}/commit`.
 pub async fn commit<T: Transport, S: crate::signer::Signer>(
     l2: &crate::l2::Client<'_, T, S>,
-    book: &mut crate::book_keeper::BookKeeper,
+    stubs: &mut crate::stubs::Stubs,
+    save: &mut impl FnMut(&crate::stubs::StubChange) -> anyhow::Result<()>,
     rail: &str,
     invoice: &invoice::Response,
     quote: &payment_quote::Response,
@@ -78,6 +79,6 @@ where
 {
     ensure_unexpired(invoice)?;
 
-    l2.commit(book, rail, invoice.lock, quote, instruction)
+    l2.commit(stubs, save, rail, invoice.lock, quote, instruction)
         .await
 }

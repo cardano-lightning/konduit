@@ -5,7 +5,8 @@ Updated: 2026-12-08, branch `subbitify` (HEAD `aeef430`). Focus: a demo-ready
 Porting subbit's ideas: `docs/notes/subbit-port-scope.md`. How to run the client against pc's
 devnet: `docs/notes/test-against-remote-process-compose.md`.
 
-**Client R3 (2026-12-09), fewer representations: done, not yet run live: `docs/notes/client-r3.md`.**
+**Client R3 (2026-12-09), fewer representations: done, not yet run live: `docs/notes/client-r3.md`.
+After it: lock/channel fixes (`b14e89a`) and the cheque book renamed `Stubs` (`proposal-stubs.md`).**
 
 **The CLI works end to end** (Wave 8 live run, Verification): open, cln and bln payments,
 close, end, by hand. Before a demo: open a gateway→merchant channel (Concerns), or cln quotes
@@ -42,7 +43,7 @@ All of it passed a live run on pc's devnet at `f1b0da0`, server claims and `l1 t
 ## Done
 
 - `konduit-client` lib split from its CLI; JSON-by-default CLI output with output-contract
-  tests. Cheque book tracking, so a lock is never reused for a different cheque. L1 channel
+  tests. Stubs of signed cheques, so a lock is never reused for a different cheque. L1 channel
   owner decoupled from the fee/collateral wallet. Payment endpoint is `/commit`.
 - Signature checks reject what the chain (libsodium) rejects: small-order `R` or key,
   non-canonical key (scope doc, "Progress", A).
@@ -117,3 +118,7 @@ tests and clippy.
   until one is opened; consumer `@w8b` Opened (null squash at index 0), `@w8` ended.
 - **Saved state:** the wasm `Lockeds` format changed (now a `ChequeBook`); books saved by older
   builds won't load.
+- **Renamed (2026-12-09):** the cheque book is now `Stubs`: wasm `Lockeds` is `Stubs` (same
+  bytes), and the client's `[state] cheque_book` / `.konduit/cheque-book.cbor` /
+  `state dump cheque-book` are `stubs` / `.konduit/stubs.cbor` / `state dump stubs`. Move an
+  existing `cheque-book.cbor` and its `.journal` by hand; the old name is not read.
