@@ -135,9 +135,9 @@ $K status       # repeat until the channel shows l1.stage "Opened" and l2_status
 $K l2 cln --payee http://127.0.0.1:5664 --amount 1000     # pay the merchant through the gateway
 $K l2 bln --invoice "$($INVOICE 300)" --amount 1000000    # pay a 300 sat Lightning invoice
 $K status                                                  # squash amount and spendable moved
-$K l1 close --channel tag:@demo && $K l1 submit
+$K l1 close --channel @demo && $K l1 submit
 $K status       # step.action / step.ready / step.after_ms: which step comes next, and when (an estimate)
-$K l1 end --channel tag:@demo && $K l1 submit           # Responded: end; Closed: `l1 elapse` once the period is up
+$K l1 end --channel @demo && $K l1 submit           # Responded: end; Closed: `l1 elapse` once the period is up
 ```
 
 - `l2 bln --amount` is the principal in lovelace before fees, and is required: too little is
@@ -153,7 +153,7 @@ $K l1 end --channel tag:@demo && $K l1 submit           # Responded: end; Closed
 - The gateway responds to a close at once (seen live: `Responded` right after `l1 close`), so
   the next step is usually `l1 end`, not `l1 elapse`.
 - More than one open channel (say `@consumer-gateway` from a full setup run) means L2 commands
-  and `l1 close` need `--channel tag:@demo`, or `--channel <keytag prefix>`. `tag:` matches
+  and `l1 close` need `--channel @demo` (a tag, `@text` or hex, or a whole keytag). A tag matches
   closed channels too, so a second demo on the same key wants a new tag (`@demo2`).
 
 ### Nothing implicit: prompts, `-y` and `[policy]`
@@ -184,15 +184,18 @@ it, unless `-y` or a `[policy]` setting allows it. Errors are one line, exit 1 (
 
 ### Commands that went
 
-| was                              | now                                                        |
-| -------------------------------- | ---------------------------------------------------------- |
-| `sync`, `l2 info`                | `adaptor info [name]`                                      |
-| `cache show`, `cache log`        | `state dump cache\|history --to json`                      |
-| `cache gc`                       | `state prune --older-than-days N`                          |
-| `l1 channels`                    | `status` (lists our channels; `select` settles an adaptor) |
-| `l2 pay`                         | `l2 cln` / `l2 bln`                                        |
-| `l1 step`                        | `l1 elapse\|end\|expire --channel …`, then `l1 submit`     |
-| `l1 open\|add\|close` submitting | they queue; `l1 submit` sends (`l1 queue` to look first)   |
+| was                              | now                                                      |
+| -------------------------------- | -------------------------------------------------------- |
+| `sync`, `l2 info`                | `adaptor info [name]`                                    |
+| `cache show`, `cache log`        | `state dump cache\|history --to json`                    |
+| `cache gc`                       | `state prune --older-than-days N`                        |
+| `l1 channels`                    | `status` (lists our channels)                            |
+| `l2 pay`                         | `l2 cln` / `l2 bln`                                      |
+| `l1 step`                        | `l1 elapse\|end\|expire --channel …`, then `l1 submit`   |
+| `l1 open\|add\|close` submitting | they queue; `l1 submit` sends (`l1 queue` to look first) |
+| `init`, `adaptor add\|del\|list` | edit the TOML (`write-client-config.sh` writes one)      |
+| `select`                         | none: a channel's adaptor is the named one with its key  |
+| `l2 quote`                       | the quote shows in `l2 cln\|bln` (and its prompt)        |
 
 The cache is recoverable, the rest is not:
 

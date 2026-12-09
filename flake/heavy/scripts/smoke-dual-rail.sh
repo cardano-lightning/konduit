@@ -188,8 +188,8 @@ fi
 # ({"Success": "<hex>"} or "Pending").
 pay() {
   local out
-  # tag: matches any consumer channel with that tag; ambiguous if an older one was closed.
-  out="$(client consumer -y l2 "$@" --channel "tag:$KONDUIT_CONSUMER_GATEWAY_TAG" 2>&1)" \
+  # A tag matches any consumer channel with it; ambiguous if an older one was closed.
+  out="$(client consumer -y l2 "$@" --channel "$KONDUIT_CONSUMER_GATEWAY_TAG" 2>&1)" \
     || { say "$out"; fail "konduit-client l2 $1 failed"; }
   say "$out"
   secret="$(grep -o '"Success": *"[0-9a-f]\{64\}"' <<< "$out" | grep -o '[0-9a-f]\{64\}' | head -n1 || true)"

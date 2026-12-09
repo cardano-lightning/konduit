@@ -30,8 +30,8 @@ case $B in /*) ;; *) B=$ROOT/$B ;; esac
 squash() { # role, client dir, tag
   echo "null squash @$3"
   [ -f "$2/konduit-client.toml" ] || flake/heavy/scripts/write-client-config.sh "$1" "$2"
-  # tag: matches any of our channels with that tag; ambiguous if an older one was closed.
-  (cd "$2" && "$B" -y l2 squash --channel "tag:@$3")
+  # A tag matches any of our channels with it; ambiguous if an older one was closed.
+  (cd "$2" && "$B" -y l2 squash --channel "@$3")
 }
 
 squash consumer "$RUN/client" consumer-gateway

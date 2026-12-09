@@ -9,7 +9,7 @@
 # history) is the client dir's, as for a demo.
 #   flake/heavy/scripts/test-l2-remote.sh [--no-bln] [--no-cln]
 # Overrides: GATEWAY=http://127.0.0.1:5663 MERCHANT=http://127.0.0.1:5664,
-# CONSUMER_DIR (client dir), CONSUMER_TAG (hex or @text, default @consumer-gateway),
+# CONSUMER_DIR (client dir), CONSUMER_TAG (@text, or hex if not printable; default @consumer-gateway),
 # CLN_AMOUNT (default 1000), BLN_SATS (default 300), BLN_AMOUNT (lovelace principal for the
 # bln invoice, default 1000000: enough for 300 sat at the devnet's FX, seen live 2026-12-08).
 set -euo pipefail
@@ -58,12 +58,8 @@ B=$ROOT/target/debug/konduit-client-cli
 client() { (cd "$CONSUMER_DIR" && "$B" "$@"); }
 client l2 --help | grep -q bln || fail "built binary has no bln subcommand"
 
-case $CONSUMER_TAG in
-  @*) TAG_HEX=$(printf %s "${CONSUMER_TAG#@}" | xxd -p | tr -d '\n') ;;
-  *) TAG_HEX=$(printf %s "$CONSUMER_TAG" | tr 'A-F' 'a-f') ;;
-esac
-channel() { # the Opened consumer channel with our tag, as `status` shows it
-  client status | jq -c --arg t "$TAG_HEX" \
+channel() { # the Opened consumer channel with our tag (`@text` or hex, as `status` shows it)
+  client status | jq -c --arg t "$CONSUMER_TAG" \
     'first(.channels[] | select(.key == "consumer" and .tag == $t and .l1.stage == "Opened")) // empty'
 }
 

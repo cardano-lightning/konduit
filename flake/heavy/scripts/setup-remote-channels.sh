@@ -22,7 +22,8 @@
 #
 # Overrides: GATEWAY, MERCHANT, KUPO (urls), NODE_SOCKET, CONFIGS (dir holding
 # .env.{consumer,gateway} from the dev host), CONSUMER_DIR, GATEWAY_DIR (client dirs),
-# CONSUMER_TAG, GATEWAY_TAG (hex or @text), CHANNEL_LOVELACE (default 10000000).
+# CONSUMER_TAG, GATEWAY_TAG (@text, or lowercase hex for a tag that is not printable text:
+# `status` shows a tag so), CHANNEL_LOVELACE (default 10000000).
 set -euo pipefail
 
 GATEWAY_ONLY=
@@ -62,14 +63,7 @@ B=$ROOT/target/debug/konduit-client-cli
 
 # $1 = dir, rest = command; run from the client dir (it reads konduit-client.toml there).
 cli() { (cd "$1" && "$B" -y "${@:2}"); }
-# Tag as the hex `status` shows: @text is the text's bytes, hex is lowercased.
-tag_hex() {
-  case $1 in
-    @*) printf %s "${1#@}" | xxd -p | tr -d '\n' ;;
-    *) printf %s "$1" | tr 'A-F' 'a-f' ;;
-  esac
-}
-# $1 = dir, $2 = key name, $3 = tag hex: the Opened channel's status entry, or nothing.
+# $1 = dir, $2 = key name, $3 = tag (`@text`, or hex if not printable, as `status` shows it): the Opened channel's status entry, or nothing.
 channel() {
   cli "$1" status | jq -c --arg k "$2" --arg t "$3" \
     'first(.channels[] | select(.key == $k and .tag == $t and .l1.stage == "Opened")) // empty'
@@ -83,24 +77,23 @@ any_channel() {
 }
 
 ensure() { # role, client dir, tag, adaptor name
-  local role=$1 dir=$2 tag=$3 adaptor=$4 hex ch st
-  hex=$(tag_hex "$tag")
+  local role=$1 dir=$2 tag=$3 adaptor=$4 ch st
   step "$role -> $adaptor, tag $tag"
   [ -f "$dir/konduit-client.toml" ] || flake/heavy/scripts/write-client-config.sh "$role" "$dir"
-  ch=$(channel "$dir" "$role" "$hex")
+  ch=$(channel "$dir" "$role" "$tag")
   # The gateway pays over whichever channel it has with the merchant: any tag will do.
   if [ -z "$ch" ] && [ "$role" = gateway ]; then
     ch=$(any_channel "$dir" "$role" "$adaptor")
-    [ -n "$ch" ] && hex=$(jq -r .tag <<<"$ch")
+    [ -n "$ch" ] && tag=$(jq -r .tag <<<"$ch")
   fi
   if [ -n "$ch" ]; then
-    echo "already open (tag $(jq -r '.tag_text // .tag' <<<"$ch"))"
+    echo "already open (tag $(jq -r .tag <<<"$ch"))"
   else
     cli "$dir" l1 open --key "$role" --tag "$tag" --adaptor "$adaptor" "$CHANNEL_LOVELACE" \
       || fail "$tag: queueing the open failed"
     cli "$dir" l1 submit || fail "$tag: open failed"
     for _ in $(seq 60); do
-      ch=$(channel "$dir" "$role" "$hex")
+      ch=$(channel "$dir" "$role" "$tag")
       [ -n "$ch" ] && break
       sleep 2
     done
@@ -112,14 +105,14 @@ ensure() { # role, client dir, tag, adaptor name
     st=$(jq -r .l2_status <<<"$ch")
     [ "$st" != not_seen ] && break
     sleep 2
-    ch=$(channel "$dir" "$role" "$hex")
+    ch=$(channel "$dir" "$role" "$tag")
   done
   # The gateway server adopts its channel and sends the null squash itself (each index sync).
   if [ "$role" = gateway ]; then
     for _ in $(seq 30); do
       [ "$st" = fetched ] && break
       sleep 2
-      ch=$(channel "$dir" "$role" "$hex")
+      ch=$(channel "$dir" "$role" "$tag")
       st=$(jq -r .l2_status <<<"$ch")
     done
     [ "$st" = fetched ] || fail "$tag: the gateway server hasn't adopted it after 1 min (l2_status $st; is it running this branch?)"
@@ -128,7 +121,7 @@ ensure() { # role, client dir, tag, adaptor name
   fi
   case $st in
     no_squash)
-      # By keytag: `tag:` would also match a closed channel with the same tag.
+      # By keytag: the tag would also match a closed channel with the same tag.
       cli "$dir" l2 squash --channel "$(jq -r .keytag <<<"$ch")" >/dev/null \
         || fail "$tag: null squash failed"
       echo "null squash sent"
