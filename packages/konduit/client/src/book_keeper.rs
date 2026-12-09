@@ -163,14 +163,6 @@ impl ChequeBook {
             }
         }
     }
-
-    /// Rebuilds a book from a snapshot and the changes made since.
-    pub fn replay<'a>(snapshot: Self, changes: impl IntoIterator<Item = &'a BookChange>) -> Self {
-        changes.into_iter().fold(snapshot, |mut book, change| {
-            book.apply(change);
-            book
-        })
-    }
 }
 
 type OnChange = Box<dyn FnMut(&BookChange) -> Result<()>>;
@@ -213,10 +205,6 @@ impl BookKeeper {
     /// Now and then, save a snapshot (`minicbor::to_vec(&*keeper)`) and start the log afresh.
     pub fn on_change(&mut self, f: impl FnMut(&BookChange) -> Result<()> + 'static) {
         self.on_change = Some(Box::new(f));
-    }
-
-    pub fn into_book(self) -> ChequeBook {
-        self.book
     }
 
     pub fn record(&mut self, lock: Lock, stub: Stub) -> Result<()> {
@@ -309,10 +297,8 @@ mod tests {
         keeper.gc(Duration::from_millis(5000)).unwrap();
         assert_eq!(saved.borrow().len(), 2);
 
-        let rebuilt = ChequeBook::replay(
-            ChequeBook::new(Duration::from_millis(0)),
-            saved.borrow().iter(),
-        );
+        let mut rebuilt = ChequeBook::new(Duration::from_millis(0));
+        saved.borrow().iter().for_each(|c| rebuilt.apply(c));
         assert_eq!(
             minicbor::to_vec(&rebuilt).unwrap(),
             minicbor::to_vec(&*keeper).unwrap()

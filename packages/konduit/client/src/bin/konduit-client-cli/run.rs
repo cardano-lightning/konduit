@@ -571,7 +571,7 @@ impl Ctx {
         let (ask, payment, check): (Ask, Payment, Check) = match cmd {
             L2Cmd::Squash { .. } => {
                 return out(Squashed {
-                    squash: self.squash(&mut s, &on).await?,
+                    squash: self.squash(&mut s, &on, true).await?,
                     channel,
                 });
             }
@@ -646,7 +646,7 @@ impl Ctx {
         check: impl FnOnce() -> anyhow::Result<()>,
     ) -> Result<(quote::Response, commit::Response, SquashOutcome)> {
         if self.yes || self.policy.squash() == Verdict::Accept {
-            self.squash(s, on).await?;
+            self.squash(s, on, true).await?;
         }
         let quote = s
             .quote(&on.keytag, payment.rail, payment.amount, payment.quote)
@@ -664,7 +664,7 @@ impl Ctx {
             )
             .await
             .map_err(|e| on.fail(e))?;
-        let squash = self.settle(s, on).await?;
+        let squash = self.squash(s, on, false).await?;
         Ok((quote, outcome, squash))
     }
 
@@ -688,49 +688,38 @@ impl Ctx {
         }
     }
 
-    /// `l2 squash`: sends the null squash (changing nothing if the adaptor holds a later one),
-    /// then signs what the adaptor proposes, if anything, as [`Self::confirm_squash`] allows.
-    /// What was signed, either, is the outcome.
-    async fn squash(&self, s: &mut Kept<Offline>, on: &On) -> Result<SquashOutcome> {
-        let (status, null) = s.null_squash(&on.keytag).await.map_err(|e| on.fail(e))?;
-        let and_confirm = self.confirm_squash(&on.adaptor, &status)?;
-        let signed = s
-            .apply_squash(&on.keytag, status, and_confirm)
-            .await
-            .map_err(|e| on.fail(e))?;
-        Ok(match signed {
-            SquashOutcome::Unchanged => null,
-            signed => signed,
-        })
-    }
-
-    /// Whether to sign the squash `status` proposes: nothing to sign is no; `-y`, the policy or the user
-    /// says yes; a no is [`Error::Declined`].
-    fn confirm_squash(&self, adaptor: &str, status: &squash::Response) -> Result<bool> {
-        let squash::Response::Incomplete(proposal) = status else {
-            return Ok(false);
+    /// Squashes (`null_first`: sending the null squash first, as `l2 squash` and a payment's
+    /// opening do), signing what the adaptor proposes only if there is something to sign and
+    /// `-y`, the policy or the user says yes; a no is [`Error::Declined`]. A pending payment's
+    /// secret arrives this way, as an unlocked cheque.
+    async fn squash(
+        &self,
+        s: &mut Kept<Offline>,
+        on: &On,
+        null_first: bool,
+    ) -> Result<SquashOutcome> {
+        let confirm = |status: &squash::Response| -> anyhow::Result<bool> {
+            let squash::Response::Incomplete(proposal) = status else {
+                return Ok(false);
+            };
+            if !l2::needs_squash(status) {
+                return Ok(false);
+            }
+            if self.yes
+                || self.policy.squash() == Verdict::Accept
+                || prompt::ask(&SquashOffer::new(&on.adaptor, proposal), "Sign squash?")?
+            {
+                Ok(true)
+            } else {
+                Err(Error::Declined("signed").into())
+            }
         };
-        if !l2::needs_squash(status) {
-            return Ok(false);
-        }
-        if self.yes
-            || self.policy.squash() == Verdict::Accept
-            || prompt::ask(&SquashOffer::new(adaptor, proposal), "Sign squash?")?
-        {
-            Ok(true)
-        } else {
-            Err(Error::Declined("signed"))
-        }
-    }
-
-    /// Squashes what the adaptor now holds for us, asking first if there is something to
-    /// sign. A pending payment's secret arrives this way, as an unlocked cheque.
-    async fn settle(&self, s: &mut Kept<Offline>, on: &On) -> Result<SquashOutcome> {
-        let status = s.squash_status(&on.keytag).await.map_err(|e| on.fail(e))?;
-        let and_confirm = self.confirm_squash(&on.adaptor, &status)?;
-        s.apply_squash(&on.keytag, status, and_confirm)
+        s.squash(&on.keytag, null_first, confirm)
             .await
-            .map_err(|e| on.fail(e))
+            .map_err(|e| match e.downcast::<Error>() {
+                Ok(e) => e,
+                Err(e) => on.fail(e),
+            })
     }
 
     // ---- status -----------------------------------------------------------
@@ -800,7 +789,7 @@ impl Ctx {
                 Err(NoAdaptor::Several { .. }) => status::L2Status::AdaptorAmbiguous,
                 Err(_) => status::L2Status::AdaptorUnknown,
                 Ok(name) if !adaptors[&name].reachable => status::L2Status::AdaptorUnreachable,
-                Ok(_) => match s.observe_l2(&keytag).await {
+                Ok(_) => match s.squash_status(&keytag).await {
                     Ok(_) => status::L2Status::Fetched,
                     Err(e) => match adaptor::Error::of(&e) {
                         Some(adaptor::Error::NoChannel) => status::L2Status::NotSeen,
