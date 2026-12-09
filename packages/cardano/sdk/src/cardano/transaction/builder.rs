@@ -550,10 +550,10 @@ fn dump_tx_context(tx_id: &Hash<32>, serialized_tx: &[u8], inputs: &[uplc::tx::R
 #[cfg(test)]
 mod tests {
     use crate::{
-        Address, ChangeStrategy, Hash, Input, Output, PlutusData, PlutusScript, PlutusVersion,
-        ProtocolParameters, SlotBound, Transaction, address, address::kind::*, address_test,
-        assets, cbor::ToCbor, hash, input, key_credential, output, plutus_data, plutus_script,
-        script_credential, value,
+        Address, ChangeStrategy, Credential, Hash, Input, Output, PlutusData, PlutusScript,
+        PlutusVersion, ProtocolParameters, SlotBound, Transaction, address, address::kind::*,
+        address_test, assets, cbor::ToCbor, hash, input, key_credential, output, plutus_data,
+        plutus_script, script_credential, value,
     };
     use indoc::indoc;
     use std::{cell::LazyCell, collections::BTreeMap, sync::LazyLock};
@@ -945,6 +945,93 @@ mod tests {
             "84a700d9010283825820036fd8d808d4a87737cbb0ed1e61b08ce753323e94fc118c5eefabee6a8e04a5008258208d56891b4638203175c488e19d630bfbc8af285353aeeb1053d54a3c371b7a4001825820daf0cc4081f33acb6b8c9c9d3926301e78f5877ed122cd79e190b59281993e15000181a20058390082c1729d5fd44124a6ae72bcdb86b6e827aac6a74301e4003c092e6f4af57b0c9ff6ca5218967d1e7a3f572d7cd277d73468d3b2fca56572011a00aab370021a0002b1ef0b582086726de405d16f8291c4a2f9de590a392e06ec1f81e140e3a3fcd9c8dccb445f0dd90102818258208d56891b4638203175c488e19d630bfbc8af285353aeeb1053d54a3c371b7a400110a20058390082c1729d5fd44124a6ae72bcdb86b6e827aac6a74301e4003c092e6f4af57b0c9ff6ca5218967d1e7a3f572d7cd277d73468d3b2fca56572011a004f245b111a00040ae7a105a18200028280821906411a0004d2f5f5f6",
             "unpublish_script no longer matches expected bytes."
         );
+    }
+
+    /// The evaluator must cost scripts with the cost model in the protocol parameters, not with
+    /// its own built-in one: changing a coefficient of a builtin the script runs must change the
+    /// declared execution units, not just the script integrity hash.
+    #[test]
+    fn evaluation_uses_the_supplied_cost_model() {
+        use uplc::machine::cost_model::ParamName;
+
+        // A V3 validator that calls `equalsByteString` once, on two equal 2-byte strings.
+        let script = PlutusScript::new(
+            PlutusVersion::V3,
+            uplc::parser::program(
+                "(program 1.1.0
+                   (lam ctx
+                     (force [ [ [ (force (builtin ifThenElse))
+                                  [ [ (builtin equalsByteString) (con bytestring #0102) ]
+                                    (con bytestring #0102) ] ]
+                                (delay (con unit ())) ]
+                              (delay (error)) ])))",
+            )
+            .unwrap()
+            .to_debruijn()
+            .unwrap()
+            .to_cbor()
+            .unwrap(),
+        );
+        let script_address = Address::from(address_test!(Credential::from_script(
+            Hash::<28>::from(&script)
+        )));
+        let user_address = Address::from(address_test!(key_credential!(
+            "00000000000000000000000000000000000000000000000000000000"
+        )));
+        let script_utxo = (
+            Input::new(Hash::<32>::new([0; 32]), 0),
+            Output::new(script_address, value!(5_000_000))
+                .with_datum(PlutusData::list::<PlutusData>([])),
+        );
+        let user_utxo = (
+            Input::new(Hash::<32>::new([1; 32]), 0),
+            Output::new(user_address.clone(), value!(5_000_000)),
+        );
+        let resolved_inputs = BTreeMap::from([script_utxo.clone(), user_utxo.clone()]);
+
+        let spend = |params: &ProtocolParameters| {
+            let tx = Transaction::build(params, &resolved_inputs, |tx| {
+                tx.with_inputs(vec![
+                    (
+                        script_utxo.0.clone(),
+                        Some(PlutusData::list::<PlutusData>([])),
+                    ),
+                    (user_utxo.0.clone(), None),
+                ])
+                .with_collaterals(vec![user_utxo.0.clone()])
+                .with_plutus_scripts(vec![script.clone()])
+                .with_change_strategy(ChangeStrategy::as_last_output(user_address.clone()))
+                .ok()
+            })
+            .unwrap_or_else(|e| panic!("{e:?}"));
+            let units = match tx.inner.transaction_witness_set.redeemer.as_ref() {
+                Some(crate::pallas::Redeemers::Map(kv)) => kv
+                    .iter()
+                    .map(|(_, v)| (v.ex_units.mem, v.ex_units.steps))
+                    .collect::<Vec<_>>(),
+                _ => vec![],
+            };
+            (units, tx.script_integrity_hash_())
+        };
+
+        let params = ProtocolParameters::preprod();
+        let (before, before_hash) = spend(&params);
+
+        // Equal-length arguments cost `intercept + slope * size`: bumping the intercept adds
+        // exactly that much cpu to the one call.
+        let intercept = ParamName::V3
+            .iter()
+            .position(|p| *p == ParamName::EqualsByteString_cpu_arguments_intercept)
+            .unwrap();
+        let mut cost_model = params.plutus_v3_cost_model().clone();
+        cost_model[intercept] += 1_000;
+        let (after, after_hash) = spend(&params.clone().with_plutus_v3_cost_model(cost_model));
+
+        assert_eq!(before.len(), 1);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].0, before[0].0, "mem");
+        assert_eq!(after[0].1, before[0].1 + 1_000, "cpu");
+        assert_ne!(after_hash, before_hash);
     }
 
     /// This test confirms that when a script fails and log leve is info, then the `dump_tx_context`
