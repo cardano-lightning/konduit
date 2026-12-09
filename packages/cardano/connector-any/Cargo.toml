@@ -1,0 +1,27 @@
+[package]
+name = "cardano-connector-any"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+rust-version.workspace = true
+
+[features]
+utxorpc = ["dep:cardano-connector-utxorpc", "cardano-sdk/serde"]
+# The node-backed backends (node, kupo-node): native-only transports.
+node = ["dep:cardano-connector-node", "dep:cardano-connector-kupo-node"]
+
+[dependencies]
+anyhow.workspace = true
+cardano-connector.workspace = true
+cardano-connector-direct.workspace = true
+cardano-connector-kupo-node = { workspace = true, optional = true }
+cardano-connector-node = { workspace = true, optional = true }
+cardano-connector-utxorpc = { workspace = true, optional = true }
+cardano-sdk.workspace = true
+konduit-config.workspace = true
+serde = { workspace = true, features = ["derive"] }

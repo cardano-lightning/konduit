@@ -32,7 +32,7 @@ pub enum Connector {
 
 impl Connector {
     pub async fn connector(&self) -> anyhow::Result<crate::connector::Connector> {
-        crate::connector::Connector::from_config(self).await
+        crate::connector::from_config(self).await
     }
 
     pub fn network(&self) -> Network {

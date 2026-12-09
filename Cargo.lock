@@ -843,6 +843,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cardano-connector-any"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "cardano-connector",
+ "cardano-connector-direct",
+ "cardano-connector-kupo-node",
+ "cardano-connector-node",
+ "cardano-connector-utxorpc",
+ "cardano-sdk",
+ "konduit-config",
+ "serde",
+]
+
+[[package]]
 name = "cardano-connector-client"
 version = "0.0.0"
 dependencies = [
@@ -2567,6 +2582,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "cardano-connector",
+ "cardano-connector-any",
  "cardano-connector-direct",
  "cardano-connector-kupo-node",
  "cardano-connector-node",
@@ -2595,9 +2611,7 @@ dependencies = [
  "bln-rail",
  "bln-sdk",
  "cardano-connector",
- "cardano-connector-direct",
- "cardano-connector-kupo-node",
- "cardano-connector-node",
+ "cardano-connector-any",
  "cardano-sdk",
  "cardano-wallet",
  "clap",
@@ -2737,10 +2751,7 @@ dependencies = [
  "bln-client",
  "bln-rail",
  "cardano-connector",
- "cardano-connector-direct",
- "cardano-connector-kupo-node",
- "cardano-connector-node",
- "cardano-connector-utxorpc",
+ "cardano-connector-any",
  "cardano-sdk",
  "clap",
  "cln-dto",
