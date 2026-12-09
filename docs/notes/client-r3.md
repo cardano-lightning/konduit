@@ -35,29 +35,29 @@ konduit-client --all-features --all-targets -- -D warnings`, commit (title only)
 
 Each: status in brackets.
 
-- **R3a Adaptor by key** (was R1d) [todo]. A channel's adaptor is the named adaptor whose
+- **R3a Adaptor by key** (was R1d) [done, `ecfdbd0`]. A channel's adaptor is the named adaptor whose
   `/info` key matches the chain's. Two names with one key: an error. Session takes
   `name → url`. Gone: lib `config::Config`, `Resolution`, `Snapshot.adaptor`,
   `Cache::{providers, resolve, forget}`, `Session::select`, the `select` command, CLI
   `serving`.
-- **R3b Config writes, small CLI cuts** (was R1e, R1f) [todo]. Gone: `init`, `adaptor list`,
+- **R3b Config writes, small CLI cuts** (was R1e, R1f) [done, `ecfdbd0`]. Gone: `init`, `adaptor list`,
   `adaptor add`, `adaptor del`, `edit.rs`, `toml_edit`; `l2 quote`; `--channel` by keytag
   prefix (`--channel` takes a tag, `@text` or hex, or a whole keytag: one matcher, shared
   with `unqueue`); `adaptor_by`'s url form.
-- **R3c One renderer** [todo]. Commands return typed `Serialize` values; `render` normalises
+- **R3c One renderer** [done, `ecfdbd0`]. Commands return typed `Serialize` values; `render` normalises
   once (`readable`) and prints json, or text by one generic walk of the value (field
   conventions: lovelace fields as ada, `*_at_ms` as UTC, other `*_ms` as spans). Gone: every
   `Display` on outputs, `Status::text_at`, `step_text`, `Preview`'s Display, `quote_text`,
   `offer`, `squash_offer` (prompts render the same value). The `Output` enum becomes a value.
-- **R3d One channel shape in outputs** [todo]. `status::Channel` = `ChannelRef` (flattened) +
+- **R3d One channel shape in outputs** [done, `ecfdbd0`]. `status::Channel` = `ChannelRef` (flattened) +
   l1/l2/step; `tag_text` and the second tag go.
-- **R3e Narrow `Session`** [todo]. L2: `quote`, `commit`, `squash_status` (also records what
+- **R3e Narrow `Session`** [done, `d452152`]. L2: `quote`, `commit`, `squash_status` (also records what
   it saw), `squash(keytag, null_first, confirm)`. Gone: pub `squash(body)`, `null_squash`,
   `apply_squash`, `observe_l2`, `drain_history`, unused accessors. The CLI's
   `squash`/`settle`/`confirm_squash` fold into one.
-- **R3f Connector dedup** (was R2) [subagent, worktree]. One chain-backend `Connector` enum +
+- **R3f Connector dedup** (was R2) [done, `0d7bc21`, merged]. One chain-backend `Connector` enum +
   config for server, client-cli, konduit-cli.
-- **R3g Scripts and docs** [todo]. `flake/heavy/scripts` and docs follow removed commands and
+- **R3g Scripts and docs** [done, `e5aac9d`; unverified live]. `flake/heavy/scripts` and docs follow removed commands and
   fields; `bash -n` only (the devnet is remote).
 
 Held (explicit earlier decisions; reopen only if asked): R1b one state format (−400), History.
@@ -66,3 +66,29 @@ Held (explicit earlier decisions; reopen only if asked): R1b one state format (�
 
 Baseline 2026-12-09 (HEAD `053d542`): crate 10,288 lines; code 7,166, tests 2,840 (+279 in
 `tests/`).
+
+Done 2026-12-09 (HEAD `e5aac9d`): crate 8,383 lines; code 5,867, tests 2,516 (`tests/`
+included). CLI binary 3,591 (was 5.9k). R3f outside the crate: −175 net (new
+`cardano-connector-any`; server, client-cli and konduit-cli's runtime enum use it).
+
+What changed for a user:
+
+- Gone: `init`, `adaptor list|add|del`, `select`, `l2 quote`. `--channel` takes a tag
+  (`@text` or hex) or a whole keytag; no `tag:` prefix, no keytag prefixes.
+- A channel's adaptor is the named adaptor with its key; two names with one key is an error.
+- `--fmt text` is the json, walked: `key: value` lines, keys sorted, lovelace in ada, times
+  and spans readable. Prompts show the same rendering. No per-command prose.
+- `status` channels: `keytag`, `tag` (`@text` or hex), `key`, `adaptor`, `l1` (always), `l2`,
+  `l2_status`, `l2_error`, `step`. `tag_text` is gone. The `Step` error names the channel by
+  tag only.
+- Cache files from before drop themselves (the cache is forgiving): `Snapshot.adaptor` gone,
+  `Snapshot.l1` required.
+
+Not done:
+
+- No live run yet. Before the demo: `setup-remote-channels.sh` and `test-l2-remote.sh` on
+  pc's devnet, and the T14 flow by hand with `--fmt text`.
+- Considered and left: `status::step` vs tx2 `Can` (Can has no window margin or expire/end
+  times; Wave 9 reworks it). `Keyring::add_with` (it is what `add` is built on).
+- Next candidates by size: the held items above; `session.rs` `pick_queued` (~100 lines of
+  `Held` bookkeeping); `run.rs` queue views.
