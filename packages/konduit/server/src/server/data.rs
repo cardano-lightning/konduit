@@ -281,12 +281,24 @@ impl Data {
             }
         } else {
             let instruction = encoded(codec, request.instruction);
-            self.rail(rail)?
+            let start = std::time::Instant::now();
+            let outcome = self
+                .rail(rail)?
                 .commit(rail_commit::Request {
                     constraints,
                     instruction: &instruction,
                 })
-                .await?
+                .await;
+            let elapsed_ms = start.elapsed().as_millis() as u64;
+            if elapsed_ms >= SLOW_COMMIT_MS {
+                let outcome = match &outcome {
+                    Ok(rail_commit::Response::Success(_)) => "success",
+                    Ok(rail_commit::Response::Pending) => "pending",
+                    Err(_) => "error",
+                };
+                tracing::warn!(rail, elapsed_ms, outcome, "server.commit_slow");
+            }
+            outcome?
         };
 
         match outcome {
@@ -315,6 +327,10 @@ impl Data {
         Ok(squash::Response::Incomplete(squash_proposal))
     }
 }
+
+/// A rail commit taking at least this long is logged (`server.commit_slow`): a client
+/// waits about 10 s for its answer.
+const SLOW_COMMIT_MS: u64 = 5_000;
 
 /// Konduit's own grounds for not committing. Note what is absent: the
 /// lock. Konduit takes it from the cheque and compares it to nothing —

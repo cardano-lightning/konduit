@@ -74,13 +74,10 @@ impl Rail for Bln {
                 quote::Error::AmountOutOfRange("converted fee overflows lovelace".into())
             })?
         };
-        let timeout = invoice_timeout(&invoice, response.relative_timeout)
-            .ok_or_else(|| quote::Error::Unroutable("invoice has expired".into()))?;
-        if timeout.is_zero() {
-            return Err(quote::Error::Unroutable(
-                "no payment timeout remains before invoice expiry".into(),
-            ));
-        }
+        ensure_unexpired(&invoice)?;
+        // How long the payment may stay locked is the route's (its CLTV), not the invoice's:
+        // expiry only says by when the payment must start.
+        let timeout = response.relative_timeout;
         Ok(quote::Response {
             fee,
             timeout: konduit_rail::Relative::from_millis(
@@ -120,15 +117,10 @@ impl Rail for Bln {
             // A quote is read-only: failure is certain to precede payment dispatch.
             Err(error) => return Err(commit::BeforeError::Quote(api_problem(error)).into()),
         };
-        let remaining_timeout = match invoice_timeout(&invoice, route_quote.relative_timeout) {
-            Some(timeout) => timeout,
-            None => {
-                return Err(commit::BeforeError::Quote(quote::Error::Unroutable(
-                    "invoice is expired or has no remaining payment timeout".into(),
-                ))
-                .into());
-            }
-        };
+        if let Err(problem) = ensure_unexpired(&invoice) {
+            return Err(commit::BeforeError::Quote(problem).into());
+        }
+        let remaining_timeout = route_quote.relative_timeout;
         if remaining_timeout > *inbound.timeout.0 {
             return Err(commit::BeforeError::Quote(quote::Error::Unroutable(
                 "payment route timeout exceeds the inbound cheque timeout".into(),
@@ -163,7 +155,10 @@ impl Rail for Bln {
             },
             // A REST failure can happen after dispatch reached the node.
             // Let reveal recover the result rather than release the cheque.
-            Err(_) => Ok(commit::Response::Pending),
+            Err(error) => {
+                tracing::warn!(%error, "bln.commit_unanswered");
+                Ok(commit::Response::Pending)
+            }
         }
     }
 
@@ -204,15 +199,22 @@ fn quote_request(invoice: &Invoice) -> QuoteRequest {
     }
 }
 
-fn invoice_timeout(invoice: &Invoice, route_timeout: Duration) -> Option<Duration> {
+/// Refuses an invoice past its expiry: the payee says it won't take a payment that starts
+/// later. Expiry bounds when the HTLC may arrive, not how long it may stay locked.
+fn ensure_unexpired(invoice: &Invoice) -> Result<(), quote::Error> {
     // BOLT11's omitted expiry field has the protocol default of one hour.
     let expiry = invoice.expiry_time.unwrap_or(Duration::from_secs(3600));
     let (raw, _, _) = invoice.__raw.clone().into_parts();
     let created = raw.data.timestamp.as_duration_since_epoch();
-    let expires_at = created.checked_add(expiry)?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-    let invoice_remaining = expires_at.checked_sub(now)?;
-    Some(route_timeout.min(invoice_remaining))
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok();
+    let remaining = created
+        .checked_add(expiry)
+        .zip(now)
+        .and_then(|(expires_at, now)| expires_at.checked_sub(now));
+    match remaining {
+        Some(remaining) if !remaining.is_zero() => Ok(()),
+        _ => Err(quote::Error::Unroutable("invoice has expired".into())),
+    }
 }
 
 fn payment_hash(secret: &[u8; 32]) -> [u8; 32] {
@@ -265,6 +267,7 @@ mod tests {
     struct FakeApi {
         secret: [u8; 32],
         lock: [u8; 32],
+        route_timeout: Duration,
         committed_fee_cap: Mutex<Option<u64>>,
     }
 
@@ -286,7 +289,7 @@ mod tests {
                 backend: "fake".into(),
                 amount_msat: request.amount_msat,
                 payee: request.payee,
-                relative_timeout: Duration::from_secs(30),
+                relative_timeout: self.route_timeout,
                 fee_msat: 10,
             })
         }
@@ -306,6 +309,11 @@ mod tests {
     }
 
     fn signed_invoice() -> (String, [u8; 32], [u8; 32]) {
+        signed_invoice_at(Duration::ZERO, Duration::from_secs(3600))
+    }
+
+    /// An invoice made `age` ago, good for `expiry` from then.
+    fn signed_invoice_at(age: Duration, expiry: Duration) -> (String, [u8; 32], [u8; 32]) {
         use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
         use std::time::SystemTime;
 
@@ -313,7 +321,8 @@ mod tests {
         let payment_hash = bitcoin::hashes::sha256::Hash::hash(&secret).to_byte_array();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .expect("system clock is after Unix epoch");
+            .expect("system clock is after Unix epoch")
+            - age;
         let key = SecretKey::from_slice(&[7; 32]).unwrap();
         let signed = InvoiceBuilder::new(Currency::Bitcoin)
             .amount_milli_satoshis(100_000)
@@ -321,7 +330,7 @@ mod tests {
             .payment_secret(PaymentSecret([0x24; 32]))
             .payment_hash(bitcoin::hashes::sha256::Hash::from_byte_array(payment_hash))
             .description("konduit test payment".to_owned())
-            .expiry_time(Duration::from_secs(3600))
+            .expiry_time(expiry)
             .build_raw()
             .unwrap()
             .sign(|message| {
@@ -334,9 +343,18 @@ mod tests {
     }
 
     fn test_rail(secret: [u8; 32], lock: [u8; 32]) -> (Bln, Arc<FakeApi>) {
+        test_rail_routed(secret, lock, Duration::from_secs(30))
+    }
+
+    fn test_rail_routed(
+        secret: [u8; 32],
+        lock: [u8; 32],
+        route_timeout: Duration,
+    ) -> (Bln, Arc<FakeApi>) {
         let api = Arc::new(FakeApi {
             secret,
             lock,
+            route_timeout,
             committed_fee_cap: Mutex::new(None),
         });
         (Bln::new(Arc::new(IdentityFx), api.clone()), api)
@@ -451,5 +469,53 @@ mod tests {
             rail.reveal(&Lock(lock)).await,
             commit::Resolution::Failed(_)
         ));
+    }
+    #[tokio::test]
+    async fn quote_times_out_with_the_route_not_the_invoice_expiry() {
+        // A 1 h invoice over an 80-block route: the cheque must outlast the route's CLTV,
+        // however soon the invoice stops taking new payments.
+        let route = Duration::from_secs(80 * 600);
+        let (invoice, secret, lock) = signed_invoice_at(Duration::ZERO, Duration::from_secs(3600));
+        let (rail, _) = test_rail_routed(secret, lock, route);
+        let quoted = rail
+            .quote(quote::Request {
+                amount: 100_000,
+                instruction: QuoteInstruction { invoice },
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            quoted.timeout,
+            konduit_rail::Relative::from_millis(route.as_millis() as u64)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_invoice_is_refused_before_dispatch() {
+        let (invoice, secret, lock) =
+            signed_invoice_at(Duration::from_secs(7200), Duration::from_secs(3600));
+        let (rail, api) = test_rail(secret, lock);
+        let quoted = rail
+            .quote(quote::Request {
+                amount: 100_000,
+                instruction: QuoteInstruction {
+                    invoice: invoice.clone(),
+                },
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(quoted.slug(), "unroutable");
+        let outcome = rail
+            .commit(commit::Request {
+                constraints: Constraints {
+                    amount: 105_000,
+                    timeout: konduit_rail::Relative::from_secs(60),
+                    lock: Lock(lock),
+                },
+                instruction: CommitInstruction { invoice },
+            })
+            .await;
+        assert!(matches!(outcome, Err(commit::Error::Before(_))));
+        assert_eq!(*api.committed_fee_cap.lock().unwrap(), None);
     }
 }

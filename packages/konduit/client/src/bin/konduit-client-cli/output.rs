@@ -130,14 +130,18 @@ impl<'a> SquashOffer<'a> {
     }
 }
 
-/// `l2 cln`, `l2 bln`: what we asked, the quote, what came of the commit, and the squash after.
+/// `l2 cln`, `l2 bln`: what we asked, the quote, what came of the commit, and the squash after, or why
+/// there was none (the payment stands either way: `outcome` says how).
 #[derive(Debug, Serialize)]
 pub struct Paid {
     pub channel: ChannelRef,
     pub ask: Ask,
     pub quote: quote::Response,
     pub outcome: commit::Response,
-    pub squash: SquashOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub squash: Option<SquashOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub squash_error: Option<String>,
 }
 
 // ---- json ---------------------------------------------------------------

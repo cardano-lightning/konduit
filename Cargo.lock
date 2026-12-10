@@ -698,6 +698,7 @@ dependencies = [
  "minicbor",
  "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

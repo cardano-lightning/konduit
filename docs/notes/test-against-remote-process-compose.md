@@ -10,7 +10,11 @@ over SSH tunnels. Nothing from the dev env needs to run on the client machine.
 ```sh
 flake/heavy/scripts/setup-remote-channels.sh   # opens gateway->merchant and consumer->gateway if missing, consumer null squash
 flake/heavy/scripts/test-l2-remote.sh          # one cln + one bln payment, checked
+flake/heavy/scripts/test-l2-remote.sh --all    # + refusals, recovery, volume, lifecycle (slow: L1)
 ```
+
+Groups are opt-in (`--refusals`, `--recovery`, `--volume N`, `--lifecycle`); see the script's
+header. Each case prints PASS / FAIL / NOTE; NOTE records behaviour not yet decided.
 
 or walk through the demo by hand (below, "Demo walkthrough").
 

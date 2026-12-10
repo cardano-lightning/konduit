@@ -356,16 +356,34 @@ where
         state.note_timeouts();
         let outcome = match outcome {
             Ok(outcome) => outcome,
-            Err(e) => {
-                if let Some(AdaptorError::Refused(error)) = AdaptorError::of(&e) {
+            Err(e) => match AdaptorError::of(&e) {
+                // Only the adaptor saying no (4xx) means nothing went out.
+                Some(AdaptorError::Refused(error)) if error.status < 500 => {
                     state.log(Event::Failed {
                         keytag: keytag.clone(),
                         lock,
                         slug: error.slug.clone(),
                     });
+                    return Err(e);
                 }
-                return Err(e);
-            }
+                Some(
+                    AdaptorError::NoChannel
+                    | AdaptorError::NoReceipt
+                    | AdaptorError::Request(_)
+                    | AdaptorError::QuoteFailed(_),
+                ) => return Err(e),
+                Some(AdaptorError::Rejected { status, .. }) if status.starts_with('4') => {
+                    return Err(e);
+                }
+                // The cheque went out and no answer says it failed (timed out, link dropped,
+                // 5xx, unreadable): it may still be paid. Pending, and a squash will tell.
+                Some(_) => {
+                    tracing::warn!(lock = %lock, cause = %e, "l2.commit_unanswered");
+                    commit::Response::Pending
+                }
+                // Not from sending: the stubs or the signer refused first.
+                None => return Err(e),
+            },
         };
         // The cheque is out: held until a squash exchange says otherwise.
         if let Some(l2) = state.cache.snapshot_mut(keytag).and_then(|s| s.l2.as_mut()) {

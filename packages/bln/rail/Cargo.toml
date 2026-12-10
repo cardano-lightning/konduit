@@ -18,6 +18,7 @@ bitcoin.workspace = true
 konduit-core.workspace = true
 konduit-rail.workspace = true
 minicbor.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true

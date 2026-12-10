@@ -374,12 +374,17 @@ impl Run {
             }
         };
         let (quote, outcome, squash) = self.pay(ctx, &on, &ask, payment, check).await?;
+        let (squash, squash_error) = match squash {
+            Ok(squash) => (Some(squash), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
         out(Paid {
             channel,
             ask,
             quote,
             outcome,
             squash,
+            squash_error,
         })
     }
 
@@ -393,7 +398,7 @@ impl Run {
         ask: &Ask,
         payment: Payment,
         check: impl FnOnce() -> anyhow::Result<()>,
-    ) -> Result<(quote::Response, commit::Response, SquashOutcome)> {
+    ) -> Result<(quote::Response, commit::Response, Result<SquashOutcome>)> {
         // A lock already paid, or on another channel, is refused before any squash or quote.
         if let Some(stub) = ctx.state.lock_used(&on.keytag, &payment.lock) {
             return Err(Error::LockUsed {
@@ -421,7 +426,8 @@ impl Run {
             )
             .await
             .map_err(|e| on.fail(e))?;
-        let squash = self.squash(ctx, on, false).await?;
+        // The cheque is out: a squash that fails now doesn't undo that, so it is reported, not raised.
+        let squash = self.squash(ctx, on, false).await;
         Ok((quote, outcome, squash))
     }
 
