@@ -1,4 +1,4 @@
-use super::{Result, StoreError};
+use super::StoreError;
 use rusqlite::{Connection, Transaction};
 
 /// A revision number recorded in `PRAGMA user_version` after a successful migration.
@@ -21,7 +21,7 @@ static MIGRATIONS: &[Migration] = &[Migration {
 ///
 /// Fresh (empty) SQLite databases report `0` by default, which means
 /// *every* migration in [`MIGRATIONS`] is pending.
-pub fn database_version(conn: &Connection) -> Result<Revision> {
+pub fn database_version(conn: &Connection) -> Result<Revision, StoreError> {
     let version = conn.query_row("PRAGMA user_version", [], |row| row.get::<_, Revision>(0))?;
     Ok(version)
 }
@@ -33,7 +33,7 @@ pub fn database_version(conn: &Connection) -> Result<Revision> {
 /// migration body (so trigger `BEGIN...END;` blocks round-trip correctly).
 /// The `PRAGMA user_version = N;` line is run last so the new schema version
 /// is only recorded once the migration's own statements have succeeded.
-pub fn run_migrations(conn: &mut Connection, current_version: Revision) -> Result<()> {
+pub fn run_migrations(conn: &mut Connection, current_version: Revision) -> Result<(), StoreError> {
     let pending: Vec<&Migration> = MIGRATIONS
         .iter()
         .filter(|m| m.version > current_version)
@@ -50,7 +50,7 @@ pub fn run_migrations(conn: &mut Connection, current_version: Revision) -> Resul
     Ok(())
 }
 
-fn execute_migration(conn: &mut Connection, migration: &Migration) -> Result<()> {
+fn execute_migration(conn: &mut Connection, migration: &Migration) -> Result<(), StoreError> {
     let tx: Transaction<'_> = conn.transaction()?;
 
     tx.execute_batch(migration.sql).map_err(|e| {

@@ -1,24 +1,48 @@
+use crate::{db, time};
+use konduit_core::Keytag;
+
+/// Every way the server's background work fails: the index sync, unlocks, claims, and building
+/// its rails. Request handling has its own error, with HTTP statuses (`server::data::Error`).
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
-    #[error("Config error: {0}")]
-    Config(String),
-    #[error("Fx error: {0}")]
-    Fx(#[from] fx_client::Error),
-    #[error("erialization/Deserialization error: {0}")]
-    DbError(#[from] serde_json::Error),
-    #[error("Item not found: {0}")]
-    NotFound(String),
-    #[error("Invalid data in DB: {0}")]
-    InvalidData(String),
-    #[error("Task execution error: {0}")]
-    TaskJoin(String),
+    /// The chain backend, as it said.
+    #[error("chain: {0}")]
+    Chain(String),
+    #[error(transparent)]
+    Db(#[from] db::Error),
+    #[error(transparent)]
+    Claim(#[from] konduit_claim::Error),
+    #[error(transparent)]
+    Time(#[from] time::Error),
+    /// A channel listed a moment ago is gone from the db.
+    #[error("channel {0} vanished")]
+    Vanished(Keytag),
+    /// The cln rail couldn't start, as it said.
+    #[error("cln: {0}")]
+    Cln(String),
+    /// The bln client couldn't be built, as it said.
+    #[error("bln: {0}")]
+    Bln(String),
 }
 
-/// Implement conversion from anyhow::Error to our local Error type.
-/// This allows the '?' operator to work with library functions returning anyhow::Result.
-impl From<anyhow::Error> for Error {
-    fn from(err: anyhow::Error) -> Self {
-        // We map anyhow errors to our Config variant as a catch-all.
-        Error::Config(err.to_string())
+impl Error {
+    pub(crate) fn chain(e: impl std::fmt::Display) -> Self {
+        Error::Chain(format!("{e:#}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages() {
+        assert_eq!(Error::chain("timed out").to_string(), "chain: timed out");
+        assert_eq!(Error::Cln("no key".into()).to_string(), "cln: no key");
+        assert_eq!(
+            Error::Bln("bad macaroon".into()).to_string(),
+            "bln: bad macaroon"
+        );
     }
 }

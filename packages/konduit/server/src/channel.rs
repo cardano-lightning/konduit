@@ -406,28 +406,12 @@ pub struct Backing {
     pub useds: Vec<Used>,
 }
 
-// impl TryFrom<&L1Channel> for backing {
-//     type Error = anyhow::Error;
-//
-//     fn try_from(value: &L1Channel) -> Result<Self, Self::Error> {
-//         let Stage::Opened(subbed, useds) = value.stage.clone() else {
-//             return Err(anyhow::anyhow!("Not openened"));
-//         };
-//         let amount = value.amount;
-//         Ok(Backing {
-//             amount,
-//             subbed,
-//             useds,
-//         })
-//     }
-// }
-
 impl TryFrom<&konduit_tx2::Channel> for Backing {
-    type Error = anyhow::Error;
+    type Error = Error;
 
     fn try_from(value: &konduit_tx2::Channel) -> Result<Self, Self::Error> {
         let Stage::Opened(subbed, useds) = value.stage().clone() else {
-            return Err(anyhow::anyhow!("Not openened"));
+            return Err(Error::NotActive);
         };
         let amount = value.amount();
         Ok(Backing {

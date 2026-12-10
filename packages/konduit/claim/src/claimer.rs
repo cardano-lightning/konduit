@@ -19,6 +19,7 @@ use konduit_tx2::{
 };
 
 use crate::{
+    Error,
     decide::Claimable,
     state::{self, State, Tick},
 };
@@ -50,7 +51,7 @@ pub struct Claimer<C: CardanoConnector> {
 impl<C: CardanoConnector> Claimer<C> {
     /// Reads the protocol parameters and finds the reference script once: either changing
     /// means a restart.
-    pub async fn new(config: Config, cardano: Arc<C>) -> anyhow::Result<Self> {
+    pub async fn new(config: Config, cardano: Arc<C>) -> Result<Self, Error> {
         let Config {
             wallet,
             host_address,
@@ -59,7 +60,7 @@ impl<C: CardanoConnector> Claimer<C> {
         } = config;
         let network_parameters = NetworkParameters {
             network_id: cardano.network().into(),
-            protocol_parameters: cardano.protocol_parameters().await?,
+            protocol_parameters: cardano.protocol_parameters().await.map_err(Error::chain)?,
         };
         let reference_utxo = find_reference_script(cardano.as_ref(), &host_address).await?;
         let vkey = VerificationKey::from(&wallet);
@@ -82,21 +83,29 @@ impl<C: CardanoConnector> Claimer<C> {
     pub async fn tick(
         &mut self,
         claimables: &BTreeMap<Keytag, Claimable>,
-    ) -> anyhow::Result<Report> {
+    ) -> Result<Report, Error> {
         let view = self
             .cardano
             .utxos_at(&Credential::from_script(KONDUIT_VALIDATOR.hash), None)
-            .await?;
+            .await
+            .map_err(Error::chain)?;
         let wallet = Credential::from_key(Hash::<28>::new(VerificationKey::from(&self.wallet)));
-        let fuel = self.cardano.utxos_at(&wallet, None).await?;
-        let mut tick = self.state.tick(&view, &fuel, claimables, now()?)?;
+        let fuel = self
+            .cardano
+            .utxos_at(&wallet, None)
+            .await
+            .map_err(Error::chain)?;
+        let mut tick = self.state.tick(&view, &fuel, claimables, now())?;
         let mut submitted = None;
         if let Some(tx) = tick.tx.as_mut() {
             tx.sign(&self.wallet);
             let id = tx.id();
             if let Err(err) = self.cardano.submit(tx).await {
                 self.state.rejected(&id);
-                return Err(err.context(format!("submitting claim tx {id}")));
+                return Err(Error::Submit {
+                    txid: id,
+                    why: format!("{err:#}"),
+                });
             }
             submitted = Some(id);
         }
@@ -108,18 +117,22 @@ impl<C: CardanoConnector> Claimer<C> {
     }
 }
 
-fn now() -> anyhow::Result<Duration> {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH)?;
-    Ok(Duration::from_millis(since.as_millis() as u64))
+fn now() -> Duration {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is past the unix epoch");
+    Duration::from_millis(since.as_millis() as u64)
 }
 
 async fn find_reference_script<C: CardanoConnector>(
     cardano: &C,
     host_address: &Address<kind::Shelley>,
-) -> anyhow::Result<(Input, Output)> {
+) -> Result<(Input, Output), Error> {
     let host_utxos = cardano
         .utxos_at(&host_address.payment(), host_address.delegation().as_ref())
-        .await?;
+        .await
+        .map_err(Error::chain)?;
+    let found = host_utxos.len();
     let candidates = host_utxos
         .iter()
         .filter_map(|(input, output)| {
@@ -134,22 +147,14 @@ async fn find_reference_script<C: CardanoConnector>(
     }) {
         return Ok(found);
     }
-    let summary = if candidates.is_empty() {
-        "none".to_string()
-    } else {
-        candidates
+    Err(Error::NoReference {
+        host: host_address.to_string(),
+        found,
+        candidates: candidates
             .iter()
             .map(|(input, hash, version)| format!("{input} hash={hash} version={version:#}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    Err(anyhow::anyhow!(
-        "No reference script found at host address {}. Retrieved {} host UTxO(s); script candidates: {}. Expected script hash {}",
-        host_address,
-        candidates.len(),
-        summary,
-        KONDUIT_VALIDATOR.hash,
-    ))
+            .collect(),
+    })
 }
 
 #[cfg(test)]
@@ -232,7 +237,7 @@ mod tests {
     async fn new(
         protocol_parameters: Result<ProtocolParameters, &str>,
         host_utxos: BTreeMap<Input, Output>,
-    ) -> anyhow::Result<Claimer<FakeConnector>> {
+    ) -> Result<Claimer<FakeConnector>, Error> {
         let cardano = FakeConnector {
             protocol_parameters: protocol_parameters.map_err(str::to_string),
             host_utxos,
@@ -258,9 +263,10 @@ mod tests {
             .await
             .err()
             .expect("fails");
-        let message = err.to_string();
-        assert!(message.contains("No reference script found at host address"));
-        assert!(message.contains("Retrieved 0 host UTxO(s)"));
+        assert!(
+            matches!(&err, Error::NoReference { found: 0, candidates, .. } if candidates.is_empty()),
+            "{err}"
+        );
     }
 
     #[tokio::test]

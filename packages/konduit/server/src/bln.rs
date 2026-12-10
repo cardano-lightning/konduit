@@ -50,7 +50,7 @@ fn default_max_cache_size() -> usize {
 }
 
 impl Config {
-    pub fn build(&self) -> anyhow::Result<Arc<dyn bln_client::Api>> {
+    pub fn build(&self) -> Result<Arc<dyn bln_client::Api>, crate::Error> {
         Ok(match self.clone() {
             Self::Lnd {
                 url,
@@ -62,23 +62,27 @@ impl Config {
             } => {
                 let macaroon = macaroon
                     .parse::<bln_client::lnd::Macaroon>()
-                    .map_err(|e| anyhow::anyhow!("bln.macaroon: {e}"))?;
-                Arc::new(bln_client::lnd::Client::try_from(
-                    bln_client::lnd::Config::new(
+                    .map_err(|e| crate::Error::Bln(format!("macaroon: {e}")))?;
+                Arc::new(
+                    bln_client::lnd::Client::try_from(bln_client::lnd::Config::new(
                         url,
                         macaroon,
                         block_time,
                         min_cltv,
                         tls_certificate.map(String::into_bytes),
                         max_cache_size,
-                    ),
-                )?)
+                    ))
+                    .map_err(|e| crate::Error::Bln(e.to_string()))?,
+                )
             }
             Self::Cln {
                 url,
                 rune,
                 block_time,
-            } => Arc::new(bln_client::cln::Client::new(url, rune, block_time)?),
+            } => Arc::new(
+                bln_client::cln::Client::new(url, rune, block_time)
+                    .map_err(|e| crate::Error::Bln(e.to_string()))?,
+            ),
         })
     }
 }

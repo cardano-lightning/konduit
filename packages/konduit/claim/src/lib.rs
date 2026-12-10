@@ -14,3 +14,6 @@ pub use state::{State, Tick};
 
 pub mod claimer;
 pub use claimer::{Claimer, Report};
+
+mod error;
+pub use error::Error;

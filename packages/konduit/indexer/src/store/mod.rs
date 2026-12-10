@@ -290,29 +290,31 @@ pub trait Store {
         F: FnMut(&mut dyn StoreQueries) -> std::result::Result<T, E>;
 }
 
-pub type Result<T, E = StoreError> = std::result::Result<T, E>;
-
 pub trait StoreQueries {
-    fn get_block(&self, slot_no: SlotNo) -> Result<Option<Block>>;
-    fn get_channel(&self, id: &ChannelId) -> Result<Option<ChannelRow>>;
+    fn get_block(&self, slot_no: SlotNo) -> Result<Option<Block>, StoreError>;
+    fn get_channel(&self, id: &ChannelId) -> Result<Option<ChannelRow>, StoreError>;
     fn get_channel_ids_by_keytag(
         &self,
         add_vkey: &VerificationKey,
         tag: &Tag,
-    ) -> Result<Vec<ChannelId>>;
+    ) -> Result<Vec<ChannelId>, StoreError>;
     fn get_channel_ids_by_outputs(
         &self,
         output_refs: &[TxOutRef],
-    ) -> Result<HashMap<TxOutRef, ChannelId>>;
-    fn get_threads_by_keytag(&self, add_vkey: &VerificationKey, tag: &Tag) -> Result<Threads>;
+    ) -> Result<HashMap<TxOutRef, ChannelId>, StoreError>;
+    fn get_threads_by_keytag(
+        &self,
+        add_vkey: &VerificationKey,
+        tag: &Tag,
+    ) -> Result<Threads, StoreError>;
 
-    fn get_tip(&self) -> Result<Option<Block>>;
+    fn get_tip(&self) -> Result<Option<Block>, StoreError>;
 
     // Given a coherent batch of konduit transactions (i.e. for every block the full set of
     // transactions is present), insert corresponding blocks, channels and steps into the store.
     // The set should only contain transactions which are not already present in the store
     // (collected after the last tip).
-    fn insert_transactions(&self, transactions: &IndexedTransactions) -> Result<()> {
+    fn insert_transactions(&self, transactions: &IndexedTransactions) -> Result<(), StoreError> {
         // Print the number of blocks
         for block in transactions.iter_blocks() {
             println!("Inserting block: {}", block);
@@ -440,9 +442,9 @@ pub trait StoreQueries {
         }
         Ok(())
     }
-    fn insert_block(&self, block: &Block) -> Result<()>;
-    fn insert_channel(&self, channel: NewChannel) -> Result<()>;
-    fn insert_step(&self, step: NewStep) -> Result<()>;
-    fn rollback_block(&self, slot_no: SlotNo) -> Result<()>;
-    fn set_focus(&self, focus: NewFocus) -> Result<()>;
+    fn insert_block(&self, block: &Block) -> Result<(), StoreError>;
+    fn insert_channel(&self, channel: NewChannel) -> Result<(), StoreError>;
+    fn insert_step(&self, step: NewStep) -> Result<(), StoreError>;
+    fn rollback_block(&self, slot_no: SlotNo) -> Result<(), StoreError>;
+    fn set_focus(&self, focus: NewFocus) -> Result<(), StoreError>;
 }

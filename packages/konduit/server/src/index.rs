@@ -89,16 +89,18 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Index<Connector> {
 
     /// These should be considered confirmed utxos,
     /// acceptable to be treated as backings.
-    async fn snapshot(&self) -> anyhow::Result<BTreeMap<Input, Output>> {
+    async fn snapshot(&self) -> Result<BTreeMap<Input, Output>, crate::Error> {
         let credential = Credential::from_script(KONDUIT_VALIDATOR.hash);
-        let utxos = self.cardano.utxos_at(&credential, None).await?;
-        Ok(utxos)
+        self.cardano
+            .utxos_at(&credential, None)
+            .await
+            .map_err(crate::Error::chain)
     }
 
     /// One sync: every channel's backing from the validator's utxos. Gaining or losing a
     /// backing is info (it changes what the server accepts); the tick itself is debug.
     #[tracing::instrument(name = "index.sync", level = "debug", skip_all)]
-    pub async fn sync(&self) -> Result<(), anyhow::Error> {
+    pub async fn sync(&self) -> Result<(), crate::Error> {
         let snapshot = self.snapshot().await?;
         if let Some(cln) = &self.outbound {
             let opened = outbound(&snapshot, &cln.verifying_key());

@@ -4,7 +4,6 @@ use crate::transaction::{
 };
 use cardano_sdk::VerificationKey;
 use konduit_core::{Datum, Redeemer, Tag};
-use rusqlite::Result;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 
 pub struct SqlDatum(pub Datum);
@@ -23,7 +22,7 @@ impl FromSql for SqlDatum {
 pub struct SqlDatumRef<'a>(pub &'a Datum);
 
 impl<'a> ToSql for SqlDatumRef<'a> {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         let bytes: Vec<u8> = self.0.into();
         Ok(ToSqlOutput::from(bytes))
     }
@@ -47,7 +46,7 @@ impl FromSql for SqlRedeemer {
 pub struct SqlRedeemerRef<'a>(pub &'a Redeemer);
 
 impl ToSql for SqlRedeemerRef<'_> {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         let bytes: Vec<u8> = self.0.into();
         Ok(ToSqlOutput::from(bytes))
     }
@@ -68,7 +67,7 @@ impl FromSql for SqlTag {
 pub struct SqlTagRef<'a>(pub &'a Tag);
 
 impl ToSql for SqlTagRef<'_> {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         let tag = self.0.as_ref();
         Ok(ToSqlOutput::from(tag))
     }
@@ -86,7 +85,7 @@ impl FromSql for SqlVerificationKey {
 pub struct SqlVerificationKeyRef<'a>(pub &'a VerificationKey);
 
 impl ToSql for SqlVerificationKeyRef<'_> {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         let bytes: &[u8] = self.0.as_ref();
         Ok(ToSqlOutput::from(bytes))
     }
@@ -149,7 +148,7 @@ impl FromSql for SqlU16 {
 }
 
 impl ToSql for SqlU16 {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         Ok(ToSqlOutput::from(self.0 as i64))
     }
 }
@@ -162,7 +161,7 @@ impl FromSql for BlockHeaderHash {
 }
 
 impl ToSql for BlockHeaderHash {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         Ok(ToSqlOutput::from(self.0.to_vec()))
     }
 }
@@ -177,7 +176,7 @@ impl FromSql for BlockNo {
 }
 
 impl ToSql for BlockNo {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         Ok(ToSqlOutput::from(self.0 as i64))
     }
 }
@@ -190,7 +189,7 @@ impl FromSql for InputIndex {
 }
 
 impl ToSql for InputIndex {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         Ok(ToSqlOutput::from(self.0 as i64))
     }
 }
@@ -203,7 +202,7 @@ impl FromSql for KeyHash {
 }
 
 impl ToSql for KeyHash {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         Ok(ToSqlOutput::from(self.0.as_slice()))
     }
 }
@@ -217,7 +216,7 @@ impl FromSql for Lovelace {
     }
 }
 impl ToSql for Lovelace {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         Ok(ToSqlOutput::from(self.0 as i64))
     }
 }
@@ -230,7 +229,7 @@ impl FromSql for OutputIndex {
 }
 
 impl ToSql for OutputIndex {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         Ok(ToSqlOutput::from(self.0 as i64))
     }
 }
@@ -252,13 +251,13 @@ impl FromSql for ScriptHash {
 }
 
 impl ToSql for ScriptHash {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         Ok(ToSqlOutput::from(self.0.as_slice()))
     }
 }
 
 impl ToSql for SlotNo {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         Ok(ToSqlOutput::from(self.0 as i64))
     }
 }
@@ -271,7 +270,7 @@ impl FromSql for TransactionId {
 }
 
 impl ToSql for TransactionId {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         Ok(ToSqlOutput::from(self.0.as_slice()))
     }
 }
@@ -286,7 +285,7 @@ impl FromSql for TransactionIndex {
 }
 
 impl ToSql for TransactionIndex {
-    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>, rusqlite::Error> {
         Ok(ToSqlOutput::from(self.0 as i64))
     }
 }

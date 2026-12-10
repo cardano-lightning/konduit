@@ -35,8 +35,6 @@ pub enum IndexerError {
     IndexedTransactionsError(#[from] IndexedTransactionsError),
 }
 
-pub type Result<T> = std::result::Result<T, IndexerError>;
-
 pub struct Indexer<S> {
     config: Config,
     kupo: kupo_client::blocking::Client,
@@ -51,7 +49,7 @@ impl<S: Store> Indexer<S> {
             config,
         }
     }
-    pub fn sync(&mut self) -> Result<()> {
+    pub fn sync(&mut self) -> Result<(), IndexerError> {
         self.store.with_queries(|queries| {
             let mut sync =
                 IndexerSyncLoop::new(self.kupo.clone(), queries, self.config.max_sync_retries);
@@ -118,7 +116,10 @@ impl<'a, Q: ?Sized + StoreQueries> IndexerSyncLoop<'a, Q> {
         }
     }
 
-    fn extract_response_etag<T>(&self, response: &kupo_client::KupoResponse<T>) -> Result<Etag> {
+    fn extract_response_etag<T>(
+        &self,
+        response: &kupo_client::KupoResponse<T>,
+    ) -> Result<Etag, IndexerError> {
         let etag = response
             .etag
             .as_ref()
@@ -131,7 +132,7 @@ impl<'a, Q: ?Sized + StoreQueries> IndexerSyncLoop<'a, Q> {
         &mut self,
         expected_etag: &Etag,
         response: kupo_client::KupoResponse<T>,
-    ) -> Result<T> {
+    ) -> Result<T, IndexerError> {
         let etag = self.extract_response_etag(&response)?;
         if etag == *expected_etag {
             Ok(response.body)
@@ -140,7 +141,7 @@ impl<'a, Q: ?Sized + StoreQueries> IndexerSyncLoop<'a, Q> {
         }
     }
 
-    fn fetch_remote_tip(&mut self, expected_etag: &Etag) -> Result<RemoteTip> {
+    fn fetch_remote_tip(&mut self, expected_etag: &Etag) -> Result<RemoteTip, IndexerError> {
         let response = self.kupo.checkpoints()?;
         let body = self.extract_response_body(expected_etag, response)?;
         match body.into_iter().next() {
@@ -155,7 +156,7 @@ impl<'a, Q: ?Sized + StoreQueries> IndexerSyncLoop<'a, Q> {
     ///   and verify the header hash matches. If it does, our tip slot is
     ///   the common one. If it doesn't (or the checkpoint is missing),
     ///   drop the local block and retry, up to `max_rollback_retries`.
-    pub fn reconcile_local_tip(&mut self) -> Result<(Etag, SyncStatus)> {
+    pub fn reconcile_local_tip(&mut self) -> Result<(Etag, SyncStatus), IndexerError> {
         let (etag, local_tip) = loop {
             let response = self.queries.get_tip()?;
             match response {
@@ -189,7 +190,7 @@ impl<'a, Q: ?Sized + StoreQueries> IndexerSyncLoop<'a, Q> {
         Ok((etag, SyncStatus::new(local_tip, remote_tip)))
     }
 
-    fn sync_attempt(&mut self) -> Result<()> {
+    fn sync_attempt(&mut self) -> Result<(), IndexerError> {
         let (etag, sync_status) = self.reconcile_local_tip()?;
         match sync_status {
             SyncStatus::InSync => {

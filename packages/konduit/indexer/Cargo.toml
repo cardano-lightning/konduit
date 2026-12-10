@@ -17,6 +17,7 @@ required-features = ["cli"]
 
 [features]
 cli = [
+  "dep:anyhow",
   "dep:clap",
   "dep:serde_json",
   "dep:yaml_serde",
@@ -26,7 +27,8 @@ cli = [
 ]
 
 [dependencies]
-anyhow.workspace = true
+# The executable's own glue; the lib returns typed errors.
+anyhow = { workspace = true, optional = true }
 cardano-sdk.workspace = true
 clap = { workspace = true, features = ["derive"], optional = true }
 konduit-config = { workspace = true, features = ["clap"], optional = true }

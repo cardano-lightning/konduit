@@ -13,9 +13,7 @@ use crate::{
     transaction::{Block, BlockHeaderHash, BlockNo, OutputIndex, SlotNo, TxOutRef},
 };
 
-use super::{
-    ChannelId, ChannelRow, NewChannel, NewFocus, NewStep, Result, Store, StoreError, Threads,
-};
+use super::{ChannelId, ChannelRow, NewChannel, NewFocus, NewStep, Store, StoreError, Threads};
 use cardano_sdk::VerificationKey;
 use konduit_core::{Redeemer, Tag};
 use rusqlite::{OptionalExtension, Row};
@@ -40,7 +38,7 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
-    pub fn new(mut conn: rusqlite::Connection) -> Result<Self> {
+    pub fn new(mut conn: rusqlite::Connection) -> Result<Self, StoreError> {
         let version = migrations::database_version(&conn)?;
         migrations::run_migrations(&mut conn, version)?;
         Ok(SqliteStore { conn })
@@ -100,7 +98,7 @@ impl Drop for TempTableGuard<'_> {
 }
 
 impl<'a> StoreQueries for SqliteQueries<'a> {
-    fn get_block(&self, slot_no: SlotNo) -> Result<Option<Block>> {
+    fn get_block(&self, slot_no: SlotNo) -> Result<Option<Block>, StoreError> {
         let mut stmt = self
             .conn
             .prepare("SELECT header_hash, block_no, slot_no FROM block WHERE slot_no = ?")?;
@@ -111,7 +109,7 @@ impl<'a> StoreQueries for SqliteQueries<'a> {
         .map_err(|e| e.into())
     }
 
-    fn get_channel(&self, id: &ChannelId) -> Result<Option<ChannelRow>> {
+    fn get_channel(&self, id: &ChannelId) -> Result<Option<ChannelRow>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT \
                 add_vkey,\
@@ -154,7 +152,7 @@ impl<'a> StoreQueries for SqliteQueries<'a> {
         &self,
         add_vkey: &VerificationKey,
         tag: &Tag,
-    ) -> Result<Vec<ChannelId>> {
+    ) -> Result<Vec<ChannelId>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT transaction_id, output_index \
              FROM channel \
@@ -178,7 +176,7 @@ impl<'a> StoreQueries for SqliteQueries<'a> {
     fn get_channel_ids_by_outputs(
         &self,
         output_refs: &[TxOutRef],
-    ) -> Result<HashMap<TxOutRef, ChannelId>> {
+    ) -> Result<HashMap<TxOutRef, ChannelId>, StoreError> {
         if output_refs.is_empty() {
             return Ok(HashMap::new());
         }
@@ -243,7 +241,11 @@ impl<'a> StoreQueries for SqliteQueries<'a> {
         Ok(res)
     }
 
-    fn get_threads_by_keytag(&self, add_vkey: &VerificationKey, tag: &Tag) -> Result<Threads> {
+    fn get_threads_by_keytag(
+        &self,
+        add_vkey: &VerificationKey,
+        tag: &Tag,
+    ) -> Result<Threads, StoreError> {
         // One row per (channel, step). Channels with no steps still appear.
         // `is_focused` are `true` for at most one unique channel.
         // The ordering groups rows by channel id and then by
@@ -390,7 +392,7 @@ impl<'a> StoreQueries for SqliteQueries<'a> {
         Ok(threads)
     }
 
-    fn get_tip(&self) -> Result<Option<Block>> {
+    fn get_tip(&self) -> Result<Option<Block>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT header_hash, block_no, slot_no FROM block \
              ORDER BY block_no DESC LIMIT 1",
@@ -400,7 +402,7 @@ impl<'a> StoreQueries for SqliteQueries<'a> {
             .map_err(|e| e.into())
     }
 
-    fn insert_block(&self, block: &Block) -> Result<()> {
+    fn insert_block(&self, block: &Block) -> Result<(), StoreError> {
         let mut stmt = self
             .conn
             .prepare("INSERT INTO block (block_no, header_hash, slot_no) VALUES (?, ?, ?)")?;
@@ -412,7 +414,7 @@ impl<'a> StoreQueries for SqliteQueries<'a> {
         Ok(())
     }
 
-    fn insert_channel(&self, channel: NewChannel) -> Result<()> {
+    fn insert_channel(&self, channel: NewChannel) -> Result<(), StoreError> {
         let mut stmt = self.conn.prepare(
             "INSERT INTO channel (\
                 add_vkey,\
@@ -443,7 +445,7 @@ impl<'a> StoreQueries for SqliteQueries<'a> {
         Ok(())
     }
 
-    fn insert_step(&self, step: NewStep) -> Result<()> {
+    fn insert_step(&self, step: NewStep) -> Result<(), StoreError> {
         match step {
             NewStep::NewCloseStep {
                 block_slot_no,
@@ -508,7 +510,7 @@ impl<'a> StoreQueries for SqliteQueries<'a> {
         Ok(())
     }
 
-    fn rollback_block(&self, slot_no: SlotNo) -> Result<()> {
+    fn rollback_block(&self, slot_no: SlotNo) -> Result<(), StoreError> {
         self.conn.execute(
             "DELETE FROM block WHERE slot_no = ?",
             rusqlite::params![slot_no],
@@ -528,7 +530,7 @@ impl<'a> StoreQueries for SqliteQueries<'a> {
     /// *replaced* — the schema's `UNIQUE (add_vkey, tag)` only allows one
     /// focused channel per keytag, so we have to remove the previous row
     /// first.
-    fn set_focus(&self, focus: NewFocus) -> Result<()> {
+    fn set_focus(&self, focus: NewFocus) -> Result<(), StoreError> {
         self.conn.execute(
             "DELETE FROM focus WHERE add_vkey = ? AND tag = ?",
             rusqlite::params![SqlVerificationKeyRef(focus.add_vkey), SqlTagRef(focus.tag)],

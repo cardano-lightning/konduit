@@ -1,5 +1,5 @@
 mod error;
-pub use error::*;
+pub use error::Error;
 
 pub mod channel;
 pub use channel::Channel;

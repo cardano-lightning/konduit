@@ -172,7 +172,7 @@ pub enum InputDecodingError {
     MissingDatum(TxOutRef),
     #[error("Missing spent_at for input: {0:?}")]
     MissingSpentAt(TxOutRef),
-    // We flatten `minicbor::decode::Error` and `anyhow::Error`
+    // We flatten `minicbor::decode::Error` and core's `DataError`
     // into a string because it does not implement `Clone` etc.
     // which we would like to have.
     #[error("Could not decode redeemer for input: {0:?}: {1}")]

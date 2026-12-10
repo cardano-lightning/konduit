@@ -13,6 +13,7 @@ rust-version.workspace = true
 [dependencies]
 actix-cors.workspace = true
 actix-web.workspace = true
+# src/main.rs only: the lib returns typed errors.
 anyhow.workspace = true
 async-trait.workspace = true
 bln-rail.workspace = true

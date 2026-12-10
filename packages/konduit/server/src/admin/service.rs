@@ -32,7 +32,7 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
         invoices: Arc<Invoices>,
         cardano: Arc<Connector>,
         db: Arc<db::Db>,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, crate::Error> {
         let claimer = Claimer::new(config, cardano).await?;
         Ok(Self {
             rails,
@@ -44,7 +44,7 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
 
     /// Whatever secret is to be had for each lock: konduit's own, from a
     /// payment that ended here, or a rail's, from one it carried.
-    async fn get_secrets(&self, locks: Vec<Lock>) -> Result<Vec<Secret>, anyhow::Error> {
+    async fn get_secrets(&self, locks: Vec<Lock>) -> Result<Vec<Secret>, crate::Error> {
         let now = crate::time::now()?;
         let mut secrets: Vec<Secret> = Vec::new();
         for lock in locks.into_iter() {
@@ -64,14 +64,14 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
 
     /// TODO :: split this off
     #[tracing::instrument(name = "unlock.tick", level = "info", skip_all)]
-    pub async fn unlocks(&self) -> Result<(), anyhow::Error> {
+    pub async fn unlocks(&self) -> Result<(), crate::Error> {
         // This is a silly implementation.
         let keytags = self.db.keys()?;
         tracing::debug!(channels = keytags.len(), "unlock.started");
         for keytag in keytags.iter() {
             // FIXME : Race condition here
             let Some(channel) = self.db.get(keytag)? else {
-                return Err(anyhow::anyhow!("Channel {} vanished", keytag));
+                return Err(crate::Error::Vanished(keytag.clone()));
             };
             let Some(locks) = channel
                 .receipt()
@@ -104,7 +104,7 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
     /// One claim tick, over the receipts in the db. A channel that still backs the server is
     /// live: its receipt may still grow, so a respond on it waits (see `konduit_claim::decide`).
     #[tracing::instrument(name = "claim.tick", level = "info", skip_all)]
-    pub async fn claim(&self) -> Result<(), anyhow::Error> {
+    pub async fn claim(&self) -> Result<(), crate::Error> {
         let keys: Vec<Keytag> = self.db.keys()?;
         let channels = keys.len();
         let claimables = keys
@@ -152,7 +152,7 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
     }
 
     // Periodic ticker: the caller logs its Result.
-    pub async fn sync(&self) -> Result<(), anyhow::Error> {
+    pub async fn sync(&self) -> Result<(), crate::Error> {
         self.unlocks().await?;
         self.claim().await?;
         Ok(())
@@ -161,7 +161,7 @@ impl<Connector: CardanoConnector + Send + Sync + 'static> Service<Connector> {
 
 #[async_trait(?Send)]
 impl<Connector: CardanoConnector + Send + Sync + 'static> SyncApi for Service<Connector> {
-    async fn sync(&self) -> Result<(), anyhow::Error> {
+    async fn sync(&self) -> Result<(), crate::Error> {
         Service::sync(self).await
     }
 }
