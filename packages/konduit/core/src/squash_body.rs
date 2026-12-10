@@ -9,13 +9,13 @@ use crate::{ChequeBody, Indexes, IndexesError, Unlocked, Verified};
 
 #[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
 pub enum SquashBodyError {
-    #[error("Duplicate index")]
+    #[error("duplicate index")]
     DuplicateIndex,
 
-    #[error("Exclude error {0}")]
+    #[error("exclude: {0}")]
     Exclude(IndexesError),
 
-    #[error("Index must be greater than all excluded indexes")]
+    #[error("index not greater than every excluded index")]
     IndexNotGreaterThanExcludes,
 }
 
@@ -204,21 +204,21 @@ impl proptest::arbitrary::Arbitrary for SquashBody {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
-    use anyhow::anyhow;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
     impl<'a> TryFrom<PlutusData<'a>> for SquashBody {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
-            let [a, b, c] = <[PlutusData; 3]>::try_from(&data)
-                .map_err(|_| anyhow!("invalid 'SquashBody': expected 3-element list"))?;
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
+            const OF: &str = "SquashBody";
+            let [a, b, c] = pd::record(&data, OF)?;
             Self::new(
-                u64::try_from(&a)?,
-                u64::try_from(&b)?,
-                Indexes::try_from(c)?,
+                pd::uint(&a, "amount").map_err(DataError::field(OF, 0))?,
+                pd::uint(&b, "index").map_err(DataError::field(OF, 1))?,
+                Indexes::try_from(c).map_err(DataError::field(OF, 2))?,
             )
-            .map_err(Into::into)
+            .map_err(DataError::SquashBody)
         }
     }
 

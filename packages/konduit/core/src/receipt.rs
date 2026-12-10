@@ -9,23 +9,29 @@ use std::cmp;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    #[error("Squash cannot include a (locked) cheque. {0}")]
+    #[error("squash cannot include locked cheque {0}")]
     IncludesCheque(u64),
 
-    #[error("Squash body was not reproduced")]
+    #[error("squash body not reproduced")]
     NotReproduced,
 
     #[error("squash amount less than expected")]
     SquashAmountLess,
 
-    #[error("Bad input")]
-    Input,
+    #[error("expected cheque index {expected}, found {found}")]
+    Index { expected: u64, found: u64 },
 
-    #[error("Expected a change, but none observed")]
-    Unchanged,
+    #[error("secret unlocks no cheque")]
+    UnknownSecret,
 
-    #[error("Other")]
-    Other,
+    #[error("no cheque at index {0}")]
+    NoCheque(u64),
+
+    #[error("cheque {0} is not locked")]
+    NotLocked(u64),
+
+    #[error("cheque {0}: a replacement must keep the lock and raise the amount and timeout")]
+    Replace(u64),
 }
 
 /// From the servers perspective the receipt is always verified.
@@ -144,7 +150,10 @@ impl Receipt {
     /// Appends a new locked cheque to the collection if it passes the sequential index check.
     pub fn apply_locked(&mut self, locked: Locked<Verified>) -> Result<(), Error> {
         if locked.index() != self.max_index() + 1 {
-            return Err(Error::Input);
+            return Err(Error::Index {
+                expected: self.max_index() + 1,
+                found: locked.index(),
+            });
         }
         self.cheques.push(Cheque::from(locked));
         Ok(())
@@ -153,7 +162,7 @@ impl Receipt {
     /// Locked -> Unlocked with secret. Err if nothing changes.
     pub fn apply_secret(&mut self, secret: Secret) -> Result<(), Error> {
         let lock = Lock::from(secret);
-        let mut changed = Err(Error::Unchanged);
+        let mut changed = Err(Error::UnknownSecret);
         for cheque in &mut self.cheques {
             if let Cheque::Locked(locked) = cheque
                 && locked.lock() == &lock
@@ -183,11 +192,11 @@ impl Receipt {
             .cheques
             .iter_mut()
             .find(|c| c.index() == new_locked.index())
-            .ok_or(Error::Input)?; // Assuming you have a NotFound error
+            .ok_or(Error::NoCheque(new_locked.index()))?;
 
         // Ensure it is actually in the Locked state
         let Some(old_locked) = existing_cheque.as_locked() else {
-            return Err(Error::Other);
+            return Err(Error::NotLocked(new_locked.index()));
         };
 
         // Enforce the strict safety invariants
@@ -195,7 +204,7 @@ impl Receipt {
             || new_locked.amount() <= old_locked.amount()
             || new_locked.timeout() <= old_locked.timeout()
         {
-            return Err(Error::Input);
+            return Err(Error::Replace(new_locked.index()));
         }
 
         // Perform the dangerous replacement

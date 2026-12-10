@@ -76,9 +76,7 @@ impl FromStr for Duration {
             "min" => time::Duration::from_secs(value * 60),
             "h" => time::Duration::from_secs(value * 3600),
             _ => {
-                return Err(ParseError::Constraint(format!(
-                    "unknown time unit '{unit}'; try one of: 'ms', 's', 'min' or 'h'"
-                )));
+                return Err(ParseError::TimeUnit(unit));
             }
         };
 
@@ -140,6 +138,7 @@ impl proptest::arbitrary::Arbitrary for Duration {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
     impl<'a> From<Duration> for PlutusData<'a> {
@@ -149,15 +148,15 @@ mod via_plutus_data {
     }
 
     impl<'a> TryFrom<&PlutusData<'a>> for Duration {
-        type Error = anyhow::Error;
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            Ok(Self::from_millis(u64::try_from(data)?))
+        type Error = DataError;
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            Ok(Self::from_millis(pd::uint(data, "Duration")?))
         }
     }
 
     impl<'a> TryFrom<PlutusData<'a>> for Duration {
-        type Error = anyhow::Error;
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
+        type Error = DataError;
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
             Self::try_from(&data)
         }
     }

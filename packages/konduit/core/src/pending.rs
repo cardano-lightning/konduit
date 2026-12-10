@@ -67,35 +67,27 @@ impl<'b, C> minicbor::Decode<'b, C> for Pending {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
-    use anyhow::anyhow;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
-    impl<'a> TryFrom<Vec<PlutusData<'a>>> for Pending {
-        type Error = anyhow::Error;
+    impl<'a> TryFrom<&PlutusData<'a>> for Pending {
+        type Error = DataError;
 
-        fn try_from(list: Vec<PlutusData<'a>>) -> anyhow::Result<Self> {
-            let [a, b, c] = <[PlutusData; 3]>::try_from(list)
-                .map_err(|_| anyhow!("invalid 'Pending': expected 3-element list"))?;
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            const OF: &str = "Pending";
+            let [a, b, c] = pd::record(data, OF)?;
             Ok(Self::new(
-                u64::try_from(&a)?,
-                Duration::try_from(b)?,
-                Lock::try_from(c)?,
+                pd::uint(&a, "amount").map_err(DataError::field(OF, 0))?,
+                Duration::try_from(&b).map_err(DataError::field(OF, 1))?,
+                Lock::try_from(&c).map_err(DataError::field(OF, 2))?,
             ))
         }
     }
 
-    impl<'a> TryFrom<&PlutusData<'a>> for Pending {
-        type Error = anyhow::Error;
-
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            Self::try_from(Vec::try_from(data)?)
-        }
-    }
-
     impl<'a> TryFrom<PlutusData<'a>> for Pending {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
             Self::try_from(&data)
         }
     }

@@ -7,15 +7,15 @@ use crate::{MAX_EXCLUDE_LENGTH, ParseError};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IndexesError {
-    #[error("Exceeds max allowed length")]
+    #[error("more than {MAX_EXCLUDE_LENGTH} indexes")]
     Length,
-    #[error("Less than last")]
+    #[error("index not greater than the last")]
     LessThanLast,
-    #[error("Ordering Error")]
+    #[error("indexes not in order")]
     Order,
-    #[error("Duplicate Error")]
+    #[error("duplicate index")]
     Duplicate,
-    #[error("Attempted to remove item not here")]
+    #[error("index not present")]
     NoIndex,
 }
 
@@ -51,7 +51,7 @@ impl str::FromStr for Indexes {
             .filter(|x| !x.is_empty())
             .map(|x| x.parse::<u64>())
             .collect::<Result<Vec<_>, _>>()?;
-        Self::new(inner).map_err(|e| ParseError::Constraint(e.to_string()))
+        Self::new(inner).map_err(ParseError::Indexes)
     }
 }
 
@@ -187,19 +187,15 @@ impl proptest::arbitrary::Arbitrary for Indexes {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
-    use anyhow::anyhow;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
     impl<'a> TryFrom<PlutusData<'a>> for Indexes {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
-            let l = data
-                .as_list()
-                .ok_or(anyhow!("Expected list"))?
-                .map(|x| x.as_integer().ok_or(anyhow!("Expected integer")))
-                .collect::<anyhow::Result<Vec<u64>>>()?;
-            Ok(Self::new(l)?)
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
+            let items = pd::items(&data, "Indexes", |x| pd::uint(x, "index"))?;
+            Self::new(items).map_err(DataError::Indexes)
         }
     }
 

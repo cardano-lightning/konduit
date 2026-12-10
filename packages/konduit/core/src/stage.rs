@@ -172,57 +172,47 @@ impl proptest::arbitrary::Arbitrary for Stage {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
-    use anyhow::anyhow;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::{PlutusData, constr};
 
     impl<'a> TryFrom<PlutusData<'a>> for Stage {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
-            let (variant, fields): (u64, Vec<PlutusData<'_>>) = (&data).try_into()?;
-
-            return match variant {
-                0 => try_opened(fields).map_err(|e| e.context("invalid 'Opened' variant")),
-                1 => try_closed(fields).map_err(|e| e.context("invalid 'Closed' variant")),
-                2 => try_responded(fields).map_err(|e| e.context("invalid 'Responded' variant")),
-                _ => Err(anyhow!("unknown variant: {variant}")),
-            };
-
-            fn try_opened(fields: Vec<PlutusData<'_>>) -> anyhow::Result<Stage> {
-                let [subbed, b] = <[PlutusData; 2]>::try_from(fields)
-                    .map_err(|vec| anyhow!("expected 2 fields, found {}", vec.len()))?;
-                let useds: Vec<Used> = b
-                    .as_list()
-                    .ok_or(anyhow!("Expected list"))?
-                    .map(|x| Used::try_from(&x))
-                    .collect::<anyhow::Result<Vec<Used>>>()?;
-                Ok(Stage::Opened(u64::try_from(&subbed)?, useds))
-            }
-
-            fn try_closed(fields: Vec<PlutusData<'_>>) -> anyhow::Result<Stage> {
-                let [subbed, b, c] = <[PlutusData; 3]>::try_from(fields)
-                    .map_err(|vec| anyhow!("expected 3 fields, found {}", vec.len()))?;
-                let useds: Vec<Used> = b
-                    .as_list()
-                    .ok_or(anyhow!("Expected list"))?
-                    .map(|x| Used::try_from(&x))
-                    .collect::<anyhow::Result<Vec<Used>>>()?;
-                Ok(Stage::Closed(
-                    u64::try_from(&subbed)?,
-                    useds,
-                    Duration::try_from(&c)?,
-                ))
-            }
-
-            fn try_responded(fields: Vec<PlutusData<'_>>) -> anyhow::Result<Stage> {
-                let [pends_amount, b] = <[PlutusData; 2]>::try_from(fields)
-                    .map_err(|vec| anyhow!("expected 2 fields, found {}", vec.len()))?;
-                let pendings: Vec<Pending> = b
-                    .as_list()
-                    .ok_or(anyhow!("Expected list"))?
-                    .map(|x| Pending::try_from(&x))
-                    .collect::<anyhow::Result<Vec<Pending>>>()?;
-                Ok(Stage::Responded(u64::try_from(&pends_amount)?, pendings))
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
+            match pd::constr(&data, "Stage")? {
+                (0, fields) => {
+                    const OF: &str = "Opened";
+                    let [subbed, useds] = pd::fields(fields, OF)?;
+                    Ok(Stage::Opened(
+                        pd::uint(&subbed, "subbed").map_err(DataError::field(OF, 0))?,
+                        pd::items(&useds, "useds", |x| Used::try_from(x))
+                            .map_err(DataError::field(OF, 1))?,
+                    ))
+                }
+                (1, fields) => {
+                    const OF: &str = "Closed";
+                    let [subbed, useds, elapse_at] = pd::fields(fields, OF)?;
+                    Ok(Stage::Closed(
+                        pd::uint(&subbed, "subbed").map_err(DataError::field(OF, 0))?,
+                        pd::items(&useds, "useds", |x| Used::try_from(x))
+                            .map_err(DataError::field(OF, 1))?,
+                        Duration::try_from(&elapse_at).map_err(DataError::field(OF, 2))?,
+                    ))
+                }
+                (2, fields) => {
+                    const OF: &str = "Responded";
+                    let [pends_amount, pendings] = pd::fields(fields, OF)?;
+                    Ok(Stage::Responded(
+                        pd::uint(&pends_amount, "pends amount").map_err(DataError::field(OF, 0))?,
+                        pd::items(&pendings, "pendings", |x| Pending::try_from(x))
+                            .map_err(DataError::field(OF, 1))?,
+                    ))
+                }
+                (found, _) => Err(DataError::Variant {
+                    of: "Stage",
+                    max: 2,
+                    found,
+                }),
             }
         }
     }

@@ -17,7 +17,7 @@ crate-type = ["cdylib", "rlib"]
 default = ["proptest"]
 serde = ["dep:serde"]
 json = ["serde", "dep:serde_json"]
-cardano_sdk = ["dep:cardano-sdk", "dep:anyhow"]
+cardano_sdk = ["dep:cardano-sdk"]
 proptest = [
   "json",
   "dep:proptest",
@@ -27,7 +27,6 @@ proptest = [
 ]
 
 [dependencies]
-anyhow = { workspace = true, optional = true }
 cardano-sdk = { workspace = true, optional = true, features = [] }
 # cbor-with = { workspace = true, features = ["full"] }
 cryptoxide.workspace = true

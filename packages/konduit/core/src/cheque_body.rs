@@ -119,7 +119,7 @@ where
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
-    use anyhow::anyhow;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
     impl<'a, T> From<ChequeBody<T>> for PlutusData<'a>
@@ -139,33 +139,20 @@ mod via_plutus_data {
 
     impl<'a, T> TryFrom<PlutusData<'a>> for ChequeBody<T>
     where
-        T: for<'b> TryFrom<PlutusData<'b>, Error = anyhow::Error>,
+        T: for<'b> TryFrom<PlutusData<'b>, Error = DataError>,
     {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
-            let items: Vec<PlutusData<'_>> = data
-                .as_list()
-                .ok_or(anyhow!("expected list for ChequeBody"))?
-                .collect();
-            let [index_pd, amount_pd, timeout_pd, latch_pd]: [PlutusData<'_>; 4] = items
-                .try_into()
-                .map_err(|_| anyhow!("expected 4 fields in ChequeBody"))?;
-            let index: u64 = index_pd
-                .as_integer()
-                .ok_or(anyhow!("expected integer for index"))?;
-            let amount: u64 = amount_pd
-                .as_integer()
-                .ok_or(anyhow!("expected integer for amount"))?;
-            let timeout_ms: u64 = timeout_pd
-                .as_integer()
-                .ok_or(anyhow!("expected integer for timeout"))?;
-            let latch = T::try_from(latch_pd)?;
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
+            const OF: &str = "ChequeBody";
+            let [index, amount, timeout, latch] = pd::record(&data, OF)?;
             Ok(Self::new(
-                index,
-                amount,
-                Duration::from_millis(timeout_ms),
-                latch,
+                pd::uint(&index, "index").map_err(DataError::field(OF, 0))?,
+                pd::uint(&amount, "amount").map_err(DataError::field(OF, 1))?,
+                Duration::from_millis(
+                    pd::uint(&timeout, "timeout").map_err(DataError::field(OF, 2))?,
+                ),
+                T::try_from(latch).map_err(DataError::field(OF, 3))?,
             ))
         }
     }

@@ -94,21 +94,21 @@ impl From<&Tag> for Vec<u8> {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
     impl<'a> TryFrom<&PlutusData<'a>> for Tag {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            let tag = <&'_ [u8]>::try_from(data).map_err(|e| e.context("invalid tag"))?;
-            Ok(Self(Vec::from(tag)))
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            Ok(Self(Vec::from(pd::bytes(data, "Tag")?)))
         }
     }
 
     impl<'a> TryFrom<PlutusData<'a>> for Tag {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
             Self::try_from(&data)
         }
     }

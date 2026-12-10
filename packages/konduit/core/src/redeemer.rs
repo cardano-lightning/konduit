@@ -458,28 +458,31 @@ impl proptest::arbitrary::Arbitrary for Redeemer {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
-    use anyhow::anyhow;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::{PlutusData, constr};
+
+    fn variant(of: &'static str, max: u64, found: u64) -> DataError {
+        DataError::Variant { of, max, found }
+    }
 
     // --- Eol ---
 
     impl<'a> TryFrom<&PlutusData<'a>> for Eol {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            let (tag, _fields) = data.as_constr().ok_or(anyhow!("Not a constructor"))?;
-            match tag {
-                0 => Ok(Eol::End),
-                1 => Ok(Eol::Elapse),
-                _ => Err(anyhow!("Unknown Eol tag: {}", tag)),
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            match pd::constr(data, "Eol")? {
+                (0, _) => Ok(Eol::End),
+                (1, _) => Ok(Eol::Elapse),
+                (found, _) => Err(variant("Eol", 1, found)),
             }
         }
     }
 
     impl<'a> TryFrom<PlutusData<'a>> for Eol {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
             Eol::try_from(&data)
         }
     }
@@ -496,60 +499,55 @@ mod via_plutus_data {
     // --- Cont ---
 
     impl<'a> TryFrom<&PlutusData<'a>> for Cont {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            let (tag, fields) = data.as_constr().ok_or(anyhow!("Not a constructor"))?;
-            match tag {
-                0 => Ok(Cont::Add),
-                1 => {
-                    let [a, b] = <[PlutusData; 2]>::try_from(fields.collect::<Vec<_>>())
-                        .map_err(|_| anyhow!("invalid 'Cont::Sub'"))?;
-                    let squash = Squash::try_from(a)?;
-                    let unlocked = <Vec<PlutusData>>::try_from(&b)?
-                        .into_iter()
-                        .map(|x| Unlocked::try_from(&x))
-                        .collect::<anyhow::Result<Vec<Unlocked>>>()?;
-                    Ok(Cont::Sub(squash, unlocked))
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            match pd::constr(data, "Cont")? {
+                (0, _) => Ok(Cont::Add),
+                (1, fields) => {
+                    const OF: &str = "Sub";
+                    let [a, b] = pd::fields(fields, OF)?;
+                    Ok(Cont::Sub(
+                        Squash::try_from(a).map_err(DataError::field(OF, 0))?,
+                        pd::items(&b, "unlockeds", |x| Unlocked::try_from(x))
+                            .map_err(DataError::field(OF, 1))?,
+                    ))
                 }
-                2 => Ok(Cont::Close),
-                3 => {
-                    let [a, b] = <[PlutusData; 2]>::try_from(fields.collect::<Vec<_>>())
-                        .map_err(|_| anyhow!("invalid 'Cont::Respond'"))?;
-                    let squash = Squash::try_from(a)?;
-                    let cheques = <Vec<PlutusData>>::try_from(&b)?
-                        .into_iter()
-                        .map(Cheque::try_from)
-                        .collect::<anyhow::Result<Vec<Cheque>>>()?;
-                    Ok(Cont::Respond(squash, cheques))
+                (2, _) => Ok(Cont::Close),
+                (3, fields) => {
+                    const OF: &str = "Respond";
+                    let [a, b] = pd::fields(fields, OF)?;
+                    Ok(Cont::Respond(
+                        Squash::try_from(a).map_err(DataError::field(OF, 0))?,
+                        pd::items(&b, "cheques", |x| Cheque::try_from(x.clone()))
+                            .map_err(DataError::field(OF, 1))?,
+                    ))
                 }
-                4 => {
-                    let [a] = <[PlutusData; 1]>::try_from(fields.collect::<Vec<_>>())
-                        .map_err(|_| anyhow!("invalid 'Cont::Unlock'"))?;
-                    let unpends = <Vec<PlutusData>>::try_from(&a)?
-                        .into_iter()
-                        .map(Unpend::try_from)
-                        .collect::<anyhow::Result<Vec<Unpend>>>()?;
-                    Ok(Cont::Unlock(unpends))
+                (4, fields) => {
+                    const OF: &str = "Unlock";
+                    let [a] = pd::fields(fields, OF)?;
+                    Ok(Cont::Unlock(
+                        pd::items(&a, "unpends", |x| Unpend::try_from(x))
+                            .map_err(DataError::field(OF, 0))?,
+                    ))
                 }
-                5 => {
-                    let [field] = <[PlutusData; 1]>::try_from(fields.collect::<Vec<_>>())
-                        .map_err(|_| anyhow!("invalid 'Cont::Expire'"))?;
-                    let unpends = <Vec<PlutusData>>::try_from(&field)?
-                        .into_iter()
-                        .map(Unpend::try_from)
-                        .collect::<anyhow::Result<Vec<Unpend>>>()?;
-                    Ok(Cont::Expire(unpends))
+                (5, fields) => {
+                    const OF: &str = "Expire";
+                    let [a] = pd::fields(fields, OF)?;
+                    Ok(Cont::Expire(
+                        pd::items(&a, "unpends", |x| Unpend::try_from(x))
+                            .map_err(DataError::field(OF, 0))?,
+                    ))
                 }
-                _ => Err(anyhow!("Unknown Cont tag: {}", tag)),
+                (found, _) => Err(variant("Cont", 5, found)),
             }
         }
     }
 
     impl<'a> TryFrom<PlutusData<'a>> for Cont {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
             Cont::try_from(&data)
         }
     }
@@ -604,24 +602,23 @@ mod via_plutus_data {
     // --- Step ---
 
     impl<'a> TryFrom<&PlutusData<'a>> for Step {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            let (tag, fields) = data.as_constr().ok_or(anyhow!("Not a constructor"))?;
-            let [field] = <[PlutusData; 1]>::try_from(fields.collect::<Vec<_>>())
-                .map_err(|_| anyhow!("invalid 'Step'"))?;
-            match tag {
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            let (index, fields) = pd::constr(data, "Step")?;
+            let [field] = pd::fields(fields, "Step")?;
+            match index {
                 0 => Ok(Step::Cont(Cont::try_from(field)?)),
                 1 => Ok(Step::Eol(Eol::try_from(field)?)),
-                _ => Err(anyhow!("Unknown Step tag: {}", tag)),
+                found => Err(variant("Step", 1, found)),
             }
         }
     }
 
     impl<'a> TryFrom<PlutusData<'a>> for Step {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
             Step::try_from(&data)
         }
     }
@@ -638,31 +635,28 @@ mod via_plutus_data {
     // --- Redeemer ---
 
     impl<'a> TryFrom<&PlutusData<'a>> for Redeemer {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            let (tag, fields) = data.as_constr().ok_or(anyhow!("Not a constructor"))?;
-            match tag {
-                0 => Ok(Redeemer::Defer),
-                1 => {
-                    let [steps_pd] = <[PlutusData; 1]>::try_from(fields.collect::<Vec<_>>())
-                        .map_err(|_| anyhow!("invalid 'Redeemer::Main'"))?;
-                    let steps = <Vec<PlutusData>>::try_from(&steps_pd)?
-                        .into_iter()
-                        .map(Step::try_from)
-                        .collect::<anyhow::Result<Vec<Step>>>()?;
-                    Ok(Redeemer::Main(steps))
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            match pd::constr(data, "Redeemer")? {
+                (0, _) => Ok(Redeemer::Defer),
+                (1, fields) => {
+                    let [steps] = pd::fields(fields, "Main")?;
+                    Ok(Redeemer::Main(
+                        pd::items(&steps, "steps", |x| Step::try_from(x))
+                            .map_err(DataError::field("Main", 0))?,
+                    ))
                 }
-                2 => Ok(Redeemer::Mutual),
-                _ => Err(anyhow!("Unknown Redeemer tag: {}", tag)),
+                (2, _) => Ok(Redeemer::Mutual),
+                (found, _) => Err(variant("Redeemer", 2, found)),
             }
         }
     }
 
     impl<'a> TryFrom<PlutusData<'a>> for Redeemer {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
             Redeemer::try_from(&data)
         }
     }

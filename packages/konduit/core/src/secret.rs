@@ -98,21 +98,21 @@ fn verify_encoding_differs_from_default_array() {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
     impl<'a> TryFrom<&PlutusData<'a>> for Secret {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            let v = <&'_ [u8]>::try_from(data).map_err(|e| e.context("invalid secret"))?;
-            Ok(Self(try_into_array(v)?))
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            Ok(Self(pd::array(data, "Secret")?))
         }
     }
 
     impl<'a> TryFrom<PlutusData<'a>> for Secret {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
             Self::try_from(&data)
         }
     }

@@ -2672,7 +2672,6 @@ dependencies = [
 name = "konduit-core"
 version = "0.0.0"
 dependencies = [
- "anyhow",
  "cardano-sdk",
  "cryptoxide 0.5.1",
  "hex",

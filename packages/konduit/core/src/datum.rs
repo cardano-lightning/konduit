@@ -79,32 +79,27 @@ where
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
-    use anyhow::anyhow;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
     impl<'a> TryFrom<&PlutusData<'a>> for Datum {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            let items: Vec<PlutusData<'_>> = data
-                .as_list()
-                .ok_or(anyhow!("expected list for Datum"))?
-                .collect();
-            let [a, b, c]: [PlutusData<'_>; 3] = items
-                .try_into()
-                .map_err(|_| anyhow!("expected 3 fields in Datum"))?;
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            const OF: &str = "Datum";
+            let [a, b, c] = pd::record(data, OF)?;
             Ok(Self {
-                own_hash: *<&[u8; 28]>::try_from(&a)?,
-                constants: Constants::try_from(&b)?,
-                stage: Stage::try_from(c)?,
+                own_hash: pd::array(&a, "script hash").map_err(DataError::field(OF, 0))?,
+                constants: Constants::try_from(&b).map_err(DataError::field(OF, 1))?,
+                stage: Stage::try_from(c).map_err(DataError::field(OF, 2))?,
             })
         }
     }
 
     impl<'a> TryFrom<PlutusData<'a>> for Datum {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
             Self::try_from(&data)
         }
     }

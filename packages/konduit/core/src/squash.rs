@@ -171,37 +171,27 @@ impl proptest::arbitrary::Arbitrary for Squash {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
-    use anyhow::anyhow;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
-    impl<'a> TryFrom<Vec<PlutusData<'a>>> for Squash {
-        type Error = anyhow::Error;
+    impl<'a> TryFrom<PlutusData<'a>> for Squash {
+        type Error = DataError;
 
-        fn try_from(value: Vec<PlutusData<'a>>) -> anyhow::Result<Self> {
-            let [a, b] = <[PlutusData; 2]>::try_from(value)
-                .map_err(|_| anyhow!("invalid 'Squash': expected 2-element list"))?;
-            let sig_bytes: [u8; 64] = *<&[u8; 64]>::try_from(&b)?;
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
+            const OF: &str = "Squash";
+            let [a, b] = pd::record(&data, OF)?;
             Ok(Self::new(
-                SquashBody::try_from(a)?,
-                Signature::from_bytes(sig_bytes),
+                SquashBody::try_from(a).map_err(DataError::field(OF, 0))?,
+                Signature::from_bytes(pd::array(&b, "Signature").map_err(DataError::field(OF, 1))?),
             ))
         }
     }
 
-    impl<'a> TryFrom<PlutusData<'a>> for Squash {
-        type Error = anyhow::Error;
-
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
-            Self::try_from(Vec::try_from(&data)?)
-        }
-    }
-
     impl<'a> TryFrom<PlutusData<'a>> for Squash<Verified> {
-        type Error = anyhow::Error;
-        fn try_from(_: PlutusData<'a>) -> anyhow::Result<Self> {
-            anyhow::bail!(
-                "Squash<Verified> cannot be decoded; decode as Squash<Unverified> and call try_verify"
-            )
+        type Error = DataError;
+
+        fn try_from(_: PlutusData<'a>) -> Result<Self, DataError> {
+            Err(DataError::Verified { of: "Squash" })
         }
     }
 

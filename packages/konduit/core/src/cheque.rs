@@ -239,22 +239,21 @@ impl proptest::arbitrary::Arbitrary for Cheque {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
-    use anyhow::anyhow;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
     impl<'a> TryFrom<PlutusData<'a>> for Cheque {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
-            let (variant, fields): (u64, Vec<PlutusData<'_>>) = (&data).try_into()?;
-            match variant {
-                0 => Unlocked::try_from(fields)
-                    .map(Cheque::Unlocked)
-                    .map_err(|e| e.context("invalid 'Unlocked' variant")),
-                1 => Locked::try_from(fields)
-                    .map(Cheque::Locked)
-                    .map_err(|e| e.context("invalid 'Locked' variant")),
-                _ => Err(anyhow!("unknown Cheque variant: {variant}")),
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
+            match pd::constr(&data, "Cheque")? {
+                (0, fields) => Unlocked::try_from(fields).map(Cheque::Unlocked),
+                (1, fields) => Locked::try_from(fields).map(Cheque::Locked),
+                (found, _) => Err(DataError::Variant {
+                    of: "Cheque",
+                    max: 1,
+                    found,
+                }),
             }
         }
     }

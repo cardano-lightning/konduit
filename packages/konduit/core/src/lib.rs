@@ -91,6 +91,15 @@ pub(crate) mod utils;
 mod parse_error;
 pub use parse_error::ParseError;
 
+mod data_error;
+pub use data_error::DataError;
+
+mod error;
+pub use error::Error;
+
+#[cfg(feature = "cardano_sdk")]
+pub(crate) mod plutus_data;
+
 #[cfg(feature = "serde")]
 pub mod serde;
 

@@ -56,31 +56,26 @@ impl<'b, C> minicbor::Decode<'b, C> for Used {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
-    use anyhow::anyhow;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
-    impl<'a> TryFrom<Vec<PlutusData<'a>>> for Used {
-        type Error = anyhow::Error;
-
-        fn try_from(list: Vec<PlutusData<'a>>) -> anyhow::Result<Self> {
-            let [a, b] = <[PlutusData; 2]>::try_from(list)
-                .map_err(|_| anyhow!("invalid 'Used': expected 2-element list"))?;
-            Ok(Self::new(u64::try_from(&a)?, u64::try_from(&b)?))
-        }
-    }
-
     impl<'a> TryFrom<&PlutusData<'a>> for Used {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            Self::try_from(Vec::try_from(data)?)
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            const OF: &str = "Used";
+            let [a, b] = pd::record(data, OF)?;
+            Ok(Self::new(
+                pd::uint(&a, "index").map_err(DataError::field(OF, 0))?,
+                pd::uint(&b, "amount").map_err(DataError::field(OF, 1))?,
+            ))
         }
     }
 
     impl<'a> TryFrom<PlutusData<'a>> for Used {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
             Self::try_from(&data)
         }
     }

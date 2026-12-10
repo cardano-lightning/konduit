@@ -1,5 +1,5 @@
 /// Error type for cryptographic signature verification failures.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VerifyError {
     #[error("invalid signature")]
     InvalidSignature,

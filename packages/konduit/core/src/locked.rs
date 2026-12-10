@@ -71,36 +71,37 @@ impl proptest::arbitrary::Arbitrary for Locked<Unverified> {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
     impl<'a> TryFrom<&PlutusData<'a>> for Locked<Unverified> {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            let fields: Vec<PlutusData<'_>> = Vec::try_from(data)?;
-            Self::try_from(fields)
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            Self::try_from(pd::list(data, "Locked")?)
         }
     }
 
     impl<'a> TryFrom<PlutusData<'a>> for Locked<Unverified> {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
-            let fields: Vec<PlutusData<'_>> = Vec::try_from(&data)?;
-            Self::try_from(fields)
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
+            Self::try_from(&data)
         }
     }
 
+    /// The fields of a Locked, as in a list or in `Cheque`'s constructor.
     impl<'a> TryFrom<Vec<PlutusData<'a>>> for Locked<Unverified> {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(list: Vec<PlutusData<'a>>) -> anyhow::Result<Self> {
-            let [a, b] = <[PlutusData; 2]>::try_from(list)
-                .map_err(|_| anyhow::anyhow!("invalid 'Locked': expected 2-element list"))?;
-            let sig_bytes: [u8; 64] = *<&[u8; 64]>::try_from(&b)?;
+        fn try_from(list: Vec<PlutusData<'a>>) -> Result<Self, DataError> {
+            const OF: &str = "Locked";
+            let [a, b] = pd::fields(list, OF)?;
             Ok(Self::new(
-                ChequeBody::try_from(a)?,
-                crate::Signature::from_bytes(sig_bytes),
+                ChequeBody::try_from(a).map_err(DataError::field(OF, 0))?,
+                crate::Signature::from_bytes(
+                    pd::array(&b, "Signature").map_err(DataError::field(OF, 1))?,
+                ),
             ))
         }
     }

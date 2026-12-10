@@ -75,25 +75,26 @@ impl<'b, C> minicbor::Decode<'b, C> for Unpend {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
     impl<'a> TryFrom<&PlutusData<'a>> for Unpend {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            let bytes = <&[u8]>::try_from(data).map_err(|e| e.context("invalid unpend"))?;
-            Ok(match bytes.len() {
-                0 => Unpend::Continue,
-                32 => Unpend::Unlock(<[u8; 32]>::try_from(bytes)?),
-                _ => Unpend::Expire,
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            let bytes = pd::bytes(data, "Unpend")?;
+            Ok(match <[u8; 32]>::try_from(bytes) {
+                Ok(secret) => Unpend::Unlock(secret),
+                Err(_) if bytes.is_empty() => Unpend::Continue,
+                Err(_) => Unpend::Expire,
             })
         }
     }
 
     impl<'a> TryFrom<PlutusData<'a>> for Unpend {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: PlutusData<'a>) -> anyhow::Result<Self> {
+        fn try_from(data: PlutusData<'a>) -> Result<Self, DataError> {
             Self::try_from(&data)
         }
     }

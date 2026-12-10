@@ -94,21 +94,24 @@ impl proptest::arbitrary::Arbitrary for Constants {
 #[cfg(feature = "cardano_sdk")]
 mod via_plutus_data {
     use super::*;
-    use anyhow::anyhow;
+    use crate::{DataError, plutus_data as pd};
     use cardano_sdk::PlutusData;
 
     impl<'a> TryFrom<&PlutusData<'a>> for Constants {
-        type Error = anyhow::Error;
+        type Error = DataError;
 
-        fn try_from(data: &PlutusData<'a>) -> anyhow::Result<Self> {
-            let fields = data.as_list().ok_or(anyhow!("Not a constructor"))?;
-            let [a, b, c, d] = <[PlutusData; 4]>::try_from(fields.collect::<Vec<_>>())
-                .map_err(|_| anyhow!("invalid 'Constants': expected 4 fields"))?;
+        fn try_from(data: &PlutusData<'a>) -> Result<Self, DataError> {
+            const OF: &str = "Constants";
+            let [a, b, c, d] = pd::record(data, OF)?;
             Ok(Self {
-                tag: Tag::try_from(&a)?,
-                add_vkey: VerifyingKey::from_bytes(*<&[u8; 32]>::try_from(&b)?),
-                sub_vkey: VerifyingKey::from_bytes(*<&[u8; 32]>::try_from(&c)?),
-                close_period: Duration::try_from(&d)?,
+                tag: Tag::try_from(&a).map_err(DataError::field(OF, 0))?,
+                add_vkey: VerifyingKey::from_bytes(
+                    pd::array(&b, "VerifyingKey").map_err(DataError::field(OF, 1))?,
+                ),
+                sub_vkey: VerifyingKey::from_bytes(
+                    pd::array(&c, "VerifyingKey").map_err(DataError::field(OF, 2))?,
+                ),
+                close_period: Duration::try_from(&d).map_err(DataError::field(OF, 3))?,
             })
         }
     }
