@@ -15,19 +15,19 @@ pub struct ChannelData {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
-    #[error("Expect Shelley Address")]
+    #[error("expected a shelley address")]
     ShelleyAddress,
-    #[error("Expect Script Payment Credential")]
+    #[error("expected a script payment credential")]
     ScriptCredential,
-    #[error("Expect Konduit Payment Credential")]
+    #[error("expected the konduit payment credential")]
     KonduitCredential,
-    #[error("Expect datum")]
+    #[error("expected a datum")]
     Datum,
-    #[error("Expect Inline datum")]
+    #[error("expected an inline datum")]
     Inline,
-    #[error("Failed to parse datum")]
+    #[error("invalid datum")]
     ParseDatum,
-    #[error("Own hash is wrong")]
+    #[error("datum names another script as its own")]
     OwnHash,
 }
 

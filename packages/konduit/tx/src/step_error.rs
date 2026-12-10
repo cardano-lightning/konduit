@@ -2,17 +2,17 @@ use konduit_core::Duration;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum StepError {
-    #[error("Step had no effect on variables")]
+    #[error("step had no effect")]
     NoStep,
-    #[error("Lower bound required but not set")]
+    #[error("lower bound required")]
     NoLower,
-    #[error("Too early: Set {0}, Need > {0}")]
+    #[error("too early: lower bound {0}, need after {1}")]
     Early(Duration, Duration),
-    #[error("Pair (Stage, Step) ({0}, {1}) are incompat")]
+    #[error("{0} cannot {1}")]
     Pair(String, String),
-    #[error("Terminal `Expire`. Should be `End`")]
+    #[error("terminal expire: end instead")]
     Expire,
-    #[error("Other :: {0}")]
+    #[error("{0}")]
     Other(String),
 }
 

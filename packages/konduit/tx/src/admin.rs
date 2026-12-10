@@ -11,7 +11,7 @@ pub fn deploy(
     script: PlutusScript,
     host_address: Address<address::kind::Any>,
     change_address: Address<address::kind::Any>,
-) -> anyhow::Result<Transaction<ReadyForSigning>> {
+) -> Result<Transaction<ReadyForSigning>, crate::Error> {
     let outputs = vec![Output::to(host_address).with_plutus_script(script)];
 
     let inputs = utxos.keys().map(|input| (input.clone(), None));
@@ -21,6 +21,7 @@ pub fn deploy(
             .with_change_strategy(ChangeStrategy::as_last_output(change_address.to_owned()))
             .ok()
     })
+    .map_err(crate::Error::sdk)
 }
 
 pub fn send(
@@ -30,7 +31,7 @@ pub fn send(
     receivers: Vec<(Address<address::kind::Any>, Value<u64>)>,
     // Anything left over is sent to the change address
     change_address: Address<address::kind::Any>,
-) -> anyhow::Result<Transaction<ReadyForSigning>> {
+) -> Result<Transaction<ReadyForSigning>, crate::Error> {
     let outputs = receivers
         .into_iter()
         .map(|(a, v)| Output::new(a, v))
@@ -42,4 +43,5 @@ pub fn send(
             .with_change_strategy(ChangeStrategy::as_last_output(change_address.to_owned()))
             .ok()
     })
+    .map_err(crate::Error::sdk)
 }

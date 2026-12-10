@@ -158,7 +158,7 @@ pub fn filter_channels(
 pub fn select_utxos(
     utxos: &Utxos,
     amount: Lovelace,
-) -> anyhow::Result<Vec<(Input, Option<PlutusData<'static>>)>> {
+) -> Result<Vec<(Input, Option<PlutusData<'static>>)>, crate::Error> {
     if amount == 0 {
         return Ok(vec![]);
     }
@@ -189,9 +189,7 @@ pub fn select_utxos(
     }
 
     if total_lovelace < amount {
-        return Err(anyhow::anyhow!(
-            "insufficient funds in wallet to cover the amount"
-        ));
+        return Err(crate::Error::InsufficientFunds { amount });
     }
 
     Ok(selected_inputs)

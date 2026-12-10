@@ -3,7 +3,7 @@ use cardano_sdk::{Input, Output};
 use crate::{Lovelace, Utxos};
 
 /// Select utxos to cover fees and collaterals
-pub fn select(utxos: &Utxos, amount: Lovelace) -> anyhow::Result<Vec<Input>> {
+pub fn select(utxos: &Utxos, amount: Lovelace) -> Result<Vec<Input>, crate::Error> {
     if amount == 0 {
         return Ok(vec![]);
     }
@@ -23,16 +23,14 @@ pub fn select(utxos: &Utxos, amount: Lovelace) -> anyhow::Result<Vec<Input>> {
     }
 
     if total_lovelace < amount {
-        return Err(anyhow::anyhow!(
-            "insufficient funds in wallet to cover the amount"
-        ));
+        return Err(crate::Error::InsufficientFunds { amount });
     }
 
     Ok(selected_inputs)
 }
 
 /// Select utxos to cover fees and collaterals
-pub fn select_no_script(utxos: &Utxos, amount: Lovelace) -> anyhow::Result<Vec<Input>> {
+pub fn select_no_script(utxos: &Utxos, amount: Lovelace) -> Result<Vec<Input>, crate::Error> {
     let utxos = utxos
         .iter()
         .filter(|(_, output)| output.script().is_none())

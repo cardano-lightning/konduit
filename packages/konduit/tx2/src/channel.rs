@@ -16,19 +16,19 @@ use crate::{
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum FromOutputError {
-    #[error("Expect Shelley Address")]
+    #[error("expected a shelley address")]
     ShelleyAddress,
-    #[error("Expect Script Payment Credential")]
+    #[error("expected a script payment credential")]
     ScriptCredential,
-    #[error("Expect Konduit Payment Credential")]
+    #[error("expected the konduit payment credential")]
     KonduitCredential,
-    #[error("Expect datum")]
+    #[error("expected a datum")]
     Datum,
-    #[error("Expect Inline datum")]
+    #[error("expected an inline datum")]
     Inline,
-    #[error("Failed to parse datum")]
-    ParseDatum,
-    #[error("Own hash is wrong")]
+    #[error("invalid datum: {0}")]
+    ParseDatum(konduit_core::DataError),
+    #[error("datum names another script as its own")]
     OwnHash,
 }
 
@@ -73,7 +73,7 @@ impl TryFrom<&Output> for Channel {
             own_hash,
             constants,
             stage,
-        } = Datum::try_from(data).map_err(|_| FromOutputError::ParseDatum)?;
+        } = Datum::try_from(data).map_err(FromOutputError::ParseDatum)?;
         if own_hash != <[u8; 28]>::from(KONDUIT_VALIDATOR.hash) {
             return Err(FromOutputError::OwnHash);
         }
@@ -263,7 +263,7 @@ impl Channel {
 
     fn want_add(&self, amount: u64) -> Result<Will, StepError> {
         let Stage::Opened(_, _) = &self.stage else {
-            return Err(StepError::pair(self.stage.label(), "Add"));
+            return Err(StepError::pair(self.stage.label(), "add"));
         };
         if amount == 0 {
             return Err(StepError::NoStep);
@@ -281,7 +281,7 @@ impl Channel {
         interval: &Interval,
     ) -> Result<Will, StepError> {
         let Stage::Opened(subbed, useds) = &self.stage else {
-            return Err(StepError::pair(self.stage.label(), "Sub"));
+            return Err(StepError::pair(self.stage.label(), "sub"));
         };
         let Some(upper) = interval.upper else {
             return Err(StepError::Bound {
@@ -304,7 +304,7 @@ impl Channel {
 
     fn want_close(&self, interval: &Interval) -> Result<Will, StepError> {
         let Stage::Opened(subbed, used) = &self.stage else {
-            return Err(StepError::pair(self.stage.label(), "Close"));
+            return Err(StepError::pair(self.stage.label(), "close"));
         };
         let Some(upper) = interval.upper else {
             return Err(StepError::Bound {
@@ -326,7 +326,7 @@ impl Channel {
         interval: &Interval,
     ) -> Result<Will, StepError> {
         let Stage::Closed(subbed, useds, elapse_at) = &self.stage else {
-            return Err(StepError::pair(self.stage.label(), "Respond"));
+            return Err(StepError::pair(self.stage.label(), "respond"));
         };
         let Some(upper) = interval.upper else {
             return Err(StepError::Bound {
@@ -357,7 +357,7 @@ impl Channel {
     /// strictly after `elapse_at`.
     fn want_elapse(&self, interval: &Interval) -> Result<Will, StepError> {
         let Some(elapse_at) = self.elapse_at() else {
-            return Err(StepError::pair(self.stage.label(), "Elapse"));
+            return Err(StepError::pair(self.stage.label(), "elapse"));
         };
         let Some(lower) = interval.lower else {
             return Err(StepError::Bound {
@@ -374,7 +374,7 @@ impl Channel {
 
     fn want_end(&self, interval: &Interval) -> Result<Will, StepError> {
         let Stage::Responded(_pendings_amount, pendings) = self.stage() else {
-            return Err(StepError::pair(self.stage.label(), "End"));
+            return Err(StepError::pair(self.stage.label(), "end"));
         };
         if !pendings.is_empty() {
             let Some(lower) = interval.lower else {
@@ -398,7 +398,7 @@ impl Channel {
     /// matching secret was supplied.
     fn want_unlock(&self, secrets: &[Secret], interval: &Interval) -> Result<Will, StepError> {
         let Stage::Responded(_pendings_amount, pendings) = self.stage() else {
-            return Err(StepError::pair(self.stage.label(), "Unlock"));
+            return Err(StepError::pair(self.stage.label(), "unlock"));
         };
         let Some(upper) = interval.upper else {
             return Err(StepError::Bound {
@@ -439,7 +439,7 @@ impl Channel {
     /// total the continuing output holds.
     fn want_expire(&self, interval: &Interval) -> Result<Will, StepError> {
         let Stage::Responded(_pendings_amount, pendings) = self.stage() else {
-            return Err(StepError::pair(self.stage.label(), "Expire"));
+            return Err(StepError::pair(self.stage.label(), "expire"));
         };
         let Some(lower) = interval.lower else {
             return Err(StepError::Bound {

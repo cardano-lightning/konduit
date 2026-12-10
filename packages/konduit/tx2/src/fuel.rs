@@ -82,7 +82,7 @@ pub fn saturating_sub_value(a: &Value<u64>, b: &Value<u64>) -> Value<u64> {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum SelectError {
-    #[error("Funds exhausted, but value NotCovered : {0}")]
+    #[error("funds exhausted: {0} not covered")]
     NotCovered(Value<u64>),
 }
 

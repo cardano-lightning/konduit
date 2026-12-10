@@ -42,7 +42,7 @@ pub fn tx(
     intents: BTreeMap<Tag, Intent>,
     utxos: &Utxos,
     bounds: Bounds,
-) -> anyhow::Result<Transaction<ReadyForSigning>> {
+) -> Result<Transaction<ReadyForSigning>, crate::Error> {
     let wallet_address: Address<kind::Any> =
         wallet.to_address(network_parameters.network_id).into();
 
@@ -84,7 +84,7 @@ pub fn tx_with(
     intents: BTreeMap<Tag, Intent>,
     utxos: &Utxos,
     bounds: Bounds,
-) -> anyhow::Result<Transaction<ReadyForSigning>> {
+) -> Result<Transaction<ReadyForSigning>, crate::Error> {
     let reference_utxo = find_reference_script(utxos);
 
     let consumer_channels = utxos
@@ -118,7 +118,7 @@ pub fn tx_with(
         .collect::<Vec<_>>();
 
     if opens.is_empty() && steppeds.inputs().is_empty() {
-        return Err(anyhow::anyhow!("Empty tx"));
+        return Err(crate::Error::Empty);
     }
 
     crate::tx::tx(

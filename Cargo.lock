@@ -2794,7 +2794,6 @@ dependencies = [
 name = "konduit-tx"
 version = "0.0.0"
 dependencies = [
- "anyhow",
  "cardano-sdk",
  "hex",
  "konduit-core",
@@ -2808,7 +2807,6 @@ dependencies = [
 name = "konduit-tx2"
 version = "0.0.0"
 dependencies = [
- "anyhow",
  "cardano-sdk",
  "hex",
  "konduit-core",

@@ -36,10 +36,10 @@ pub fn tx(
     receipts: &BTreeMap<Keytag, Receipt>,
     utxos: &Utxos,
     upper: &PosixMilliseconds,
-) -> anyhow::Result<Transaction<ReadyForSigning>> {
+) -> Result<Transaction<ReadyForSigning>, crate::Error> {
     let reference_utxo = find_reference_script(utxos);
     if reference_utxo.is_none() {
-        return Err(anyhow::anyhow!("No konduit reference found"));
+        return Err(crate::Error::NoReference);
     };
     let change_address = wallet.to_address(network_parameters.network_id);
     let steppeds = utxos

@@ -26,6 +26,9 @@ pub use interval::Interval;
 pub mod validator;
 pub use validator::*;
 
+mod error;
+pub use error::Error;
+
 mod cbor_box;
 
 /// Test fixtures: keys, channels as utxos, a wallet; for this crate's tests and its users'.

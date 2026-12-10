@@ -53,6 +53,9 @@ pub mod tx;
 pub mod adaptor;
 pub use adaptor::InsufficientTotalGain;
 pub mod admin;
+
+mod error;
+pub use error::Error;
 pub mod consumer;
 
 mod key_conversion;
