@@ -214,9 +214,24 @@ render(fmt, out?)                           // output; errors: one line, exit 1
   the rest −37.
 - **R4b Policy and asking in the lib.** `policy.rs`, `Offer`, `SquashOffer`, the ask hook;
   `pay`, `squash`, `submit` as whole operations; `run.rs`'s flows shrink to calls.
+  [done 2026-12-10, uncommitted; +133 lines, passed live: cln + bln with `-y`, the pay and
+  submit prompts declining on EOF]. Lib: `policy.rs` (`Squash` and `Verdict` folded into one
+  `Consent { Ask, Auto }`; config words `"ask"` | `"auto"`, was `"manual"`), `confirm.rs`
+  (`Confirm` hook, `Offer { Submit, Pay, Squash }`, typed `confirm::Error { Declined,
+Unasked }`, `agree`), `pay.rs` (`Ask`, `Payment`, `Paid`, `LockUsed`), `rail::{cln,bln}::payment`
+  (unused `rail::*::commit` gone). `Ctx::{pay, squash, submit}` are whole operations; their steps
+  (`quote`, `commit`, `squash`, `pick`, `send`) are `Io` methods. `Io` gains `confirm: A`. CLI:
+  `Prompt` implements `Confirm` (`-y` = yes, and squash `Auto` for the run); `Run` loses `yes`
+  and `policy`; `run.rs` builds a `Payment` and calls `ctx.pay`. Changed: `squash_error` is the
+  lib's text. The +133: the hook and its typed error, moved types' docs, and explicit
+  `anyhow::Result` (no shadowed `Result`).
 - **R4c Status and lookup in the lib.** `status_of` + `status.rs` → lib `status.rs`
   (`Status`); `resolve.rs`'s channel lookup and its errors → lib; the CLI keeps text parsing.
 - **R4d Tidy.** Leftover `run.rs`, docs, `flake/heavy/scripts` (`bash -n` only).
+- **R4e Typed errors in the lib** (user, 2026-12-10: no `anyhow` in libs, `thiserror`; no shadowed
+  `Result`). konduit-client's ~80 `anyhow` uses become `thiserror` enums; what the
+  `CardanoConnector`/`Wallet` traits return (anyhow) maps to a string variant, e.g.
+  `Connector(String)`. The CLI then matches types instead of downcasting.
 
 Baseline 2026-12-10 (with T24/T26, uncommitted): crate 8,226 lines (`src` + `tests`), CLI
 binary 3,451 (`session.rs` 1,466; `run.rs` 819; `resolve.rs` 335; `kept.rs` 163;

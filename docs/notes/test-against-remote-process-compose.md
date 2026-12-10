@@ -178,7 +178,7 @@ it, unless `-y` or a `[policy]` setting allows it. Errors are one line, exit 1 (
   ```toml
   [policy]
   max_fee = 5000      # lovelace: a quote whose fee is at most this is paid unasked
-  squash = "auto"     # "manual" (default): a payment needing a squash fails; "auto": it
+  squash = "auto"     # "ask" (default): a payment needing a squash fails; "auto": it
                       # squashes first, and squash proposals are signed unasked
   ```
 

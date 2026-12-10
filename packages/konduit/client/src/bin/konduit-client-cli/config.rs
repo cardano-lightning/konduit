@@ -66,7 +66,7 @@ pub struct Config {
     pub tx: BuildConfig,
     /// When a payment goes ahead without asking.
     #[serde(default)]
-    pub policy: crate::policy::Policy,
+    pub policy: konduit_client::policy::Policy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

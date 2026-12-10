@@ -9,7 +9,7 @@
 
 use konduit_client::l2::SquashOutcome;
 use konduit_client::view::{ChannelRef, Entry};
-use konduit_l2_dto::{commit, info, quote};
+use konduit_l2_dto::info;
 use serde::Serialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, io::Write};
@@ -78,70 +78,6 @@ pub struct Queued {
 pub struct Squashed {
     pub channel: ChannelRef,
     pub squash: SquashOutcome,
-}
-
-/// What we asked the adaptor to pay.
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "rail", rename_all = "snake_case")]
-pub enum Ask {
-    /// `amount` (lovelace) to the payee at `payee`, whose key is `payee_key`.
-    Cln {
-        payee: String,
-        payee_key: String,
-        amount: u64,
-    },
-    /// The invoice's `invoice_msat`, for `amount` lovelace.
-    #[cfg_attr(not(feature = "bln"), allow(dead_code))]
-    Bln { invoice_msat: u64, amount: u64 },
-}
-
-/// What a prompt to pay shows: the adaptor's offer.
-#[derive(Debug, Serialize)]
-pub struct Offer<'a> {
-    pub adaptor: &'a str,
-    pub ask: &'a Ask,
-    pub quote: &'a quote::Response,
-}
-
-/// What a prompt to sign a squash shows: the adaptor's proposal, against what it holds now.
-#[derive(Debug, Serialize)]
-pub struct SquashOffer<'a> {
-    pub adaptor: &'a str,
-    pub squash_amount: u64,
-    pub squash_index: u64,
-    /// What the adaptor holds from us now.
-    pub current_amount: u64,
-    pub current_index: u64,
-    /// Cheques it unlocked, which the squash takes in.
-    pub unlocked: usize,
-}
-
-impl<'a> SquashOffer<'a> {
-    pub fn new(adaptor: &'a str, proposal: &konduit_core::SquashProposal) -> Self {
-        let (next, now) = (&proposal.proposal, proposal.current.body());
-        Self {
-            adaptor,
-            squash_amount: next.amount(),
-            squash_index: next.index(),
-            current_amount: now.amount(),
-            current_index: now.index(),
-            unlocked: proposal.unlockeds.len(),
-        }
-    }
-}
-
-/// `l2 cln`, `l2 bln`: what we asked, the quote, what came of the commit, and the squash after, or why
-/// there was none (the payment stands either way: `outcome` says how).
-#[derive(Debug, Serialize)]
-pub struct Paid {
-    pub channel: ChannelRef,
-    pub ask: Ask,
-    pub quote: quote::Response,
-    pub outcome: commit::Response,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub squash: Option<SquashOutcome>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub squash_error: Option<String>,
 }
 
 // ---- json ---------------------------------------------------------------

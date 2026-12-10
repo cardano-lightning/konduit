@@ -6,12 +6,9 @@ use crate::{
     args::{AdaptorCmd, ChannelSel, Cmd, L1Cmd, L2Cmd},
     config::Config,
     connector,
-    errors::{Cause, Error},
-    output::{
-        self, AdaptorInfo, Ask, Info, Infos, Offer, Output, Paid, Pruned, SquashOffer, Squashed,
-    },
-    policy::{Policy, Verdict},
-    prompt,
+    errors::{self, Cause, Error},
+    output::{self, AdaptorInfo, Info, Infos, Output, Pruned, Squashed},
+    prompt::Prompt,
     resolve::{self, Candidate, Known, Opening, Resolver},
     state::StateCmd,
     status,
@@ -27,34 +24,29 @@ use konduit_client::{
     ctx::Unqueue,
     keyring::Keyring,
     l1::{Intent, StageError, consumer_can},
-    l2::{self, SquashOutcome},
+    policy::Consent,
     view::{Entry, Step, tag_label},
 };
 use konduit_core::{Duration, Keytag, VerifyingKey};
-use konduit_l2_dto::{commit, quote, squash};
 use konduit_tx2::step::Can;
 use std::{collections::BTreeMap, sync::Arc};
-
-type Result<T> = std::result::Result<T, Error>;
 
 pub type Chain = cardano_connector_any::Connector;
 pub type Reqwest = transport::Reqwest;
 /// What every command but `info` and `state dump` runs on.
-pub type Ctx = konduit_client::Ctx<Arc<Chain>, Embedded<Chain>, Reqwest>;
+pub type Ctx = konduit_client::Ctx<Arc<Chain>, Embedded<Chain>, Reqwest, Prompt>;
 
 pub fn client_json(base_url: String) -> http_client::Client<Reqwest, http_client::codec::Json> {
     let transport = transport::Reqwest::new(Some(web_time::Duration::from_secs(10)));
     http_client::Client::new(transport, http_client::codec::Json, base_url)
 }
 
-/// What a command runs under that the lib's [`Ctx`] doesn't hold: `-y`, the policy, how to
-/// reach the chain, and the keys and adaptors by name (for choosing).
+/// What a command runs under that the lib's [`Ctx`] doesn't hold: how to reach the chain, and
+/// the keys and adaptors by name (for choosing).
 pub struct Run {
-    yes: bool,
     names: Resolver,
     wallet_key: SigningKey,
     cardano: Option<connector::Config>,
-    policy: Policy,
 }
 
 fn now_ms() -> u64 {
@@ -74,6 +66,7 @@ fn why(e: &Error) -> String {
 
 impl Run {
     /// The config, split: what the CLI keeps, and the lib's [`konduit_client::config::Config`].
+    /// `yes` (`-y`) makes squashes automatic for the run; the [`Prompt`] answers the rest.
     pub fn new(yes: bool, config: Config) -> (Self, konduit_client::config::Config) {
         let mut keyring = Keyring::new();
         for (name, key) in &config.keys {
@@ -82,20 +75,22 @@ impl Run {
         let mut parts = konduit_client::config::Config::new(config.adaptor_urls(), keyring);
         parts.l1_tuning = config.l1_tuning();
         parts.host_address = config.ref_script_host;
+        parts.policy = config.policy;
+        if yes {
+            parts.policy.squash = Consent::Auto;
+        }
         let run = Self {
-            yes,
             names: Resolver {
                 adaptors: parts.adaptors.clone(),
                 keys: config.keys,
             },
             wallet_key: config.wallet_key,
             cardano: config.cardano,
-            policy: config.policy,
         };
         (run, parts)
     }
 
-    pub async fn cmd(&self, ctx: &mut Ctx, cmd: &Cmd) -> Result<Output> {
+    pub async fn cmd(&self, ctx: &mut Ctx, cmd: &Cmd) -> errors::Result<Output> {
         match cmd {
             Cmd::Info
             | Cmd::State {
@@ -150,7 +145,11 @@ impl Run {
     }
 
     /// As [`Self::channel`], but if the cache shows none, the chain is asked first.
-    async fn channel_l1(&self, ctx: &mut Ctx, given: Option<&ChannelSel>) -> Result<Keytag> {
+    async fn channel_l1(
+        &self,
+        ctx: &mut Ctx,
+        given: Option<&ChannelSel>,
+    ) -> errors::Result<Keytag> {
         match self.channel(ctx, given) {
             Err(resolve::Error::NoChannel { .. }) => {
                 ctx.sync_l1().await.map_err(Error::chain)?;
@@ -189,7 +188,7 @@ impl Run {
 
     /// `adaptor info`: the one named, or every named adaptor, asked afresh and cached. One
     /// named that fails is an error; of several, those that fail are listed, unless all do.
-    async fn adaptor_info(&self, ctx: &mut Ctx, given: Option<&str>) -> Result<Infos> {
+    async fn adaptor_info(&self, ctx: &mut Ctx, given: Option<&str>) -> errors::Result<Infos> {
         let named: Vec<(String, String)> = match given {
             Some(given) => {
                 let (name, url) = self.names.adaptor(Some(given))?;
@@ -228,7 +227,7 @@ impl Run {
 
     // ---- L1 ---------------------------------------------------------------
 
-    async fn l1(&self, ctx: &mut Ctx, cmd: &L1Cmd) -> Result<Output> {
+    async fn l1(&self, ctx: &mut Ctx, cmd: &L1Cmd) -> errors::Result<Output> {
         // A choice that can't be made fails before the chain is dialled.
         if let L1Cmd::Open { key, adaptor, .. } = cmd {
             self.names.key(key.key.as_deref())?;
@@ -266,13 +265,7 @@ impl Run {
             L1Cmd::End { channel } => (channel, Intent::End),
             L1Cmd::Expire { channel } => (channel, Intent::Expire),
             L1Cmd::Queue => return out(ctx.sync_queue().await.map_err(Error::chain)?),
-            L1Cmd::Submit => {
-                let picked = ctx.pick_queued().await?;
-                if !self.yes && !prompt::ask(&picked.preview, "Sign and submit?")? {
-                    return Err(Error::Declined("submitted"));
-                }
-                return out(ctx.submit_queued(picked).await?);
-            }
+            L1Cmd::Submit => return out(ctx.submit().await?),
             L1Cmd::Unqueue { .. } => unreachable!("run above, offline"),
         };
         let keytag = self.channel_l1(ctx, channel.channel.as_ref()).await?;
@@ -287,7 +280,7 @@ impl Run {
 
     /// An L2 command: on the cache, unless it shows no channel `--channel` names and a chain is
     /// configured; then the chain is reached, and the channel resolved as L1 commands do.
-    async fn l2(&self, ctx: &mut Ctx, cmd: &L2Cmd) -> Result<Output> {
+    async fn l2(&self, ctx: &mut Ctx, cmd: &L2Cmd) -> errors::Result<Output> {
         let given = match cmd {
             L2Cmd::Squash { channel } => channel,
             #[cfg(feature = "cln")]
@@ -306,22 +299,17 @@ impl Run {
         self.l2_on(ctx, keytag, cmd).await
     }
 
-    async fn l2_on(&self, ctx: &mut Ctx, keytag: Keytag, cmd: &L2Cmd) -> Result<Output> {
-        let adaptor = ctx.serving(&keytag).await?;
-        let channel = ctx.channel_ref(&keytag);
+    async fn l2_on(&self, ctx: &mut Ctx, keytag: Keytag, cmd: &L2Cmd) -> errors::Result<Output> {
         let on = On {
-            keytag,
-            adaptor,
-            tag: channel.tag.clone(),
+            adaptor: ctx.serving(&keytag).await?,
+            tag: ctx.channel_ref(&keytag).tag,
         };
-
-        // Each rail: what we ask, what is sent, and a check just before committing.
-        type Check = Box<dyn FnOnce() -> anyhow::Result<()>>;
-        let (ask, payment, check): (Ask, Payment, Check) = match cmd {
+        let payment = match cmd {
             L2Cmd::Squash { .. } => {
+                let squash = ctx.squash(&keytag).await.map_err(|e| on.fail(e))?;
                 return out(Squashed {
-                    squash: self.squash(ctx, &on, true).await?,
-                    channel,
+                    squash,
+                    channel: ctx.channel_ref(&keytag),
                 });
             }
 
@@ -335,156 +323,22 @@ impl Run {
                         url: payee.clone(),
                         cause: Cause(e),
                     })?;
-                let ask = Ask::Cln {
-                    payee: payee.clone(),
-                    payee_key: invoice.payee.to_string(),
-                    amount: invoice.amount,
-                };
-                let payment = Payment {
-                    rail: cln::RAIL,
-                    amount: invoice.amount,
-                    lock: invoice.lock,
-                    quote: cln::quote_instruction(invoice.payee)?,
-                    commit: cln::commit_instruction(invoice.payee, invoice.amount)?,
-                };
-                (
-                    ask,
-                    payment,
-                    Box::new(move || cln::ensure_unexpired(&invoice)),
-                )
+                cln::payment(payee, &invoice)?
             }
 
             #[cfg(feature = "bln")]
             L2Cmd::Bln {
                 invoice, amount, ..
-            } => {
-                use konduit_client::rail::bln;
-                let ask = Ask::Bln {
-                    invoice_msat: invoice.parsed.amount_msat,
-                    amount: *amount,
-                };
-                let payment = Payment {
-                    rail: bln::RAIL,
-                    amount: *amount,
-                    lock: konduit_core::Lock(invoice.parsed.payment_hash),
-                    quote: bln::quote_instruction(invoice.text.clone())?,
-                    commit: bln::commit_instruction(invoice.text.clone())?,
-                };
-                (ask, payment, Box::new(|| Ok(())))
-            }
+            } => konduit_client::rail::bln::payment(&invoice.text, &invoice.parsed, *amount)?,
         };
-        let (quote, outcome, squash) = self.pay(ctx, &on, &ask, payment, check).await?;
-        let (squash, squash_error) = match squash {
-            Ok(squash) => (Some(squash), None),
-            Err(e) => (None, Some(e.to_string())),
-        };
-        out(Paid {
-            channel,
-            ask,
-            quote,
-            outcome,
-            squash,
-            squash_error,
-        })
-    }
-
-    /// A payment on any rail: squash first if `-y` or the policy says so (otherwise an adaptor
-    /// that needs one refuses the quote, saying so), quote, agree, `check` (the invoice is still
-    /// good, after however long the prompt took), commit, then settle.
-    async fn pay(
-        &self,
-        ctx: &mut Ctx,
-        on: &On,
-        ask: &Ask,
-        payment: Payment,
-        check: impl FnOnce() -> anyhow::Result<()>,
-    ) -> Result<(quote::Response, commit::Response, Result<SquashOutcome>)> {
-        // A lock already paid, or on another channel, is refused before any squash or quote.
-        if let Some(stub) = ctx.state.lock_used(&on.keytag, &payment.lock) {
-            return Err(Error::LockUsed {
-                on: ctx.channel_ref(&stub.keytag).tag,
-                index: stub.index,
-                squashed: ctx.state.is_squashed(&stub.keytag, stub.index),
-            });
-        }
-        if self.yes || self.policy.squash() == Verdict::Accept {
-            self.squash(ctx, on, true).await?;
-        }
-        let quote = ctx
-            .quote(&on.keytag, payment.rail, payment.amount, payment.quote)
-            .await
-            .map_err(|e| on.fail(e))?;
-        self.agree(&on.adaptor, ask, &quote)?;
-        check()?;
-        let outcome = ctx
-            .commit(
-                &on.keytag,
-                payment.rail,
-                payment.lock,
-                &quote,
-                payment.commit,
-            )
-            .await
-            .map_err(|e| on.fail(e))?;
-        // The cheque is out: a squash that fails now doesn't undo that, so it is reported, not raised.
-        let squash = self.squash(ctx, on, false).await;
-        Ok((quote, outcome, squash))
-    }
-
-    /// Whether to pay `quote`: `-y` or the policy says yes, or the user does.
-    fn agree(&self, adaptor: &str, ask: &Ask, quote: &quote::Response) -> Result<()> {
-        if self.yes || self.policy.pay(quote) == Verdict::Accept {
-            return Ok(());
-        }
-        let question = format!("Pay {}?", output::ada(quote.amount));
-        if prompt::ask(
-            &Offer {
-                adaptor,
-                ask,
-                quote,
-            },
-            &question,
-        )? {
-            Ok(())
-        } else {
-            Err(Error::Declined("paid"))
-        }
-    }
-
-    /// Squashes (`null_first`: sending the null squash first, as `l2 squash` and a payment's
-    /// opening do), signing what the adaptor proposes only if there is something to sign and
-    /// `-y`, the policy or the user says yes; a no is [`Error::Declined`]. A pending payment's
-    /// secret arrives this way, as an unlocked cheque.
-    async fn squash(&self, ctx: &mut Ctx, on: &On, null_first: bool) -> Result<SquashOutcome> {
-        let confirm = |status: &squash::Response| -> anyhow::Result<bool> {
-            let squash::Response::Incomplete(proposal) = status else {
-                return Ok(false);
-            };
-            if !l2::needs_squash(status) {
-                return Ok(false);
-            }
-            if self.yes
-                || self.policy.squash() == Verdict::Accept
-                || prompt::ask(&SquashOffer::new(&on.adaptor, proposal), "Sign squash?")?
-            {
-                Ok(true)
-            } else {
-                Err(Error::Declined("signed").into())
-            }
-        };
-        ctx.squash(&on.keytag, null_first, confirm)
-            .await
-            .map_err(|e| match e.downcast::<Error>() {
-                Ok(e) => e,
-                Err(e) => on.fail(e),
-            })
+        out(ctx.pay(&keytag, payment).await.map_err(|e| on.fail(e))?)
     }
 
     // ---- status -----------------------------------------------------------
 
     /// `status`: syncs with the chain (if it can be asked: else the cache stands in) and with
     /// every named adaptor, then reports. Signs and submits nothing.
-    async fn status(&self, ctx: &mut Ctx) -> Result<status::Status> {
+    async fn status(&self, ctx: &mut Ctx) -> errors::Result<status::Status> {
         let mut l1_error = self.connect(ctx).await.err().map(|e| Cause(e).to_string());
         let (lovelace, wallet_error) = match &ctx.io.chain {
             None => (None, None),
@@ -628,9 +482,8 @@ fn can_text(can: &Can, now_ms: u64) -> String {
     }
 }
 
-/// The channel an L2 command acts on, and how its failures are named: by its adaptor and tag.
+/// How an L2 command's failures are named: by the channel's adaptor and tag.
 struct On {
-    keytag: Keytag,
     adaptor: String,
     tag: String,
 }
@@ -642,18 +495,8 @@ impl On {
     }
 }
 
-/// What a payment sends, rail by rail: the amount quoted, the cheque's lock, and the rail's
-/// quote and commit instructions.
-struct Payment {
-    rail: &'static str,
-    amount: u64,
-    lock: konduit_core::Lock,
-    quote: Vec<u8>,
-    commit: Vec<u8>,
-}
-
 /// A command's typed result, ready to render.
-fn out(value: impl serde::Serialize) -> Result<Output> {
+fn out(value: impl serde::Serialize) -> errors::Result<Output> {
     Ok(Output::of(value)?)
 }
 
@@ -707,7 +550,7 @@ fn opening(ctx: &Ctx) -> Vec<Opening> {
 }
 
 /// The queued channel `given` names; without one, the only one queued.
-fn queued(ctx: &Ctx, given: Option<&ChannelSel>) -> Result<Keytag> {
+fn queued(ctx: &Ctx, given: Option<&ChannelSel>) -> errors::Result<Keytag> {
     let queued: Vec<Candidate> = ctx
         .queue_view()
         .queued

@@ -10,11 +10,11 @@
 //! JSON; a konduit reads the instruction back in whichever codec the
 //! request arrived in.
 
+use crate::pay::{Ask, Payment};
 use anyhow::anyhow;
 use cln_dto::{commit, quote};
 use http_client::{Transport, codec};
 use konduit_core::VerifyingKey;
-use konduit_l2_dto::{commit as l2_commit, quote as payment_quote};
 use konduit_rail::Rail;
 
 pub use cln_dto::invoice;
@@ -52,33 +52,19 @@ where
         .map_err(|err| anyhow!(err))
 }
 
-/// Fails if the invoice has run out of time.
-pub fn ensure_unexpired(invoice: &invoice::Response) -> anyhow::Result<()> {
-    let now = web_time::SystemTime::now()
-        .duration_since(web_time::UNIX_EPOCH)
-        .map_err(|err| anyhow!(err))?
-        .as_millis();
-    if invoice.timeout.as_millis() <= now {
-        return Err(anyhow!("CLN invoice has expired"));
-    }
-    Ok(())
-}
-
-/// Commits this stage of the pay flow through `/pay/{rail}/commit`.
-pub async fn commit<T: Transport, S: crate::signer::Signer>(
-    l2: &crate::l2::Client<'_, T, S>,
-    stubs: &mut crate::stubs::Stubs,
-    save: &mut impl FnMut(&crate::stubs::StubChange) -> anyhow::Result<()>,
-    rail: &str,
-    invoice: &invoice::Response,
-    quote: &payment_quote::Response,
-    instruction: Vec<u8>,
-) -> anyhow::Result<l2_commit::Response>
-where
-    T::Error: Into<anyhow::Error>,
-{
-    ensure_unexpired(invoice)?;
-
-    l2.commit(stubs, save, rail, invoice.lock, quote, instruction)
-        .await
+/// Paying the payee at `payee` its `invoice`.
+pub fn payment(payee: &str, invoice: &invoice::Response) -> anyhow::Result<Payment> {
+    Ok(Payment {
+        ask: Ask::Cln {
+            payee: payee.to_string(),
+            payee_key: invoice.payee.to_string(),
+            amount: invoice.amount,
+        },
+        rail: RAIL,
+        amount: invoice.amount,
+        lock: invoice.lock,
+        quote: quote_instruction(invoice.payee)?,
+        commit: commit_instruction(invoice.payee, invoice.amount)?,
+        expires: Some(invoice.timeout),
+    })
 }

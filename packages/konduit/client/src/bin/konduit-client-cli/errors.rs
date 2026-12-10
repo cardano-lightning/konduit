@@ -39,32 +39,33 @@ pub enum Error {
         stage: String,
         can: Vec<String>,
     },
-    /// The invoice's lock is already on a live cheque: one the channel's latest squash covers
-    /// (paid), or one on another channel. Found before quoting.
-    #[error(
-        "invoice already {} on {on} at index {index}{}",
-        if *squashed { "paid" } else { "committed" },
-        if *squashed { "; get a new invoice" } else { ", not yet squashed" }
-    )]
-    LockUsed {
-        /// The channel holding it, as `--channel` takes it.
-        on: String,
-        index: u64,
-        squashed: bool,
-    },
-    /// A no at a prompt: a script that asked for something must not take nothing for success.
-    #[error("declined: nothing was {0}")]
-    Declined(&'static str),
+    /// The invoice's lock is already on a live cheque.
+    #[error(transparent)]
+    LockUsed(#[from] konduit_client::pay::LockUsed),
+    /// A no at a prompt (a script must not take nothing for success), or no way to ask.
+    #[error(transparent)]
+    Confirm(#[from] konduit_client::confirm::Error),
     /// Anything else, as it came.
     #[error("{0}")]
     Other(Cause),
 }
 
 impl From<anyhow::Error> for Error {
+    /// The lib's typed failures by their type; anything else as it came.
     fn from(e: anyhow::Error) -> Self {
-        Self::Other(Cause(e))
+        let e = match e.downcast::<konduit_client::confirm::Error>() {
+            Ok(e) => return Self::Confirm(e),
+            Err(e) => e,
+        };
+        match e.downcast::<konduit_client::pay::LockUsed>() {
+            Ok(e) => Self::LockUsed(e),
+            Err(e) => Self::Other(Cause(e)),
+        }
     }
 }
+
+/// A command's result: its value, or one of these.
+pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     /// A failure of the library, asking adaptor `name` (if one was asked) about channel `on`
@@ -155,32 +156,8 @@ mod tests {
     }
 
     #[test]
-    fn a_used_lock_says_where() {
-        let paid = Error::LockUsed {
-            on: "@demo2".into(),
-            index: 1,
-            squashed: true,
-        };
-        assert_eq!(
-            paid.to_string(),
-            "invoice already paid on @demo2 at index 1; get a new invoice"
-        );
-        let elsewhere = Error::LockUsed {
-            on: "@demo1".into(),
-            index: 4,
-            squashed: false,
-        };
-        assert_eq!(
-            elsewhere.to_string(),
-            "invoice already committed on @demo1 at index 4, not yet squashed"
-        );
-    }
-
-    #[test]
-    fn declined_says_what_was_not_done() {
-        assert_eq!(
-            Error::Declined("paid").to_string(),
-            "declined: nothing was paid"
-        );
+    fn the_libs_typed_failures_keep_their_type() {
+        let e: anyhow::Error = konduit_client::confirm::Error::Declined("paid").into();
+        assert!(matches!(Error::lib(e, Some("g"), None), Error::Confirm(_)));
     }
 }

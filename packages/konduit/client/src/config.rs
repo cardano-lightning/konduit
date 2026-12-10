@@ -1,5 +1,5 @@
-//! What a consumer is told, and never writes: its named adaptors, its keys, and how L1 txs are
-//! made. Part of a [`crate::Ctx`].
+//! What a consumer is told, and never writes: its named adaptors, its keys, how L1 txs are
+//! made, and what goes ahead unasked. Part of a [`crate::Ctx`].
 //!
 //! An adaptor is a name and a url. A channel's adaptor is the named adaptor whose `/info` (as
 //! cached) has the channel's key; two names with one key is an error ([`NoAdaptor::Several`]).
@@ -9,10 +9,11 @@ use crate::{
     core::{Address, Keytag, address::kind},
     keyring::Keyring,
     l1,
+    policy::Policy,
     state::State,
     view::{self, ChannelRef, Entry, QueueView, Sent, Step},
 };
-use anyhow::{Result, anyhow};
+use anyhow::anyhow;
 use konduit_core::VerifyingKey;
 use konduit_tx2::{Ref, queue::Batch};
 use std::collections::BTreeMap;
@@ -26,6 +27,8 @@ pub struct Config {
     /// Where the konduit validator is deployed, if it's been said. Otherwise an adaptor's
     /// `/info` is asked.
     pub host_address: Option<Address<kind::Shelley>>,
+    /// What goes ahead unasked.
+    pub policy: Policy,
 }
 
 /// Why no one adaptor serves a channel.
@@ -56,7 +59,7 @@ pub fn normalize(url: &str) -> String {
 }
 
 impl Config {
-    /// `adaptors`: name → url. L1 tuning as default, no host address.
+    /// `adaptors`: name → url. L1 tuning and policy as default, no host address.
     pub fn new(adaptors: BTreeMap<String, String>, keyring: Keyring) -> Self {
         Self {
             adaptors: adaptors
@@ -66,10 +69,11 @@ impl Config {
             keyring,
             l1_tuning: l1::Tuning::default(),
             host_address: None,
+            policy: Policy::default(),
         }
     }
 
-    pub fn url(&self, name: &str) -> Result<String> {
+    pub fn url(&self, name: &str) -> anyhow::Result<String> {
         self.adaptors
             .get(name)
             .cloned()
@@ -117,7 +121,11 @@ impl Config {
 
     /// Where the validator is deployed: as said, else as the adaptor at `url` (or any we've
     /// heard from) says.
-    pub fn host_address(&self, cache: &Cache, url: Option<&str>) -> Result<Address<kind::Shelley>> {
+    pub fn host_address(
+        &self,
+        cache: &Cache,
+        url: Option<&str>,
+    ) -> anyhow::Result<Address<kind::Shelley>> {
         if let Some(address) = &self.host_address {
             return Ok(address.clone());
         }

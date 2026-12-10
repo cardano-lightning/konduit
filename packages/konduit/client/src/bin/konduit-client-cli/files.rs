@@ -151,7 +151,7 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use konduit_client::history::Event;
+    use konduit_client::{confirm::Error::Declined, history::Event};
     use konduit_core::Keytag;
 
     fn paths(name: &str) -> config::State {
@@ -192,8 +192,8 @@ mod tests {
             keytag,
             txid: konduit_tx2::fixtures::input(1, 0).transaction_id(),
         });
-        let out = files.save(&state, Err::<(), _>(Error::Declined("done")));
-        assert!(matches!(out, Err(Error::Declined(_))));
+        let out = files.save(&state, Err::<(), _>(Error::Confirm(Declined("done"))));
+        assert!(matches!(out, Err(Error::Confirm(Declined(_)))));
         let (_, state, _) = Files::open(&paths).unwrap();
         assert_eq!(state.history.len(), 1);
     }

@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-10, branch `subbitify` (HEAD `38affdd`). Focus: a demo-ready
+Updated: 2026-12-10, branch `subbitify` (HEAD `159bce8`). Focus: a demo-ready
 `konduit-client`. Plan, decisions and the next wave: `proposal-client-demo.md` (untracked).
 Porting subbit's ideas: `docs/notes/subbit-port-scope.md`. How to run the client against pc's
 devnet: `docs/notes/test-against-remote-process-compose.md`.
@@ -94,10 +94,30 @@ tests and clippy.
   tests): lib `Ctx { config, state, io }` replaces `Session`; the CLI's `Kept`/`Offline` go;
   `main` locks `<stubs>.lock` (a second command fails at once), loads, runs, saves (also
   after an error).
-- Readiness run 2026-12-10 fixes (uncommitted): `status` settles the queue; an in-flight open
-  settles once its channel is in view anywhere. Open from it: a tx that never lands stays in flight
-  (F2b, T27), and `can` says elapse about 30 s before submit can build it (F3, needs a decision).
-- Next: R4b–d (`docs/notes/client-r3.md`: policy, asking, status and lookup in the lib), then demo prep
+- Readiness run 2026-12-10 fixes (`c8ff570`): `status` settles the queue; an in-flight open
+  settles once its channel is in view anywhere.
+- bln rail fix (`159bce8`, servers restarted on it): commit Pending unless a 4xx says it failed;
+  invoice expiry is a go/no-go, not the CLTV budget (B1). Live 2026-12-10: cln and bln `Success`.
+- Backlog from the readiness and smoke runs (2026-12-10; detail in `docs/notes/readiness-2026-12-10.md`,
+  `docs/notes/smoke-2026-12-10.md`):
+  - `test-l2-remote.sh` baseline FAILs while any cheque is held: check `held` unchanged, not zero
+    (B1's 101441 is held until its timeout, ~24 h).
+  - F7: re-run `lock_used` after the pre-pay squash, so a bln invoice paid again after a timed-out
+    commit says "invoice already paid … at index N", not `lock … already committed`.
+  - F3 (decision): `can` offers elapse ~30 s before submit can build it (`Tuning::window`).
+    Suggested: tx2 `pick` raises the lower bound past the step's own bound, plus a "too early" error.
+  - Client HTTP timeout 10 s vs a bln commit (gateway CLN timeout 30 s); 40 s proposed.
+  - F2b / T27: a tx that never lands stays in flight (keep the upper bound with the batch).
+  - Errors: server `400 … channel : insufficient funds` (stray `channel :`, 422 like the margin
+    errors); a closed channel says `no backing: channel not funded on-chain` (`channel not active`).
+  - CLI shape: `l1 open|add` amount positional vs `l2 --amount`; `can` items Debug-cased;
+    `l1 unqueue --all` forgets in-flight records unasked (nothing implicit?).
+  - F0: old `queue.cbor` shape has no migration (none needed before 1.0).
+  - `--no-default-features --features bln` doesn't build: the `bln` feature lacks `serde_json`
+    (`rail/bln.rs`; before R4b too).
+- R4b done (uncommitted, passed live 2026-12-10; `docs/notes/client-r3.md`): policy, the confirm hook
+  and `pay`/`squash`/`submit` in the lib. `[policy] squash` takes `"ask"` | `"auto"` (was `"manual"`).
+- Next: R4c–d (status and lookup in the lib; tidy), R4e (typed errors in the lib, no `anyhow`), then demo prep
   (gateway→merchant channel, one more pass by hand), then Wave 9 T25/T27 (T25 becomes a thin
   loop over R4's operations).
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
@@ -107,8 +127,14 @@ tests and clippy.
   cost-model change on chain needs a server restart.
 - `Session::give_up` (records `Dead`) has no caller.
 - Fake-adaptor tests for `l2::sync`, session orchestration and rail behaviour.
-- e2e failure scenarios beside `test-l2-remote.sh` (wrong tag, stale cache after a devnet reset,
-  reused bln invoice, amount over the balance, rerun after a killed run), each costed.
+- e2e failure scenarios: mostly covered by `test-l2-remote.sh --all` (2026-12-10,
+  `docs/notes/smoke-2026-12-10.md`). Still open: stale cache after a devnet reset, pc-side faults.
+- Backlog: H2 and cancelling a commitment (`docs/notes/smoke-2026-12-10.md` "Backlog: H2"). A bln
+  payment that fails after dispatch (or before it, e.g. no route) is reported Pending and its
+  locked cheque stays until timeout (~24 h): nothing cancels one. Run H2 (a hold invoice,
+  cancelled once held) for the baseline, then design the cancel: the gateway drops a cheque only
+  on a definite outbound failure, proposes a squash covering its index (not excluded, amount
+  unchanged), `apply_squash` accepts it, and the client frees the stub.
 - Resolve or defer the wire/expiry behaviour in `docs/adrs/xx-wire.md` (the `l2::sync` FIXME:
   expired but secret-known unlockeds can make the consumer's balance disagree with the
   adaptor's squash).
