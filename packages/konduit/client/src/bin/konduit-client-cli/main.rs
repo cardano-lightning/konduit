@@ -5,10 +5,8 @@ mod errors;
 mod files;
 mod output;
 mod prompt;
-mod resolve;
 mod run;
 mod state;
-mod status;
 mod store;
 
 use args::{Cli, Cmd};
@@ -44,7 +42,7 @@ async fn command(cli: Cli) -> Result<Output, Error> {
     let (run, parts) = run::Run::new(cli.yes, config);
     let confirm = prompt::Prompt { yes: cli.yes };
     match &cli.cmd {
-        Cmd::Info => return Ok(Output::of(run.info())?),
+        Cmd::Info => return Ok(Output::of(run.info(&parts))?),
         Cmd::State {
             cmd: StateCmd::Dump { which, to },
         } => return Ok(Output::Raw(state::dump_to(&paths, *which, *to)?)),

@@ -10,6 +10,7 @@ use crate::{
     keyring::Keyring,
     l1,
     policy::Policy,
+    resolve::{self, Candidate, Opening},
     state::State,
     view::{self, ChannelRef, Entry, QueueView, Sent, Step},
 };
@@ -78,6 +79,54 @@ impl Config {
             .get(name)
             .cloned()
             .ok_or_else(|| anyhow!("no adaptor `{name}`"))
+    }
+
+    /// The adaptor named, or the only one: its name and url.
+    pub fn adaptor(&self, given: Option<&str>) -> Result<(String, String), resolve::Error> {
+        resolve::named(&self.adaptors, given, "adaptor", "adaptor")
+    }
+
+    /// The named key given, or the only one: its name and key.
+    pub fn key(&self, given: Option<&str>) -> Result<(String, VerifyingKey), resolve::Error> {
+        resolve::named(&self.keyring.named(), given, "signing key", "key")
+    }
+
+    /// Our channels, as cached.
+    pub fn candidates(&self, cache: &Cache) -> Vec<Candidate> {
+        cache
+            .snapshots()
+            .filter(|(keytag, _)| self.keyring.has(&keytag.split().0))
+            .map(|(keytag, snapshot)| Candidate {
+                at: self.channel_ref(cache, keytag, None),
+                stage: snapshot.l1.stage.label().to_string(),
+            })
+            .collect()
+    }
+
+    /// What's on the queue: sent (with their tx), then queued.
+    pub fn on_queue(&self, state: &State) -> Vec<(Entry, Option<String>)> {
+        let view = self.queue_view(state);
+        let sent = view.in_flight.into_iter().flat_map(|sent| {
+            let txid = sent.txid;
+            sent.carried
+                .into_iter()
+                .map(move |e| (e, Some(txid.clone())))
+        });
+        let queued = view.queued.into_iter().map(|e| (e, None));
+        sent.chain(queued).collect()
+    }
+
+    /// The opens not on chain yet: sent (with their tx), then queued.
+    pub fn opening(&self, state: &State) -> Vec<Opening> {
+        self.on_queue(state)
+            .into_iter()
+            .filter(|(e, _)| matches!(e.step, Step::Open { .. }))
+            .map(|(e, txid)| Opening {
+                keytag: e.channel.keytag,
+                tag: e.channel.tag,
+                txid,
+            })
+            .collect()
     }
 
     /// The named adaptors whose cached info has `key`.

@@ -11,17 +11,18 @@
 
 use crate::{
     adaptor::Error as AdaptorError,
-    cache::{L1Snapshot, Snapshot},
-    config::Config,
+    cause::Cause,
+    config::{Config, NoAdaptor},
     confirm::{self, Confirm, Offer},
     core::{Hash, Keytag},
-    history::{Event, StageKind},
-    io::Io,
+    io::{Io, staged_url},
     l1::{self, Intent, OpenIntent},
     l2,
     pay::{LockUsed, Paid, Payment},
     policy::Consent,
+    resolve::{self, Candidate, ChannelSel, Known},
     state::State,
+    status::{self, Status},
     view::{ChannelRef, Entry, QueueView, Step, Submitted, Unqueued},
 };
 use anyhow::bail;
@@ -29,7 +30,7 @@ use cardano_connector::CardanoConnector;
 use cardano_wallet::Wallet;
 use http_client::Transport;
 use konduit_l2_dto::{info, squash};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub struct Ctx<C, W, T: Transport, A> {
     pub config: Config,
@@ -65,6 +66,164 @@ where
         self.config.queue_view(&self.state)
     }
 
+    // ---- choosing ---------------------------------------------------------
+
+    /// The channel `given` names among ours as cached, or why there's none. Without a chain
+    /// to ask, the error says the cache may be behind.
+    pub fn channel(&self, given: Option<&ChannelSel>) -> Result<Keytag, resolve::Error> {
+        let Ctx { config, state, io } = self;
+        let known = Known {
+            channels: &config.candidates(&state.cache),
+            opening: &config.opening(state),
+            cached: io.chain.is_none(),
+        };
+        resolve::channel(&known, given)
+    }
+
+    /// The queued channel `given` names; without one, the only one queued.
+    pub fn queued(&self, given: Option<&ChannelSel>) -> Result<Keytag, resolve::Error> {
+        let Ctx { config, state, .. } = self;
+        let queued: Vec<Candidate> = config
+            .queue_view(state)
+            .queued
+            .into_iter()
+            .map(|e| Candidate {
+                at: e.channel,
+                stage: "queued".to_string(),
+            })
+            .collect();
+        match (given, queued.as_slice()) {
+            (None, [one]) => Ok(one.at.keytag.clone()),
+            _ => resolve::channel(
+                &Known {
+                    channels: &queued,
+                    opening: &[],
+                    cached: false,
+                },
+                given,
+            ),
+        }
+    }
+
+    // ---- status -----------------------------------------------------------
+
+    /// A [`Status`] report. Syncs with the chain if there is one; else the cache stands in,
+    /// and `chain_error` (ignored with a chain) says why there's none. Asks every named adaptor
+    /// afresh, and each channel's adaptor where its squash stands. Signs and submits nothing.
+    pub async fn status(&mut self, chain_error: Option<String>) -> Status {
+        let Ctx { config, state, io } = self;
+        let mut l1_error = match io.chain {
+            Some(_) => None,
+            None => Some(chain_error.unwrap_or_else(|| "no chain backend".to_string())),
+        };
+        let mut wallet = status::Wallet::default();
+        if let Some(payer) = &io.wallet {
+            match payer.change_address().await {
+                Ok(address) => wallet.address = Some(address.to_string()),
+                Err(e) => wallet.error = Some(Cause(e.into()).to_string()),
+            }
+            match payer.utxos(None).await {
+                Ok(utxos) => {
+                    let utxos = utxos.unwrap_or_default();
+                    wallet.lovelace = Some(utxos.values().map(|o| o.value().lovelace()).sum());
+                }
+                Err(e) => wallet.error = Some(Cause(e.into()).to_string()),
+            }
+        }
+        // Every named adaptor, asked afresh: which answer is part of the report.
+        let mut adaptors = BTreeMap::new();
+        for (name, url) in &config.adaptors {
+            let error = io.sync_info(config, state, name).await.err().map(why);
+            let adaptor = status::Adaptor {
+                url: url.clone(),
+                reachable: error.is_none(),
+                error,
+            };
+            adaptors.insert(name.clone(), adaptor);
+        }
+        // The queue is settled too, so a tx that landed no longer shows as in flight.
+        if l1_error.is_none()
+            && let Err(e) = async {
+                io.sync_l1(config, state).await?;
+                let url = staged_url(config, state);
+                io.queue(config, state, url.as_deref()).await
+            }
+            .await
+        {
+            l1_error = Some(Cause(e).to_string());
+        }
+
+        let mut channels = Vec::new();
+        for candidate in config.candidates(&state.cache) {
+            let keytag = candidate.at.keytag.clone();
+            let mut l2_error = None;
+            let l2_status = match config.adaptor_of(&state.cache, &keytag) {
+                Err(NoAdaptor::Several { .. }) => status::L2Status::AdaptorAmbiguous,
+                Err(_) => status::L2Status::AdaptorUnknown,
+                Ok(name) if !adaptors[&name].reachable => status::L2Status::AdaptorUnreachable,
+                Ok(_) => match io.squash_status(config, state, &keytag).await {
+                    Ok(_) => status::L2Status::Fetched,
+                    Err(e) => match AdaptorError::of(&e) {
+                        Some(AdaptorError::NoChannel) => status::L2Status::NotSeen,
+                        Some(AdaptorError::NoReceipt) => status::L2Status::NoSquash,
+                        _ => {
+                            l2_error = Some(Cause(e).to_string());
+                            status::L2Status::Failed
+                        }
+                    },
+                },
+            };
+            let Some(snapshot) = state.cache.snapshot(&keytag) else {
+                continue;
+            };
+            channels.push(status::Channel {
+                l1: Some(status::L1 {
+                    stage: snapshot.l1.stage.label().to_string(),
+                    amount: snapshot.l1.amount,
+                }),
+                l2: snapshot.l2.as_ref().map(|l2| status::L2 {
+                    squash_amount: l2.squash.amount(),
+                    squash_index: l2.squash.index(),
+                    held: l2.held,
+                    spendable: snapshot.spendable(),
+                    seen_at_ms: u64::from(l2.seen_at),
+                }),
+                l2_status: Some(l2_status),
+                l2_error,
+                can: l1::consumer_can(&snapshot.l1.stage, snapshot.l1.amount),
+                ..status::Channel::opening(candidate.at)
+            });
+        }
+        // What's queued and in flight, per channel; one not on chain yet is opening.
+        for (entry, txid) in config.on_queue(state) {
+            let i = match channels
+                .iter()
+                .position(|c| c.at.keytag == entry.channel.keytag)
+            {
+                Some(i) => i,
+                None => {
+                    channels.push(status::Channel::opening(entry.channel));
+                    channels.len() - 1
+                }
+            };
+            match txid {
+                Some(txid) => channels[i].in_flight = Some(txid),
+                None => channels[i].queued = Some(entry.step),
+            }
+        }
+
+        Status {
+            wallet,
+            adaptors,
+            l1_source: match l1_error {
+                None => status::Source::Chain,
+                Some(_) => status::Source::Cache,
+            },
+            l1_error,
+            channels,
+        }
+    }
+
     /// Asks the named adaptor who it is and on what terms, and remembers the answer.
     pub async fn sync_info(&mut self, name: &str) -> anyhow::Result<info::Response> {
         let Ctx { config, state, io } = self;
@@ -78,67 +237,7 @@ where
     /// adaptor can be told by its key). One that can't be reached is left for `status` to tell.
     pub async fn sync_l1(&mut self) -> anyhow::Result<()> {
         let Ctx { config, state, io } = self;
-        if config.keyring.is_empty() {
-            bail!("the keyring is empty, so no channel is ours to look for");
-        }
-        io.sync_unheard(config, state).await;
-
-        let keyring = &config.keyring;
-        let channels: Vec<_> = io
-            .l1(&config.l1_tuning)?
-            .channels(|key| keyring.has(key), None)
-            .await?
-            .collect();
-
-        let now = l2::now();
-        let mut seen = BTreeSet::new();
-        for (out_ref, channel) in channels {
-            let keytag = channel.keytag();
-            let adaptor_key = channel.constants().sub_vkey;
-            let amount = channel.amount();
-
-            let prior = state.cache.snapshot(&keytag).cloned();
-            if prior.as_ref().is_none_or(|p| p.l1.out_ref != out_ref) {
-                state.log(Event::Observed {
-                    keytag: keytag.clone(),
-                    stage: StageKind::from(channel.stage()),
-                    amount,
-                    txid: out_ref.transaction_id(),
-                });
-            }
-            // What the adaptor showed stands, unless the chain names another adaptor.
-            let l2 = prior
-                .filter(|p| p.adaptor_key == adaptor_key)
-                .and_then(|p| p.l2);
-            state.cache.insert_snapshot(
-                keytag.clone(),
-                Snapshot {
-                    adaptor_key,
-                    l1: L1Snapshot {
-                        stage: channel.stage().clone(),
-                        amount,
-                        out_ref,
-                        seen_at: now,
-                    },
-                    l2,
-                },
-            );
-            seen.insert(keytag);
-        }
-
-        // What the chain no longer shows is no longer a channel.
-        let gone: Vec<(Keytag, Hash<32>)> = state
-            .cache
-            .snapshots()
-            .filter(|(k, _)| !seen.contains(*k))
-            .map(|(k, s)| (k.clone(), s.l1.out_ref.transaction_id()))
-            .collect();
-        for (keytag, txid) in gone {
-            state.cache.remove_snapshot(&keytag);
-            state.log(Event::Gone { keytag, txid });
-        }
-
-        Ok(())
+        io.sync_l1(config, state).await
     }
 
     // ---- l1 queue ---------------------------------------------------------
@@ -334,13 +433,21 @@ where
     }
 }
 
+/// What a failure asking an adaptor says: the adaptor's, if it was the adaptor's, else as it came.
+fn why(e: anyhow::Error) -> String {
+    match AdaptorError::of(&e) {
+        Some(error) => error.to_string(),
+        None => Cause(e).to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::{Input, KONDUIT_VALIDATOR, Output};
     use crate::{
         core::{Duration, Lock, SquashBody},
-        history::{History, TxKind, Via},
+        history::{Event, History, StageKind, TxKind, Via},
         keyring::Keyring,
         stubs::{Stub, StubChange},
     };

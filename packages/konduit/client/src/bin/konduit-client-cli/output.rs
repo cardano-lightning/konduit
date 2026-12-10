@@ -348,4 +348,121 @@ mod tests {
         assert!(t.contains("kept: none\n"), "{t}");
         assert!(t.contains("seen_at: 1970-01-01 00:00:00 UTC, "), "{t}");
     }
+
+    mod status {
+        use super::super::{readable, text};
+        use konduit_client::{
+            status::*,
+            view::{ChannelRef, Step},
+        };
+        use konduit_core::{Duration, Keytag};
+        use konduit_tx2::step::{Can, Want};
+        use std::collections::BTreeMap;
+
+        const NOW: u64 = 1_765_190_000_000;
+
+        fn at(keytag: u8, tag: &str, adaptor: &str) -> ChannelRef {
+            ChannelRef {
+                keytag: Keytag::try_from(vec![keytag; 33]).unwrap(),
+                key: "consumer".into(),
+                tag: tag.into(),
+                adaptor: adaptor.into(),
+            }
+        }
+
+        fn sample() -> Status {
+            let adaptor = |reachable: bool, error: Option<&str>| Adaptor {
+                url: "http://127.0.0.1:5663".into(),
+                reachable,
+                error: error.map(Into::into),
+            };
+            Status {
+                wallet: Wallet {
+                    address: Some("addr_test1xyz".into()),
+                    lovelace: Some(990_000_000),
+                    error: None,
+                },
+                adaptors: BTreeMap::from([
+                    ("gateway".to_string(), adaptor(true, None)),
+                    ("merchant".to_string(), adaptor(false, Some("unreachable"))),
+                ]),
+                l1_source: Source::Chain,
+                l1_error: None,
+                channels: vec![
+                    Channel {
+                        l1: Some(L1 {
+                            stage: "Closed".into(),
+                            amount: 8_994_677,
+                        }),
+                        l2: Some(L2 {
+                            squash_amount: 1_005_323,
+                            squash_index: 2,
+                            held: 0,
+                            spendable: Some(7_989_354),
+                            seen_at_ms: NOW,
+                        }),
+                        l2_status: Some(L2Status::Fetched),
+                        can: vec![Can::Elapse {
+                            after: Duration::from_millis(NOW + 90_000),
+                        }],
+                        queued: Some(Step::Want(Want::Elapse)),
+                        ..Channel::opening(at(0xaa, "@smoke", "gateway"))
+                    },
+                    Channel {
+                        in_flight: Some("ab12".into()),
+                        ..Channel::opening(at(0xbb, "@shop", "merchant"))
+                    },
+                ],
+            }
+        }
+
+        /// The output contract: these keys, these spellings, lovelace and ms as integers, and
+        /// nothing null.
+        #[test]
+        fn the_json_is_the_documented_shape() {
+            let v = readable(serde_json::to_value(sample()).unwrap());
+            let keys = |v: &serde_json::Value| {
+                v.as_object()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            assert_eq!(keys(&v), "adaptors,channels,l1_source,wallet");
+            assert_eq!(keys(&v["wallet"]), "address,lovelace");
+            assert_eq!(keys(&v["adaptors"]["merchant"]), "error,reachable,url");
+            let c = &v["channels"][0];
+            assert_eq!(keys(c), "adaptor,can,key,keytag,l1,l2,l2_status,queued,tag");
+            assert_eq!(c["l2"]["spendable"], 7_989_354);
+            assert_eq!(c["can"][0]["Elapse"]["after_ms"], NOW + 90_000);
+            assert_eq!(c["queued"]["want"], "Elapse");
+            // Opening: not on chain yet, but it shows, with the tx it went in.
+            let c = &v["channels"][1];
+            assert_eq!(keys(c), "adaptor,in_flight,key,keytag,tag");
+            assert_eq!(c["in_flight"], "ab12");
+            assert!(!serde_json::to_string(&v).unwrap().contains("null"));
+        }
+
+        /// The text: deadlines as times, a step with no time bound by its name.
+        #[test]
+        fn can_renders_its_deadlines_as_times() {
+            let can = vec![
+                Can::Close,
+                Can::End { after: None },
+                Can::Expire {
+                    after: Duration::from_millis(NOW),
+                },
+            ];
+            let v = readable(serde_json::json!({ "can": can }));
+            let text = text(&v);
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines[..3], ["can:", "  - Close", "  - End"]);
+            assert_eq!(lines[3], "  - Expire:");
+            assert!(
+                lines[4].starts_with("      after: 2025-12-08 10:33"),
+                "{text}"
+            );
+        }
+    }
 }

@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod cause;
 pub mod config;
 pub mod confirm;
 pub mod ctx;
@@ -7,7 +8,9 @@ pub mod io;
 pub mod keyring;
 pub mod pay;
 pub mod policy;
+pub mod resolve;
 pub mod state;
+pub mod status;
 pub use ctx::Ctx;
 pub mod signer;
 pub mod stubs;

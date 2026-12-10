@@ -115,9 +115,11 @@ tests and clippy.
   - F0: old `queue.cbor` shape has no migration (none needed before 1.0).
   - `--no-default-features --features bln` doesn't build: the `bln` feature lacks `serde_json`
     (`rail/bln.rs`; before R4b too).
-- R4b done (uncommitted, passed live 2026-12-10; `docs/notes/client-r3.md`): policy, the confirm hook
+- R4b done (`508d871`, `4bc57d1`; passed live 2026-12-10; `docs/notes/client-r3.md`): policy, the confirm hook
   and `pay`/`squash`/`submit` in the lib. `[policy] squash` takes `"ask"` | `"auto"` (was `"manual"`).
-- Next: R4c–d (status and lookup in the lib; tidy), R4e (typed errors in the lib, no `anyhow`), then demo prep
+- R4c done (uncommitted; not yet run live): status and channel lookup in the lib (`Ctx::{status, channel,
+queued}`, lib `resolve.rs`/`status.rs`); `status` takes the wallet's address from the wallet.
+- Next: R4d (tidy), R4e (typed errors in the lib, no `anyhow`), then demo prep
   (gateway→merchant channel, one more pass by hand), then Wave 9 T25/T27 (T25 becomes a thin
   loop over R4's operations).
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).

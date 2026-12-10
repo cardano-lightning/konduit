@@ -93,6 +93,11 @@ impl Keyring {
         self.names.get(key).map(String::as_str)
     }
 
+    /// The named keys, by name.
+    pub fn named(&self) -> BTreeMap<String, VerifyingKey> {
+        self.names.iter().map(|(k, n)| (n.clone(), *k)).collect()
+    }
+
     /// Takes a key off the ring. Returns whether it was there.
     pub fn rm(&mut self, key: &VerifyingKey) -> bool {
         self.names.remove(key);

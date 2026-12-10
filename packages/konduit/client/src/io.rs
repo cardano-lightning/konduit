@@ -10,11 +10,11 @@
 use crate::{
     Adaptor,
     adaptor::Error as AdaptorError,
-    cache::Info,
+    cache::{Info, L1Snapshot, Snapshot},
     config::{Config, NoAdaptor},
     confirm::{self, Confirm, Offer},
-    core::{Lock, SquashBody},
-    history::{Event, TxKind, Via},
+    core::{Hash, Lock, SquashBody},
+    history::{Event, StageKind, TxKind, Via},
     l1, l2,
     policy::Consent,
     state::State,
@@ -96,6 +96,73 @@ where
             },
         );
         Ok(info)
+    }
+
+    /// Scans the chain for our channels (those of any key on the keyring), overwriting their
+    /// snapshots, and asks every named adaptor not heard from yet who it is (so each channel's
+    /// adaptor can be told by its key). One that can't be reached is left for `status` to tell.
+    pub async fn sync_l1(&self, config: &Config, state: &mut State) -> anyhow::Result<()> {
+        if config.keyring.is_empty() {
+            bail!("the keyring is empty, so no channel is ours to look for");
+        }
+        self.sync_unheard(config, state).await;
+
+        let keyring = &config.keyring;
+        let channels: Vec<_> = self
+            .l1(&config.l1_tuning)?
+            .channels(|key| keyring.has(key), None)
+            .await?
+            .collect();
+
+        let now = l2::now();
+        let mut seen = BTreeSet::new();
+        for (out_ref, channel) in channels {
+            let keytag = channel.keytag();
+            let adaptor_key = channel.constants().sub_vkey;
+            let amount = channel.amount();
+
+            let prior = state.cache.snapshot(&keytag).cloned();
+            if prior.as_ref().is_none_or(|p| p.l1.out_ref != out_ref) {
+                state.log(Event::Observed {
+                    keytag: keytag.clone(),
+                    stage: StageKind::from(channel.stage()),
+                    amount,
+                    txid: out_ref.transaction_id(),
+                });
+            }
+            // What the adaptor showed stands, unless the chain names another adaptor.
+            let l2 = prior
+                .filter(|p| p.adaptor_key == adaptor_key)
+                .and_then(|p| p.l2);
+            state.cache.insert_snapshot(
+                keytag.clone(),
+                Snapshot {
+                    adaptor_key,
+                    l1: L1Snapshot {
+                        stage: channel.stage().clone(),
+                        amount,
+                        out_ref,
+                        seen_at: now,
+                    },
+                    l2,
+                },
+            );
+            seen.insert(keytag);
+        }
+
+        // What the chain no longer shows is no longer a channel.
+        let gone: Vec<(Keytag, Hash<32>)> = state
+            .cache
+            .snapshots()
+            .filter(|(k, _)| !seen.contains(*k))
+            .map(|(k, s)| (k.clone(), s.l1.out_ref.transaction_id()))
+            .collect();
+        for (keytag, txid) in gone {
+            state.cache.remove_snapshot(&keytag);
+            state.log(Event::Gone { keytag, txid });
+        }
+
+        Ok(())
     }
 
     /// Asks every named adaptor not heard from yet who it is; returns those that didn't answer.

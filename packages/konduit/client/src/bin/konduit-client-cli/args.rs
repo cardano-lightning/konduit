@@ -1,10 +1,11 @@
 //! The command line, as typed requests: clap parses once, and every field holds the parsed
 //! value (a [`Tag`], a [`ChannelSel`], an invoice), so a malformed one is a usage error that
 //! names its flag. The selectors (`--key`, `--adaptor`, `--channel`) are one struct each,
-//! flattened where a command takes them, and resolved in one place, [`crate::resolve`].
+//! flattened where a command takes them, and resolved in one place, [`konduit_client::resolve`].
 
 use crate::{output::Format, state};
 use cardano_sdk::Hash;
+pub use konduit_client::resolve::ChannelSel;
 use konduit_core::Tag;
 
 #[derive(Debug, clap::Parser)]
@@ -188,16 +189,6 @@ pub struct ChannelArg {
     /// Its tag (hex, or text after `@`), or its whole keytag (hex).
     #[arg(long, value_name = "TAG|KEYTAG", value_parser = parse_channel)]
     pub channel: Option<ChannelSel>,
-}
-
-/// How `--channel` names a channel: bytes that are its tag, or its keytag.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChannelSel(pub Vec<u8>);
-
-impl ChannelSel {
-    pub fn matches(&self, keytag: &konduit_core::Keytag) -> bool {
-        keytag.split().1.as_ref() == self.0.as_slice() || keytag.as_ref() == self.0.as_slice()
-    }
 }
 
 /// A tag as `--tag` takes it: hex, or text after `@`.
