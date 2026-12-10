@@ -1,12 +1,13 @@
 # Status
 
-Updated: 2026-12-08, branch `subbitify` (HEAD `aeef430`). Focus: a demo-ready
+Updated: 2026-12-10, branch `subbitify` (HEAD `38affdd`). Focus: a demo-ready
 `konduit-client`. Plan, decisions and the next wave: `proposal-client-demo.md` (untracked).
 Porting subbit's ideas: `docs/notes/subbit-port-scope.md`. How to run the client against pc's
 devnet: `docs/notes/test-against-remote-process-compose.md`.
 
-**Client R3 (2026-12-09), fewer representations: done, not yet run live: `docs/notes/client-r3.md`.
-After it: lock/channel fixes (`b14e89a`) and the cheque book renamed `Stubs` (`proposal-stubs.md`).**
+**Client R3 (2026-12-09), fewer representations: done (`docs/notes/client-r3.md`).
+After it: lock/channel fixes (`b14e89a`), the cheque book renamed `Stubs` (`proposal-stubs.md`),
+T24/T26 and R4a. All of it ran live on 2026-12-10: ready for R4b (`docs/notes/readiness-2026-12-10.md`).**
 
 **The CLI works end to end** (Wave 8 live run, Verification): open, cln and bln payments,
 close, end, by hand. Before a demo: open a gateway→merchant channel (Concerns), or cln quotes
@@ -28,8 +29,8 @@ found` (T22); the cln rail finds its outbound channels on chain, `outbound.chann
   (`6c562eb`); docs (T23); an in-flight open waits for its utxo (`456d31c`). Passed live.
 - Rationalization (2026-12-08, proposal "Rationalization"): R0 and R1c done (`9143afb`,
   `0a26e35`, `07b8066`, −686 net): `l1 tx` and dead code gone, typed stage in the snapshot
-  (one `spendable`), one payment/l2 error path. Not run live yet. R1d–f await a decision.
-- 9: T24 + T26 done, uncommitted, not run live (`docs/notes/client-r3.md`): tx2 `Can`
+  (one `spendable`), one payment/l2 error path. Passed live 2026-12-10. R1d–f await a decision.
+- 9: T24 + T26 done (`a798609`), passed live 2026-12-10 (`docs/notes/client-r3.md`): tx2 `Can`
   carries the chain's deadlines; `status` per channel shows `can`, `queued`, `in_flight`, and
   opening channels too (`step` gone). Still open: T25 (`l1 tx` over the saved queue) and T27
   (consumer-side in-flight). Proposal, "Wave 9 design".
@@ -89,10 +90,13 @@ tests and clippy.
 
 ## Remaining work
 
-- R4a done, uncommitted, not run live (`docs/notes/client-r3.md`, +85: the lock and its
+- R4a done (`38affdd`), passed live 2026-12-10 (`docs/notes/readiness-2026-12-10.md`; +85: the lock and its
   tests): lib `Ctx { config, state, io }` replaces `Session`; the CLI's `Kept`/`Offline` go;
   `main` locks `<stubs>.lock` (a second command fails at once), loads, runs, saves (also
   after an error).
+- Readiness run 2026-12-10 fixes (uncommitted): `status` settles the queue; an in-flight open
+  settles once its channel is in view anywhere. Open from it: a tx that never lands stays in flight
+  (F2b, T27), and `can` says elapse about 30 s before submit can build it (F3, needs a decision).
 - Next: R4b–d (`docs/notes/client-r3.md`: policy, asking, status and lookup in the lib), then demo prep
   (gateway→merchant channel, one more pass by hand), then Wave 9 T25/T27 (T25 becomes a thin
   loop over R4's operations).

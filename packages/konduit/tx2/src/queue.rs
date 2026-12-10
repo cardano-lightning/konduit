@@ -779,9 +779,11 @@ impl Queue {
     /// Finalizes every in-flight batch the view shows landed, and returns their tx ids. Landed:
     /// a channel in view sits in a utxo the tx made, or the tx spent channel utxos and none is
     /// in view any more (an elapse or end makes none; a utxo someone else spent counts too: the
-    /// stage moved on either way). A batch that only opens waits for its channel.
+    /// stage moved on either way). A batch that only opens waits for its channels: it landed
+    /// once each is in view, wherever it sits now (the adaptor may have stepped it since).
     pub fn settle(&mut self) -> Vec<Hash<32>> {
         let made: BTreeSet<Hash<32>> = self.channels.keys().map(Input::transaction_id).collect();
+        let shown: BTreeSet<Keytag> = self.channels.values().map(Channel::keytag).collect();
         let channels = &self.channels;
         let landed: Vec<Hash<32>> = self
             .in_flight
@@ -790,6 +792,9 @@ impl Queue {
                 made.contains(*id)
                     || (!batch.spent.is_empty()
                         && batch.spent.iter().all(|i| !channels.contains_key(i)))
+                    || (batch.spent.is_empty()
+                        && !batch.opens.is_empty()
+                        && batch.opens.keys().all(|k| shown.contains(k)))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -1260,6 +1265,12 @@ mod tests {
             .pick_and_build(interval(), &fuel(100_000_000), &Utxos::new())
             .unwrap();
         assert!(queue.settle().is_empty(), "nothing spent, nothing made yet");
+        // Seen only after the adaptor stepped it: in a utxo another tx made, it still landed.
+        queue.replace_view(&Utxos::from([(
+            input(7, 0),
+            output(&opened(1, 15_000_000)),
+        )]));
+        assert_eq!(queue.settle(), vec![open.id()]);
 
         let mut queue = queue_with(&[elapsed(2)]);
         queue.propose_input(input(0, 0), Want::Elapse).unwrap();

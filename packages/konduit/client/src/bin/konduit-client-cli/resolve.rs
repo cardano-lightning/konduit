@@ -34,7 +34,7 @@ pub enum Error {
         /// Whether ours are as the cache last had them, with no chain configured to ask.
         cached: bool,
     },
-    #[error("several channels {wanted}: {}", known.join(", "))]
+    #[error("more than one channel {wanted}: {}; name one with --channel", known.join(", "))]
     SeveralChannels { wanted: String, known: Vec<String> },
 }
 

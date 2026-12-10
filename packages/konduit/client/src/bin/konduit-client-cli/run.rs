@@ -509,8 +509,13 @@ impl Run {
             };
             adaptors.insert(name.clone(), adaptor);
         }
+        // The queue is settled too, so a tx that landed no longer shows as in flight.
         if l1_error.is_none()
-            && let Err(e) = ctx.sync_l1().await
+            && let Err(e) = async {
+                ctx.sync_l1().await?;
+                ctx.sync_queue().await
+            }
+            .await
         {
             l1_error = Some(Cause(e).to_string());
         }

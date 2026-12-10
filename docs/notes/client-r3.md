@@ -246,8 +246,10 @@ What changed for a user:
 
 Not done:
 
-- No live run yet. Before the demo: `setup-remote-channels.sh` and `test-l2-remote.sh` on
-  pc's devnet, and the T14 flow by hand with `--fmt text`.
+- Live run done 2026-12-10 at `38affdd` (R3 through R4a): scripts, the T14 flow in
+  `--fmt text`, R4a's promises and the L1 queue all pass (`readiness-2026-12-10.md`). Left:
+  a `y` typed by hand at a prompt (the run used `-y`); F2b (a dead tx stays in flight) and F3
+  (elapse window vs `can`), both in the report.
 - Considered and left: `Keyring::add_with` (it is what `add` is built on).
 - `rail::{bln,cln}::commit` have no callers (wasm and the session call `l2::Client::commit`).
 - Next: R4b (above). R4 replaces the earlier candidates (`pick_queued`, `run.rs` queue views).
