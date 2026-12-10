@@ -1,52 +1,49 @@
-//! A consumer's session: the stateful instance over what it keeps.
+//! A consumer's context: everything an operation needs, in three parts. [`Config`] is what
+//! it's told, [`State`] what it keeps, [`Io`] how it reaches the world. [`l1::Client`] and
+//! [`l2::Client`] stay stateless and usable on their own.
 //!
-//! Fat context, thin methods. The session holds everything an operation needs (the named
-//! adaptors, the cache, the stubs, the keys, the chain connector, the live adaptor
-//! clients), so each method is little more than "look up the right client, check, act,
-//! record". [`l1::Client`] and [`l2::Client`] stay stateless and usable on their own.
+//! Borrowing rule: a `Ctx` method is one user action. It takes `self` apart
+//! (`let Ctx { config, state, io } = self;`) and everything it calls works on the parts (their
+//! methods; the shared steps are on [`Io`]), so no `Ctx` method calls another.
 //!
-//! - Kept: the [`Stubs`] are the one that matters: each change is handed to `save`
-//!   *before* it is applied, so a platform can append it durably, and if that fails the
-//!   operation fails. The [`Cache`], [`History`] and the queue ([`Saved`]) are plain data,
-//!   saved by the caller whenever it likes.
-//! - An adaptor is a name and a url. A channel's adaptor is the named adaptor whose `/info`
-//!   has the channel's key; two names with one key is an error ([`NoAdaptor::Several`]).
-//! - Channels are addressed by [`Keytag`] (our key and the channel's tag), so one session
-//!   serves several keys. Which keys are ours is the [`Keyring`]; its keys and the wallet's
-//!   are never recorded.
+//! Channels are addressed by [`Keytag`] (our key and the channel's tag), so one context serves
+//! several keys.
 
 use crate::{
-    Adaptor,
     adaptor::Error as AdaptorError,
-    cache::{Cache, Info, L1Snapshot, L2Snapshot, Snapshot},
-    core::{Address, Duration, Hash, Keytag, Lock, SquashBody, address::kind},
-    history::{Event, History, StageKind, TxKind, Via},
-    keyring::Keyring,
+    cache::{L1Snapshot, Snapshot},
+    config::Config,
+    core::{Hash, Keytag, Lock, SquashBody},
+    history::{Event, StageKind, TxKind, Via},
+    io::Io,
     l1::{self, Intent, OpenIntent},
     l2,
-    signer::Signer,
-    stubs::{Save, Stub, StubChange, Stubs},
-    view::{self, ChannelRef, Entry, Kept, Preview, QueueView, Sent, Step, Submitted, Unqueued},
+    state::State,
+    stubs::StubChange,
+    view::{ChannelRef, Entry, Kept, Preview, QueueView, Step, Submitted, Unqueued},
 };
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use cardano_connector::CardanoConnector;
 use cardano_wallet::Wallet;
-use http_client::{Transport, codec};
+use http_client::Transport;
 use konduit_core::VerifyingKey;
 use konduit_l2_dto::{commit, info, quote, squash};
-use konduit_tx2::{Queue, Ref, Saved, queue::Batch};
+use konduit_tx2::{Queue, Ref};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// How to reach an adaptor, given its url.
-type Http<T> = Box<dyn Fn(&str) -> http_client::Client<T, codec::Json>>;
+pub struct Ctx<C, W, T: Transport> {
+    pub config: Config,
+    pub state: State,
+    pub io: Io<C, W, T>,
+}
 
-/// What's queued, picked into a tx ([`Session::pick_queued`]): not yet built or signed.
+/// What's queued, picked into a tx ([`Ctx::pick_queued`]): not yet built or signed.
 pub struct Picked {
     queue: Queue,
     pub preview: Preview,
 }
 
-/// What [`Session::unqueue`] drops.
+/// What [`Ctx::unqueue`] drops.
 pub enum Unqueue {
     /// What's staged for one channel.
     Channel(Keytag),
@@ -56,235 +53,44 @@ pub enum Unqueue {
     All,
 }
 
-/// Why no one adaptor serves a channel.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum NoAdaptor {
-    #[error("channel {keytag} is not known: the chain hasn't shown it")]
-    Unknown { keytag: Keytag },
-    #[error(
-        "channel {keytag} is with adaptor key {key}, which no named adaptor has{}",
-        if unreachable.is_empty() { String::new() } else { format!(" (unreachable: {})", unreachable.join(", ")) }
-    )]
-    Missing {
-        keytag: Keytag,
-        key: VerifyingKey,
-        unreachable: Vec<String>,
-    },
-    #[error("channel {keytag} is with adaptor key {key}, which several named adaptors have ({}): name each adaptor once", names.join(", "))]
-    Several {
-        keytag: Keytag,
-        key: VerifyingKey,
-        names: Vec<String>,
-    },
-}
-
-/// Urls are compared without a trailing slash, so `http://a/` and `http://a` are one adaptor.
-pub fn normalize(url: &str) -> String {
-    url.trim().trim_end_matches('/').to_string()
-}
-
-pub struct Session<C: CardanoConnector, T: Transport, W: Wallet> {
-    /// The named adaptors: name → url (normalised).
-    named: BTreeMap<String, String>,
-    cache: Cache,
-    history: History,
-    /// The L1 queue: what's staged and sent. The user's intent: saved by the caller, not
-    /// rebuilt from the chain.
-    saved: Saved,
-    /// The stubs of the cheques we've signed, each change handed to `save` before it's applied.
-    stubs: Stubs,
-    save: Save,
-    /// The keys we sign with, and so which channels are ours: held, never recorded.
-    keyring: Keyring,
-    /// Who pays for transactions: fuel, collateral, change, submission. Not the keyring:
-    /// the key that owns a channel need not be the one that pays for stepping it.
-    wallet: W,
-    connector: C,
-    http: Http<T>,
-    /// Where the konduit validator is deployed, if it's been said. Otherwise
-    /// the adaptor's `/info` is asked.
-    host_address: Option<Address<kind::Shelley>>,
-    /// Live clients, by url, for adaptors we've talked to this run.
-    live: Vec<(String, Adaptor<T>)>,
-    l1_tuning: l1::Tuning,
-}
-
-impl<C, T, W> Session<C, T, W>
+impl<C, W, T> Ctx<C, W, T>
 where
     C: CardanoConnector,
+    W: Wallet,
     T: Transport,
     T::Error: Into<anyhow::Error>,
-    W: Wallet,
 {
-    /// `named`: the adaptors, name → url. `stubs`: the stubs, and where each change to them is
-    /// saved before it is applied.
-    pub fn new(
-        named: BTreeMap<String, String>,
-        cache: Cache,
-        (stubs, save): (Stubs, impl FnMut(&StubChange) -> Result<()> + 'static),
-        keyring: Keyring,
-        wallet: W,
-        connector: C,
-        http: impl Fn(&str) -> http_client::Client<T, codec::Json> + 'static,
-    ) -> Self {
-        Self {
-            named: named.into_iter().map(|(n, u)| (n, normalize(&u))).collect(),
-            cache,
-            history: History::default(),
-            saved: Saved::default(),
-            stubs,
-            save: Box::new(save),
-            keyring,
-            wallet,
-            connector,
-            http: Box::new(http),
-            host_address: None,
-            live: Vec::new(),
-            l1_tuning: l1::Tuning::default(),
-        }
+    /// The channel `keytag`, as a person names it.
+    pub fn channel_ref(&self, keytag: &Keytag) -> ChannelRef {
+        self.config.channel_ref(&self.state.cache, keytag, None)
     }
 
-    /// How L1 txs are made. Default: [`l1::Tuning::default`].
-    pub fn set_l1_tuning(&mut self, tuning: l1::Tuning) {
-        self.l1_tuning = tuning;
-    }
-
-    /// Where the konduit validator is deployed. If never said, an adaptor's `/info` is asked.
-    pub fn set_host_address(&mut self, host_address: Address<kind::Shelley>) {
-        self.host_address = Some(host_address);
-    }
-
-    /// The activity logs to add to. Default: an empty [`History`].
-    pub fn with_history(mut self, history: History) -> Self {
-        self.history = history;
-        self
-    }
-
-    /// The L1 queue, as last saved. Default: nothing.
-    pub fn with_saved(mut self, saved: Saved) -> Self {
-        self.saved = saved;
-        self
-    }
-
-    pub fn saved(&self) -> &Saved {
-        &self.saved
-    }
-
-    pub fn keyring(&self) -> &Keyring {
-        &self.keyring
-    }
-
-    pub fn cache(&self) -> &Cache {
-        &self.cache
-    }
-
-    pub fn history(&self) -> &History {
-        &self.history
-    }
-
-    /// Drops history entries older than `before`; returns how many went.
-    pub fn prune_history(&mut self, before: Duration) -> usize {
-        self.history.prune(before)
-    }
-
-    /// Records the cheques the stubs have dropped without our seeing them resolved.
-    fn note_timeouts(&mut self) {
-        let stubs = &self.stubs;
-        self.history
-            .time_out(l2::now(), |lock| stubs.get(lock).is_some());
-    }
-
-    fn url(&self, name: &str) -> Result<String> {
-        self.named
-            .get(name)
-            .cloned()
-            .ok_or_else(|| anyhow!("no adaptor `{name}`"))
+    /// What's saved: staged, and sent but not seen landing (as of the last look at the chain).
+    pub fn queue_view(&self) -> QueueView {
+        self.config.queue_view(&self.state)
     }
 
     /// Asks the named adaptor who it is and on what terms, and remembers the answer.
     pub async fn sync_info(&mut self, name: &str) -> Result<info::Response> {
-        let url = self.url(name)?;
-        let adaptor = Adaptor::new((self.http)(&url), None).await?;
-        let info = adaptor.info().clone();
-        self.cache.insert_info(
-            &url,
-            Info {
-                fetched_at: l2::now(),
-                response: info.clone(),
-            },
-        );
-        self.live.retain(|(u, _)| *u != url);
-        self.live.push((url, adaptor));
-        Ok(info)
-    }
-
-    /// The named adaptors whose cached info has `key`.
-    fn named_with_key(&self, key: &VerifyingKey) -> Vec<String> {
-        self.named
-            .iter()
-            .filter(|(_, url)| {
-                self.cache
-                    .info(url)
-                    .is_some_and(|i| i.adaptor_key() == *key)
-            })
-            .map(|(name, _)| name.clone())
-            .collect()
-    }
-
-    /// The name of the adaptor serving `keytag`, by what's cached.
-    pub fn adaptor_of(&self, keytag: &Keytag) -> std::result::Result<String, NoAdaptor> {
-        let key = self
-            .cache
-            .snapshot(keytag)
-            .ok_or_else(|| NoAdaptor::Unknown {
-                keytag: keytag.clone(),
-            })?
-            .adaptor_key;
-        let mut names = self.named_with_key(&key);
-        match names.len() {
-            1 => Ok(names.remove(0)),
-            0 => Err(NoAdaptor::Missing {
-                keytag: keytag.clone(),
-                key,
-                unreachable: vec![],
-            }),
-            _ => Err(NoAdaptor::Several {
-                keytag: keytag.clone(),
-                key,
-                names,
-            }),
-        }
-    }
-
-    /// Asks every named adaptor not heard from yet who it is; returns those that didn't answer.
-    async fn sync_unheard(&mut self) -> Vec<String> {
-        let mut unreachable = Vec::new();
-        for (name, url) in self.named.clone() {
-            if self.cache.info(&url).is_none() && self.sync_info(&name).await.is_err() {
-                unreachable.push(name);
-            }
-        }
-        unreachable
+        let Ctx { config, state, io } = self;
+        io.sync_info(config, state, name).await
     }
 
     // ---- l1 -------------------------------------------------------------
-
-    fn l1(&self) -> l1::Client<'_, C> {
-        l1::Client::with_tuning(&self.connector, self.l1_tuning.clone())
-    }
 
     /// Scans the chain for our channels (those of any key on the keyring), overwriting their
     /// snapshots, and asks every named adaptor not heard from yet who it is (so each channel's
     /// adaptor can be told by its key). One that can't be reached is left for `status` to tell.
     pub async fn sync_l1(&mut self) -> Result<()> {
-        if self.keyring.is_empty() {
+        let Ctx { config, state, io } = self;
+        if config.keyring.is_empty() {
             bail!("the keyring is empty, so no channel is ours to look for");
         }
-        self.sync_unheard().await;
+        io.sync_unheard(config, state).await;
 
-        let keyring = &self.keyring;
-        let channels: Vec<_> = self
-            .l1()
+        let keyring = &config.keyring;
+        let channels: Vec<_> = io
+            .l1(&config.l1_tuning)?
             .channels(|key| keyring.has(key), None)
             .await?
             .collect();
@@ -296,23 +102,20 @@ where
             let adaptor_key = channel.constants().sub_vkey;
             let amount = channel.amount();
 
-            let prior = self.cache.snapshot(&keytag).cloned();
+            let prior = state.cache.snapshot(&keytag).cloned();
             if prior.as_ref().is_none_or(|p| p.l1.out_ref != out_ref) {
-                log(
-                    &mut self.history,
-                    Event::Observed {
-                        keytag: keytag.clone(),
-                        stage: StageKind::from(channel.stage()),
-                        amount,
-                        txid: out_ref.transaction_id(),
-                    },
-                );
+                state.log(Event::Observed {
+                    keytag: keytag.clone(),
+                    stage: StageKind::from(channel.stage()),
+                    amount,
+                    txid: out_ref.transaction_id(),
+                });
             }
             // What the adaptor showed stands, unless the chain names another adaptor.
             let l2 = prior
                 .filter(|p| p.adaptor_key == adaptor_key)
                 .and_then(|p| p.l2);
-            self.cache.insert_snapshot(
+            state.cache.insert_snapshot(
                 keytag.clone(),
                 Snapshot {
                     adaptor_key,
@@ -329,138 +132,39 @@ where
         }
 
         // What the chain no longer shows is no longer a channel.
-        let gone: Vec<(Keytag, Hash<32>)> = self
+        let gone: Vec<(Keytag, Hash<32>)> = state
             .cache
             .snapshots()
             .filter(|(k, _)| !seen.contains(*k))
             .map(|(k, s)| (k.clone(), s.l1.out_ref.transaction_id()))
             .collect();
         for (keytag, txid) in gone {
-            self.cache.remove_snapshot(&keytag);
-            log(&mut self.history, Event::Gone { keytag, txid });
+            state.cache.remove_snapshot(&keytag);
+            state.log(Event::Gone { keytag, txid });
         }
 
         Ok(())
     }
 
-    /// Where the validator is deployed: as said, else as the adaptor at `url` (or any we've
-    /// heard from) says.
-    fn host_address_for(&self, url: Option<&str>) -> Result<Address<kind::Shelley>> {
-        if let Some(address) = &self.host_address {
-            return Ok(address.clone());
-        }
-        let cached = url
-            .and_then(|url| self.cache.info(url))
-            .or_else(|| self.cache.infos().next().map(|(_, c)| c))
-            .ok_or_else(|| anyhow!("no host address: where is the validator deployed? sync an adaptor's info, or give it"))?;
-        Address::try_from(cached.response.tx_help.host_address.as_str())
-    }
-
-    /// The url of the adaptor serving `keytag`, by what's cached.
-    fn url_of(&self, keytag: &Keytag) -> Option<String> {
-        let name = self.adaptor_of(keytag).ok()?;
-        self.named.get(&name).cloned()
-    }
-
     // ---- l1 queue ---------------------------------------------------------
-
-    /// The L1 queue over the chain as it is now: what was saved, restored, and what has landed
-    /// settled. The validator is looked for at the host address, or `url`'s if none is set.
-    async fn queue(&mut self, url: Option<&str>) -> Result<Queue> {
-        let host_address = self.host_address_for(url)?;
-        let mut queue = self.l1().queue(&self.wallet, None, &host_address).await?;
-        let keyring = &self.keyring;
-        queue.keep_if(|channel| {
-            let constants = channel.constants();
-            keyring.has(&constants.add_vkey) || keyring.has(&constants.sub_vkey)
-        });
-        queue.restore(self.saved.clone());
-        queue.settle();
-        self.saved = queue.save();
-        Ok(queue)
-    }
-
-    /// The adaptor's name for a channel: by what's cached, else by `key`, its adaptor's key
-    /// (a channel not yet on chain).
-    fn adaptor_label(&self, keytag: &Keytag, key: Option<VerifyingKey>) -> String {
-        let key = match (self.adaptor_of(keytag), key) {
-            (Ok(name), _) => return name,
-            (Err(NoAdaptor::Missing { key, .. }), _) => key,
-            (Err(NoAdaptor::Several { .. }), _) => return "ambiguous".to_string(),
-            (Err(NoAdaptor::Unknown { .. }), Some(key)) => key,
-            (Err(NoAdaptor::Unknown { .. }), None) => return "?".to_string(),
-        };
-        match self.named_with_key(&key).as_slice() {
-            [one] => one.clone(),
-            [] => format!("unknown {}", &key.to_string()[..8]),
-            _ => "ambiguous".to_string(),
-        }
-    }
-
-    /// The channel `keytag`, as a person names it.
-    pub fn channel_ref(&self, keytag: &Keytag) -> ChannelRef {
-        self.channel_ref_with(keytag, None)
-    }
-
-    fn channel_ref_with(&self, keytag: &Keytag, adaptor_key: Option<VerifyingKey>) -> ChannelRef {
-        let (key, tag) = keytag.split();
-        ChannelRef {
-            keytag: keytag.clone(),
-            tag: view::tag_label(&tag),
-            key: self.keyring.name(&key).unwrap_or("?").to_string(),
-            adaptor: self.adaptor_label(keytag, adaptor_key),
-        }
-    }
-
-    /// A batch's steps and opens, as entries.
-    fn entries(&self, batch: &Batch) -> Vec<Entry> {
-        let steps = batch.wants().iter().filter_map(|(r, want)| match r {
-            Ref::ByKeytag(keytag) => Some(Entry {
-                channel: self.channel_ref(keytag),
-                step: Step::Want(want.clone()),
-            }),
-            Ref::ByInput(_) => None,
-        });
-        let opens = batch.opens().iter().map(|(keytag, channel)| Entry {
-            channel: self.channel_ref_with(keytag, Some(channel.constants().sub_vkey)),
-            step: Step::Open {
-                amount: channel.amount(),
-            },
-        });
-        steps.chain(opens).collect()
-    }
-
-    /// What's saved: staged, and sent but not seen landing (as of the last look at the chain).
-    pub fn queue_view(&self) -> QueueView {
-        QueueView {
-            queued: self.entries(&self.saved.staged),
-            in_flight: self
-                .saved
-                .in_flight
-                .iter()
-                .map(|(txid, batch)| Sent {
-                    txid: txid.to_string(),
-                    carried: self.entries(batch),
-                })
-                .collect(),
-        }
-    }
 
     /// As [`Self::queue_view`], after settling what the chain now shows landed.
     pub async fn sync_queue(&mut self) -> Result<QueueView> {
-        let url = self.saved.staged.keytags().find_map(|k| self.url_of(&k));
-        self.queue(url.as_deref()).await?;
-        Ok(self.queue_view())
+        let Ctx { config, state, io } = self;
+        let url = staged_url(config, state);
+        io.queue(config, state, url.as_deref()).await?;
+        Ok(config.queue_view(state))
     }
 
     /// Queues opening the channel `keytag` (so, with its key) with the named adaptor, on the
     /// terms it states now: asked afresh, and kept with the open. Signs and submits nothing.
     pub async fn queue_open(&mut self, name: &str, keytag: &Keytag, amount: u64) -> Result<Entry> {
-        if self.cache.snapshot(keytag).is_some() {
+        let Ctx { config, state, io } = self;
+        if state.cache.snapshot(keytag).is_some() {
             bail!("channel {keytag} is already on chain");
         }
-        let info = self.sync_info(name).await?;
-        let url = self.url(name)?;
+        let info = io.sync_info(config, state, name).await?;
+        let url = config.url(name)?;
         let params = &info.channel_parameters;
         let (key, tag) = keytag.split();
         let open = OpenIntent {
@@ -469,14 +173,14 @@ where
             close_period: params.close_period,
             amount,
         };
-        let mut queue = self.queue(Some(&url)).await?;
+        let mut queue = io.queue(config, state, Some(&url)).await?;
         if queue.opens().contains_key(keytag) {
             bail!("channel {keytag} is already queued to open");
         }
         l1::stage(&mut queue, &key, vec![open], &BTreeMap::new())?;
-        self.saved = queue.save();
+        state.queue = queue.save();
         Ok(Entry {
-            channel: self.channel_ref_with(keytag, Some(params.adaptor_key)),
+            channel: config.channel_ref(&state.cache, keytag, Some(params.adaptor_key)),
             step: Step::Open { amount },
         })
     }
@@ -485,52 +189,55 @@ where
     /// (a time bound waits for the pick). Replaces a step queued for it before. Signs and
     /// submits nothing.
     pub async fn queue_step(&mut self, keytag: &Keytag, intent: Intent) -> Result<Entry> {
+        let Ctx { config, state, io } = self;
         let (key, tag) = keytag.split();
-        let mut queue = self.queue(self.url_of(keytag).as_deref()).await?;
+        let url = config.url_of(&state.cache, keytag);
+        let mut queue = io.queue(config, state, url.as_deref()).await?;
         l1::stage(&mut queue, &key, vec![], &BTreeMap::from([(tag, intent)]))?;
-        self.saved = queue.save();
+        state.queue = queue.save();
         Ok(Entry {
-            channel: self.channel_ref(keytag),
+            channel: config.channel_ref(&state.cache, keytag, None),
             step: Step::Want(intent.want()),
         })
     }
 
     /// Drops from the queue, as `which` says; what went. Reads no chain.
     pub fn unqueue(&mut self, which: Unqueue) -> Result<Unqueued> {
+        let Ctx { config, state, .. } = self;
         let mut out = Unqueued::default();
-        let saved = &mut self.saved;
         match which {
             Unqueue::All => {
-                let all = std::mem::take(saved);
-                out.dropped = self.entries(&all.staged);
+                let all = std::mem::take(&mut state.queue);
+                out.dropped = config.entries(&state.cache, &all.staged);
                 out.forgot = all.in_flight.keys().map(|t| t.to_string()).collect();
             }
             Unqueue::Tx(txid) => {
-                if saved.in_flight.remove(&txid).is_none() {
+                if state.queue.in_flight.remove(&txid).is_none() {
                     bail!("no tx {txid} is in flight");
                 }
                 out.forgot.push(txid.to_string());
             }
             Unqueue::Channel(keytag) => {
-                let only = saved.staged.take_channel(&keytag);
+                let only = state.queue.staged.take_channel(&keytag);
                 if only.is_empty() {
                     bail!("nothing queued for channel {keytag}");
                 }
-                out.dropped = self.entries(&only);
+                out.dropped = config.entries(&state.cache, &only);
             }
         }
         Ok(out)
     }
 
     /// Picks what's queued into a tx, as of now: what goes in, and what stays queued and why.
-    /// Fails if nothing can go in. Build, sign and submit it with [`Session::submit_queued`].
+    /// Fails if nothing can go in. Build, sign and submit it with [`Ctx::submit_queued`].
     pub async fn pick_queued(&mut self) -> Result<Picked> {
-        if self.saved.staged.is_empty() {
+        let Ctx { config, state, io } = self;
+        if state.queue.staged.is_empty() {
             bail!("nothing is queued");
         }
-        let url = self.saved.staged.keytags().find_map(|k| self.url_of(&k));
-        let mut queue = self.queue(url.as_deref()).await?;
-        let interval = l1::window(self.l1_tuning.window);
+        let url = staged_url(config, state);
+        let mut queue = io.queue(config, state, url.as_deref()).await?;
+        let interval = l1::window(config.l1_tuning.window);
         let picked = queue.pick(interval.clone());
         let blocked: BTreeMap<Ref, String> = queue
             .blocked(&interval)
@@ -539,8 +246,8 @@ where
             .collect();
         // `save` folds the picked batch back into staged: leave it out, it goes in the tx.
         let picked_keytags: BTreeSet<Keytag> = queue.picked().keytags().collect();
-        let kept: Vec<Kept> = self
-            .entries(&queue.save().staged)
+        let kept: Vec<Kept> = config
+            .entries(&state.cache, &queue.save().staged)
             .into_iter()
             .filter(|entry| !picked_keytags.contains(&entry.channel.keytag))
             .map(|entry| {
@@ -562,7 +269,7 @@ where
             }
             Err(e) => return Err(e.into()),
         }
-        let send = self.entries(queue.picked());
+        let send = config.entries(&state.cache, queue.picked());
         Ok(Picked {
             queue,
             preview: Preview { send, kept },
@@ -572,26 +279,25 @@ where
     /// Builds what `picked` holds, signs it (wallet, and every keyring key it needs) and
     /// submits it. It stays in flight until a look at the chain shows it landed.
     pub async fn submit_queued(&mut self, picked: Picked) -> Result<Submitted> {
+        let Ctx { config, state, io } = self;
         let Picked { mut queue, preview } = picked;
         let keytags: Vec<Keytag> = queue.picked().keytags().collect();
         let signers = queue.picked_signers();
-        let (mut tx, wallet_vk) = self.l1().build(&mut queue, &self.wallet).await?;
+        let wallet = io.wallet()?;
+        let (mut tx, wallet_vk) = io.l1(&config.l1_tuning)?.build(&mut queue, wallet).await?;
         for signer in signers.into_iter().filter(|s| s != &wallet_vk) {
             let key = VerifyingKey::from(signer);
-            let signature = self.keyring.sign(&key, tx.id().as_ref()).await?;
+            let signature = config.keyring.sign(&key, tx.id().as_ref()).await?;
             tx.add_witness(signer, cardano_sdk::Signature::from(signature));
         }
-        let txid = self.wallet.submit(&tx).await?;
+        let txid = wallet.submit(&tx).await?;
         // Built: in flight in the queue, whether or not the node took it.
-        self.saved = queue.save();
-        log(
-            &mut self.history,
-            Event::Submitted {
-                kind: TxKind::Staged,
-                keytags,
-                txid,
-            },
-        );
+        state.queue = queue.save();
+        state.log(Event::Submitted {
+            kind: TxKind::Staged,
+            keytags,
+            txid,
+        });
         Ok(Submitted {
             txid: txid.to_string(),
             carried: preview.send,
@@ -601,52 +307,11 @@ where
 
     // ---- l2 -------------------------------------------------------------
 
-    /// The name of the adaptor serving `keytag`, connected. If what's cached doesn't tell one
-    /// adaptor, the named adaptors not heard from yet are asked first.
+    /// The name of the adaptor serving `keytag`. If what's cached doesn't tell one adaptor,
+    /// the named adaptors not heard from yet are asked first.
     pub async fn serving(&mut self, keytag: &Keytag) -> Result<String> {
-        let name = match self.adaptor_of(keytag) {
-            Err(NoAdaptor::Missing { .. }) => {
-                let unreachable = self.sync_unheard().await;
-                self.adaptor_of(keytag).map_err(|e| match e {
-                    NoAdaptor::Missing { keytag, key, .. } => NoAdaptor::Missing {
-                        keytag,
-                        key,
-                        unreachable,
-                    },
-                    e => e,
-                })?
-            }
-            other => other?,
-        };
-        let url = self.url(&name)?;
-        if !self.live.iter().any(|(u, _)| *u == url) {
-            self.sync_info(&name).await?;
-        }
-        Ok(name)
-    }
-
-    /// The url of the adaptor serving `keytag`, connected.
-    async fn connected(&mut self, keytag: &Keytag) -> Result<String> {
-        let name = self.serving(keytag).await?;
-        self.url(&name)
-    }
-
-    /// Whether the latest squash cached for `keytag` covers `index`.
-    pub fn is_squashed(&self, keytag: &Keytag, index: u64) -> bool {
-        self.cache
-            .snapshot(keytag)
-            .and_then(|s| s.l2.as_ref())
-            .is_some_and(|l2| l2.squash.is_index_squashed(index))
-    }
-
-    /// The live stub that rules out paying `lock` on `keytag`, checked before quoting: one on
-    /// another channel, or one its channel's latest cached squash covers. A stub on `keytag`
-    /// not yet squashed doesn't: re-signing the same (keytag, index) is a retry, and the
-    /// commit's [`Stubs::admit`] still refuses another index.
-    pub fn lock_used(&self, keytag: &Keytag, lock: &Lock) -> Option<Stub> {
-        self.stubs
-            .live_stub(lock, l2::now())
-            .filter(|stub| stub.keytag != *keytag || self.is_squashed(&stub.keytag, stub.index))
+        let Ctx { config, state, io } = self;
+        io.serving(config, state, keytag).await
     }
 
     pub async fn quote(
@@ -656,12 +321,12 @@ where
         amount: u64,
         instruction: Vec<u8>,
     ) -> Result<quote::Response> {
-        let url = self.connected(keytag).await?;
-        let signer = self.keyring.signer(&keytag.split().0)?;
-        let quoted = l2_for(&mut self.live, &signer, &url, keytag)?
+        let Ctx { config, state, io } = self;
+        let adaptor = io.adaptor_for(config, state, keytag).await?;
+        let signer = config.keyring.signer(&keytag.split().0)?;
+        l2::Client::new(&adaptor, &signer)
             .quote(rail, amount, instruction)
-            .await?;
-        Ok(quoted)
+            .await
     }
 
     /// Commits `quote`. Refused if `lock` was already signed for another cheque; the same
@@ -674,12 +339,13 @@ where
         quote: &quote::Response,
         instruction: Vec<u8>,
     ) -> Result<commit::Response> {
-        let url = self.connected(keytag).await?;
-        let signer = self.keyring.signer(&keytag.split().0)?;
-        let outcome = l2_for(&mut self.live, &signer, &url, keytag)?
+        let Ctx { config, state, io } = self;
+        let adaptor = io.adaptor_for(config, state, keytag).await?;
+        let signer = config.keyring.signer(&keytag.split().0)?;
+        let outcome = l2::Client::new(&adaptor, &signer)
             .commit(
-                &mut self.stubs,
-                &mut self.save,
+                &mut state.stubs,
+                &mut io.save,
                 rail,
                 lock,
                 quote,
@@ -687,48 +353,38 @@ where
             )
             .await;
         // The commit ran the stubs' gc, whatever came of it.
-        self.note_timeouts();
+        state.note_timeouts();
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(e) => {
                 if let Some(AdaptorError::Refused(error)) = AdaptorError::of(&e) {
-                    let slug = error.slug.clone();
-                    log(
-                        &mut self.history,
-                        Event::Failed {
-                            keytag: keytag.clone(),
-                            lock,
-                            slug,
-                        },
-                    );
+                    state.log(Event::Failed {
+                        keytag: keytag.clone(),
+                        lock,
+                        slug: error.slug.clone(),
+                    });
                 }
                 return Err(e);
             }
         };
         // The cheque is out: held until a squash exchange says otherwise.
-        if let Some(l2) = self.cache.snapshot_mut(keytag).and_then(|s| s.l2.as_mut()) {
+        if let Some(l2) = state.cache.snapshot_mut(keytag).and_then(|s| s.l2.as_mut()) {
             l2.held = l2.held.saturating_add(quote.amount);
         }
-        log(
-            &mut self.history,
-            Event::Committed {
-                keytag: keytag.clone(),
-                rail: rail.to_string(),
-                lock,
-                index: quote.index,
-                amount: quote.amount,
-                fee: quote.fee,
-            },
-        );
+        state.log(Event::Committed {
+            keytag: keytag.clone(),
+            rail: rail.to_string(),
+            lock,
+            index: quote.index,
+            amount: quote.amount,
+            fee: quote.fee,
+        });
         if outcome.secret().is_some() {
-            log(
-                &mut self.history,
-                Event::Resolved {
-                    keytag: keytag.clone(),
-                    lock,
-                    via: Via::Commit,
-                },
-            );
+            state.log(Event::Resolved {
+                keytag: keytag.clone(),
+                lock,
+                via: Via::Commit,
+            });
         }
         Ok(outcome)
     }
@@ -737,15 +393,8 @@ where
     /// cheques a pending payment has resolved into. Signs nothing; what it shows held is
     /// recorded in the snapshot.
     pub async fn squash_status(&mut self, keytag: &Keytag) -> Result<squash::Response> {
-        let url = self.connected(keytag).await?;
-        let signer = self.keyring.signer(&keytag.split().0)?;
-        let status = l2_for(&mut self.live, &signer, &url, keytag)?
-            .squash_status()
-            .await?;
-        if let Some(standing) = l2::Standing::from_status(&status) {
-            self.record_l2(keytag, &standing);
-        }
-        Ok(status)
+        let Ctx { config, state, io } = self;
+        io.squash_status(config, state, keytag).await
     }
 
     /// Squashes: asks where the channel stands (or, `null_first`, sends the null squash, which
@@ -759,24 +408,22 @@ where
         null_first: bool,
         confirm: impl FnOnce(&squash::Response) -> Result<bool>,
     ) -> Result<l2::SquashOutcome> {
+        let Ctx { config, state, io } = self;
         let (status, null) = if null_first {
-            let known = self.cache.snapshot(keytag).is_some_and(|s| s.l2.is_some());
-            let url = self.connected(keytag).await?;
-            let signer = self.keyring.signer(&keytag.split().0)?;
-            let status = l2_for(&mut self.live, &signer, &url, keytag)?
+            let known = state.cache.snapshot(keytag).is_some_and(|s| s.l2.is_some());
+            let adaptor = io.adaptor_for(config, state, keytag).await?;
+            let signer = config.keyring.signer(&keytag.split().0)?;
+            let status = l2::Client::new(&adaptor, &signer)
                 .squash(SquashBody::default())
                 .await?;
             let first = !known && l2::holds_null_squash(&status);
             if first {
-                log(
-                    &mut self.history,
-                    Event::Squashed {
-                        keytag: keytag.clone(),
-                        index: 0,
-                        amount: 0,
-                        resolved: 0,
-                    },
-                );
+                state.log(Event::Squashed {
+                    keytag: keytag.clone(),
+                    index: 0,
+                    amount: 0,
+                    resolved: 0,
+                });
             }
             let null = match first {
                 true => l2::SquashOutcome::Squashed {
@@ -789,47 +436,41 @@ where
             (status, null)
         } else {
             (
-                self.squash_status(keytag).await?,
+                io.squash_status(config, state, keytag).await?,
                 l2::SquashOutcome::Unchanged,
             )
         };
         let and_confirm = confirm(&status)?;
 
         let now = l2::now();
-        self.stubs.commit(StubChange::Gc { now }, &mut self.save)?;
-        self.note_timeouts();
-        let url = self.connected(keytag).await?;
-        let signer = self.keyring.signer(&keytag.split().0)?;
+        state.stubs.commit(StubChange::Gc { now }, &mut io.save)?;
+        state.note_timeouts();
+        let adaptor = io.adaptor_for(config, state, keytag).await?;
+        let signer = config.keyring.signer(&keytag.split().0)?;
         let l2::Synced {
             squashed,
             signed,
             standing,
-        } = l2_for(&mut self.live, &signer, &url, keytag)?
-            .sync_tracked(status, and_confirm, &self.stubs)
+        } = l2::Client::new(&adaptor, &signer)
+            .sync_tracked(status, and_confirm, &state.stubs)
             .await?;
         if let Some(standing) = &standing {
-            self.record_l2(keytag, standing);
+            state.record_l2(keytag, standing);
             if signed {
-                log(
-                    &mut self.history,
-                    Event::Squashed {
-                        keytag: keytag.clone(),
-                        index: standing.squash.index(),
-                        amount: standing.squash.amount(),
-                        resolved: squashed.len() as u64,
-                    },
-                );
+                state.log(Event::Squashed {
+                    keytag: keytag.clone(),
+                    index: standing.squash.index(),
+                    amount: standing.squash.amount(),
+                    resolved: squashed.len() as u64,
+                });
             }
         }
         for lock in &squashed {
-            log(
-                &mut self.history,
-                Event::Resolved {
-                    keytag: keytag.clone(),
-                    lock: *lock,
-                    via: Via::Squash,
-                },
-            );
+            state.log(Event::Resolved {
+                keytag: keytag.clone(),
+                lock: *lock,
+                via: Via::Squash,
+            });
         }
         Ok(match (signed, standing) {
             (true, Some(standing)) => l2::SquashOutcome::Squashed {
@@ -840,51 +481,25 @@ where
             _ => null,
         })
     }
-
-    fn record_l2(&mut self, keytag: &Keytag, standing: &l2::Standing) {
-        if let Some(snapshot) = self.cache.snapshot_mut(keytag) {
-            snapshot.l2 = Some(L2Snapshot {
-                squash: standing.squash.clone(),
-                held: standing.held,
-                seen_at: l2::now(),
-            });
-        }
-    }
 }
 
-fn log(history: &mut History, event: Event) {
-    history.push(l2::now(), event);
-}
-
-/// The l2 client for the channel `keytag`: the adaptor at `url`, speaking as that
-/// channel. (An adaptor client speaks as one channel at a time, so this points it
-/// at the right one first.)
-fn l2_for<'a, T, S>(
-    adaptors: &'a mut [(String, Adaptor<T>)],
-    signer: &'a S,
-    url: &str,
-    keytag: &Keytag,
-) -> Result<l2::Client<'a, T, S>>
-where
-    T: Transport,
-    T::Error: Into<anyhow::Error>,
-    S: Signer,
-{
-    let adaptor = adaptors
-        .iter_mut()
-        .find(|(u, _)| u == url)
-        .map(|(_, a)| a)
-        .ok_or_else(|| anyhow!("adaptor {url} is not connected"))?;
-    adaptor.set_keytag(Some(keytag));
-    Ok(l2::Client::new(adaptor, signer))
+/// The url of the adaptor serving the first staged channel that has one.
+fn staged_url(config: &Config, state: &State) -> Option<String> {
+    state
+        .queue
+        .staged
+        .keytags()
+        .find_map(|k| config.url_of(&state.cache, &k))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::{Input, KONDUIT_VALIDATOR, Output};
+    use crate::{core::Duration, history::History, keyring::Keyring, stubs::Stub};
     use cardano_sdk::{Network, ProtocolParameters, Transaction, transaction::state};
     use cardano_wallet::Embedded;
+    use http_client::codec;
     use konduit_core::{Indexes, Squash, SquashProposal, Stage};
     use konduit_l2_dto::{AdaptorChannelParameters, info::TosInfo, info::TxHelp};
     use konduit_tx2::{fixtures, step::Want};
@@ -1011,9 +626,9 @@ mod tests {
         }
     }
 
-    type Test = Session<Arc<Chain>, Fake, Embedded<Chain>>;
+    type Test = Ctx<Arc<Chain>, Embedded<Chain>, Fake>;
 
-    fn session() -> (Test, Arc<Chain>, Fake) {
+    fn ctx() -> (Test, Arc<Chain>, Fake) {
         let chain = Arc::new(Chain::default());
         let fake = Fake {
             info: Arc::new(info()),
@@ -1030,16 +645,21 @@ mod tests {
             None,
         );
         let http = fake.clone();
-        let session = Session::new(
-            BTreeMap::from([("a".to_string(), URL.to_string())]),
-            Cache::default(),
-            (Stubs::default(), |_: &StubChange| Ok(())),
-            keyring,
-            wallet,
-            chain.clone(),
+        let mut io = Io::new(
             move |url| http_client::Client::new(http.clone(), codec::Json, url.to_string()),
+            Box::new(|_: &StubChange| Ok(())),
         );
-        (session, chain, fake)
+        io.chain = Some(chain.clone());
+        io.wallet = Some(wallet);
+        let ctx = Ctx {
+            config: Config::new(
+                BTreeMap::from([("a".to_string(), URL.to_string())]),
+                keyring,
+            ),
+            state: State::default(),
+            io,
+        };
+        (ctx, chain, fake)
     }
 
     fn keytag() -> Keytag {
@@ -1068,9 +688,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_lock_is_used_by_another_channel_or_a_squashed_stub() {
-        let (mut session, chain, _) = session();
+        let (mut ctx, chain, _) = ctx();
         on_chain(&chain, 7, 10_000_000);
-        session.sync_l1().await.unwrap();
+        ctx.sync_l1().await.unwrap();
         let lock = Lock([7; 32]);
         let other = Keytag::new(&keytag().split().0, &konduit_core::Tag::from(b"x".to_vec()));
         let stub = Stub {
@@ -1078,29 +698,29 @@ mod tests {
             index: 1,
             timeout: l2::now().saturating_add(Duration::from_secs(3600)),
         };
-        assert_eq!(session.lock_used(&keytag(), &lock), None, "new");
-        session.stubs.record(lock, stub.clone());
+        assert_eq!(ctx.state.lock_used(&keytag(), &lock), None, "new");
+        ctx.state.stubs.record(lock, stub.clone());
 
         assert_eq!(
-            session.lock_used(&keytag(), &lock),
+            ctx.state.lock_used(&keytag(), &lock),
             None,
             "not squashed: a retry"
         );
         assert_eq!(
-            session.lock_used(&other, &lock),
+            ctx.state.lock_used(&other, &lock),
             Some(stub.clone()),
             "other channel"
         );
-        session.record_l2(
+        ctx.state.record_l2(
             &keytag(),
             &l2::Standing {
                 squash: body(0, 1),
                 held: 0,
             },
         );
-        assert!(session.is_squashed(&keytag(), 1));
+        assert!(ctx.state.is_squashed(&keytag(), 1));
         assert_eq!(
-            session.lock_used(&keytag(), &lock),
+            ctx.state.lock_used(&keytag(), &lock),
             Some(stub),
             "squashed: paid"
         );
@@ -1108,12 +728,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_sync_overwrites_the_snapshot_with_the_chain() {
-        let (mut session, chain, _) = session();
+        let (mut ctx, chain, _) = ctx();
 
         on_chain(&chain, 7, 10_000_000);
-        session.sync_l1().await.unwrap();
-        let snapshot = session.cache().snapshot(&keytag()).unwrap().clone();
-        assert_eq!(session.adaptor_of(&keytag()).unwrap(), "a");
+        ctx.sync_l1().await.unwrap();
+        let snapshot = ctx.state.cache.snapshot(&keytag()).unwrap().clone();
+        assert_eq!(
+            ctx.config.adaptor_of(&ctx.state.cache, &keytag()).unwrap(),
+            "a"
+        );
         assert_eq!(snapshot.adaptor_key, fixtures::vk(fixtures::ADAPTOR));
         let l1 = snapshot.l1;
         assert_eq!(
@@ -1123,22 +746,22 @@ mod tests {
 
         // An add moved the channel to a new utxo: one snapshot still, overwritten.
         on_chain(&chain, 8, 12_000_000);
-        session.sync_l1().await.unwrap();
-        assert_eq!(session.cache().snapshots().count(), 1);
-        let l1 = session.cache().snapshot(&keytag()).unwrap().l1.clone();
+        ctx.sync_l1().await.unwrap();
+        assert_eq!(ctx.state.cache.snapshots().count(), 1);
+        let l1 = ctx.state.cache.snapshot(&keytag()).unwrap().l1.clone();
         assert_eq!((l1.amount, l1.out_ref), (12_000_000, fixtures::input(8, 0)));
-        assert_eq!(session.history().len(), 2, "both observed");
+        assert_eq!(ctx.state.history.len(), 2, "both observed");
 
         // The same utxo again: nothing new to observe.
-        session.sync_l1().await.unwrap();
-        assert_eq!(session.history().len(), 2);
+        ctx.sync_l1().await.unwrap();
+        assert_eq!(ctx.state.history.len(), 2);
 
         // Gone from the chain: gone from the cache, and recorded, by the last utxo seen.
         chain.set(BTreeMap::new());
-        session.sync_l1().await.unwrap();
-        assert!(session.cache().snapshot(&keytag()).is_none());
+        ctx.sync_l1().await.unwrap();
+        assert!(ctx.state.cache.snapshot(&keytag()).is_none());
         assert_eq!(
-            session.history().entries().last().unwrap().event,
+            ctx.state.history.entries().last().unwrap().event,
             Event::Gone {
                 keytag: keytag(),
                 txid: fixtures::input(8, 0).transaction_id()
@@ -1148,29 +771,29 @@ mod tests {
 
     #[tokio::test]
     async fn queueing_a_step_submits_nothing_and_checks_the_stage() {
-        let (mut session, chain, _) = session();
+        let (mut ctx, chain, _) = ctx();
         on_chain(&chain, 7, 10_000_000);
-        session.sync_l1().await.unwrap();
+        ctx.sync_l1().await.unwrap();
 
-        session.queue_step(&keytag(), Intent::Close).await.unwrap();
+        ctx.queue_step(&keytag(), Intent::Close).await.unwrap();
         let staged = |s: &Test| {
-            s.saved()
+            s.state
+                .queue
                 .staged
                 .wants()
                 .values()
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        assert_eq!(staged(&session), [Want::Close]);
+        assert_eq!(staged(&ctx), [Want::Close]);
         // Another step on the channel replaces it.
-        session
-            .queue_step(&keytag(), Intent::Add(1_000_000))
+        ctx.queue_step(&keytag(), Intent::Add(1_000_000))
             .await
             .unwrap();
-        assert_eq!(staged(&session), [Want::Add { amount: 1_000_000 }]);
+        assert_eq!(staged(&ctx), [Want::Add { amount: 1_000_000 }]);
         assert!(
-            !session
-                .history()
+            !ctx.state
+                .history
                 .entries()
                 .iter()
                 .any(|e| matches!(e.event, Event::Submitted { .. })),
@@ -1178,32 +801,29 @@ mod tests {
         );
 
         // An opened channel can't elapse: refused, typed, with what it can do.
-        let err = session
-            .queue_step(&keytag(), Intent::Elapse)
-            .await
-            .unwrap_err();
+        let err = ctx.queue_step(&keytag(), Intent::Elapse).await.unwrap_err();
         let Some(l1::StageError::Refused { stage, .. }) = err.downcast_ref() else {
             panic!("{err:#}");
         };
         assert_eq!(stage, "Opened");
-        assert_eq!(staged(&session), [Want::Add { amount: 1_000_000 }]);
+        assert_eq!(staged(&ctx), [Want::Add { amount: 1_000_000 }]);
 
-        let gone = session.unqueue(Unqueue::Channel(keytag())).unwrap();
+        let gone = ctx.unqueue(Unqueue::Channel(keytag())).unwrap();
         assert_eq!(gone.dropped.len(), 1);
-        assert!(session.saved().staged.is_empty());
-        assert!(session.unqueue(Unqueue::Channel(keytag())).is_err());
+        assert!(ctx.state.queue.staged.is_empty());
+        assert!(ctx.unqueue(Unqueue::Channel(keytag())).is_err());
     }
 
     #[tokio::test]
     async fn nothing_queued_is_nothing_to_pick() {
-        let (mut session, _, _) = session();
-        let err = session.pick_queued().await.err().unwrap();
+        let (mut ctx, _, _) = ctx();
+        let err = ctx.pick_queued().await.err().unwrap();
         assert_eq!(err.to_string(), "nothing is queued");
     }
 
     #[tokio::test]
     async fn submitted_and_observed_are_linked_by_txid() {
-        let (session, chain, _) = session();
+        let (mut ctx, chain, _) = ctx();
         let ours = fixtures::input(7, 0).transaction_id();
         // We submitted the tx that makes utxo `7#0`.
         let mut history = History::default();
@@ -1215,16 +835,17 @@ mod tests {
                 txid: ours,
             },
         );
-        let mut session = session.with_history(history);
+        ctx.state.history = history;
 
         on_chain(&chain, 7, 10_000_000);
-        session.sync_l1().await.unwrap();
+        ctx.sync_l1().await.unwrap();
         // Someone else moved it on: an observation no submission of ours matches.
         on_chain(&chain, 8, 9_000_000);
-        session.sync_l1().await.unwrap();
+        ctx.sync_l1().await.unwrap();
 
-        let observed: Vec<(Hash<32>, StageKind, u64)> = session
-            .history()
+        let observed: Vec<(Hash<32>, StageKind, u64)> = ctx
+            .state
+            .history
             .entries()
             .iter()
             .filter_map(|e| match &e.event {
@@ -1248,8 +869,9 @@ mod tests {
                 )
             ]
         );
-        let submitted: Vec<Hash<32>> = session
-            .history()
+        let submitted: Vec<Hash<32>> = ctx
+            .state
+            .history
             .entries()
             .iter()
             .filter_map(|e| match &e.event {
@@ -1263,20 +885,20 @@ mod tests {
         assert!(!submitted.contains(&observed[1].0), "someone else's");
 
         // Drained: handed over, none kept, numbering carries on.
-        let drained = session.history.drain();
+        let drained = ctx.state.history.drain();
         assert_eq!(drained.iter().map(|e| e.seq).collect::<Vec<_>>(), [0, 1, 2]);
-        assert!(session.history().is_empty());
+        assert!(ctx.state.history.is_empty());
         on_chain(&chain, 9, 9_000_000);
-        session.sync_l1().await.unwrap();
-        assert_eq!(session.history().entries()[0].seq, 3);
+        ctx.sync_l1().await.unwrap();
+        assert_eq!(ctx.state.history.entries()[0].seq, 3);
     }
 
     #[tokio::test]
     async fn a_squash_overwrites_the_snapshot_with_the_adaptor() {
-        let (mut session, chain, fake) = session();
+        let (mut ctx, chain, fake) = ctx();
         on_chain(&chain, 7, 10_000_000);
-        session.sync_l1().await.unwrap();
-        assert_eq!(session.cache().snapshot(&keytag()).unwrap().l2, None);
+        ctx.sync_l1().await.unwrap();
+        assert_eq!(ctx.state.cache.snapshot(&keytag()).unwrap().l2, None);
 
         // The adaptor proposes a squash (nothing more owed, a new index), then is content.
         fake.squashes.lock().unwrap().extend([
@@ -1288,27 +910,27 @@ mod tests {
             }),
             squash::Response::Complete,
         ]);
-        session.squash(&keytag(), true, |_| Ok(true)).await.unwrap();
+        ctx.squash(&keytag(), true, |_| Ok(true)).await.unwrap();
         assert!(fake.squashes.lock().unwrap().is_empty(), "both answered");
 
-        let snapshot = session.cache().snapshot(&keytag()).unwrap().clone();
+        let snapshot = ctx.state.cache.snapshot(&keytag()).unwrap().clone();
         let l2 = snapshot.l2.clone().unwrap();
         assert_eq!((&l2.squash, l2.held), (&body(5, 3), 0));
         assert_eq!(snapshot.spendable(), Some(10_000_000 - 5));
 
         // A later scan of the chain keeps what the adaptor showed.
         on_chain(&chain, 8, 12_000_000);
-        session.sync_l1().await.unwrap();
-        let snapshot = session.cache().snapshot(&keytag()).unwrap();
+        ctx.sync_l1().await.unwrap();
+        let snapshot = ctx.state.cache.snapshot(&keytag()).unwrap();
         assert_eq!(snapshot.l2, Some(l2));
         assert_eq!(snapshot.spendable(), Some(12_000_000 - 5));
     }
 
     #[tokio::test]
     async fn observing_l2_signs_nothing_and_records_the_squash_held() {
-        let (mut session, chain, fake) = session();
+        let (mut ctx, chain, fake) = ctx();
         on_chain(&chain, 7, 10_000_000);
-        session.sync_l1().await.unwrap();
+        ctx.sync_l1().await.unwrap();
 
         // A proposal is pending: observed, not signed. Only the one status is asked for.
         fake.squashes.lock().unwrap().extend([
@@ -1320,9 +942,10 @@ mod tests {
             }),
             squash::Response::Complete,
         ]);
-        session.squash_status(&keytag()).await.unwrap();
-        let l2 = session
-            .cache()
+        ctx.squash_status(&keytag()).await.unwrap();
+        let l2 = ctx
+            .state
+            .cache
             .snapshot(&keytag())
             .unwrap()
             .l2
@@ -1330,17 +953,17 @@ mod tests {
             .unwrap();
         assert_eq!((l2.squash, l2.held), (body(5, 2), 0));
         assert_eq!(fake.squashes.lock().unwrap().len(), 1, "nothing posted");
-        let snapshot = session.cache().snapshot(&keytag()).unwrap();
+        let snapshot = ctx.state.cache.snapshot(&keytag()).unwrap();
         assert_eq!(snapshot.spendable(), Some(10_000_000 - 5));
-        assert!(session.history().entries().iter().all(|e| e.event.is_l1()));
+        assert!(ctx.state.history.entries().iter().all(|e| e.event.is_l1()));
     }
 
     #[tokio::test]
     async fn commits_are_recorded_taken_resolved_or_refused() {
-        let (mut session, chain, fake) = session();
+        let (mut ctx, chain, fake) = ctx();
         on_chain(&chain, 7, 10_000_000);
-        session.sync_l1().await.unwrap();
-        session.history.drain();
+        ctx.sync_l1().await.unwrap();
+        ctx.state.history.drain();
 
         let secret = konduit_core::Secret([9; 32]);
         let paid = Lock::from(secret);
@@ -1360,11 +983,10 @@ mod tests {
             fee: 7,
         };
 
-        session
-            .commit(&keytag(), "konduit", paid, &quote(1), vec![])
+        ctx.commit(&keytag(), "konduit", paid, &quote(1), vec![])
             .await
             .unwrap();
-        let e = session
+        let e = ctx
             .commit(&keytag(), "konduit", refused, &quote(2), vec![])
             .await
             .unwrap_err();
@@ -1373,7 +995,8 @@ mod tests {
         };
         assert_eq!(error.slug, "unroutable");
 
-        let events: Vec<Event> = session
+        let events: Vec<Event> = ctx
+            .state
             .history
             .drain()
             .into_iter()
@@ -1418,27 +1041,24 @@ mod tests {
     /// the refusal says a squash is required. The null squash is sent only when asked for.
     #[tokio::test]
     async fn a_quote_needs_a_squash_sent_by_hand() {
-        let (mut session, chain, fake) = session();
+        let (mut ctx, chain, fake) = ctx();
         on_chain(&chain, 7, 10_000_000);
-        session.sync_l1().await.unwrap();
-        session.history.drain();
+        ctx.sync_l1().await.unwrap();
+        ctx.state.history.drain();
 
         fake.quotes.lock().unwrap().push_back(Err(
             "data: channel : no receipt: submit a null squash first",
         ));
-        let e = session
+        let e = ctx
             .quote(&keytag(), "konduit", 993, vec![])
             .await
             .unwrap_err();
         assert!(l2::is_no_receipt(&e), "{e:#}");
-        assert!(session.history.drain().is_empty());
+        assert!(ctx.state.history.drain().is_empty());
 
         // Sent: accepted, as a squash at 0, 0, and logged so.
         fake.squashes.lock().unwrap().push_back(null_held());
-        let outcome = session
-            .squash(&keytag(), true, |_| Ok(false))
-            .await
-            .unwrap();
+        let outcome = ctx.squash(&keytag(), true, |_| Ok(false)).await.unwrap();
         assert_eq!(
             outcome,
             l2::SquashOutcome::Squashed {
@@ -1447,7 +1067,8 @@ mod tests {
                 locks: vec![],
             }
         );
-        let events: Vec<Event> = session
+        let events: Vec<Event> = ctx
+            .state
             .history
             .drain()
             .into_iter()

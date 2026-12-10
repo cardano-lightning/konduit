@@ -1,4 +1,4 @@
-//! What a session reports, ready to show: channels named by key, tag and adaptor, and the L1
+//! What a context reports, ready to show: channels named by key, tag and adaptor, and the L1
 //! queue as entries on them. Serialisable (feature `serde`), so a caller renders these as they
 //! are.
 

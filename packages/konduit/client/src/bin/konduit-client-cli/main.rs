@@ -2,7 +2,7 @@ mod args;
 mod config;
 mod connector;
 mod errors;
-mod kept;
+mod files;
 mod output;
 mod policy;
 mod prompt;
@@ -12,16 +12,20 @@ mod state;
 mod status;
 mod store;
 
+use args::{Cli, Cmd};
 use clap::Parser;
+use errors::Error;
+use output::Output;
+use state::StateCmd;
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     // stdout is the command's output: logs go to stderr.
     konduit_telemetry::init("warn");
-    let cli = args::Cli::parse();
+    let cli = Cli::parse();
     let fmt = cli.fmt;
-    let done = match cli.run().await {
-        Ok(out) => output::render(fmt, &out).map_err(errors::Error::from),
+    let done = match command(cli).await {
+        Ok(out) => output::render(fmt, &out).map_err(Error::from),
         Err(e) => Err(e),
     };
     match done {
@@ -31,4 +35,27 @@ async fn main() -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// One command: config, then (unless it needs no state) the state locked and loaded, the
+/// command run, and the state saved, whatever came of it.
+async fn command(cli: Cli) -> Result<Output, Error> {
+    let config = config::Config::load(&cli.config)?;
+    let paths = config.state.clone();
+    let (run, parts) = run::Run::new(cli.yes, config);
+    match &cli.cmd {
+        Cmd::Info => return Ok(Output::of(run.info())?),
+        Cmd::State {
+            cmd: StateCmd::Dump { which, to },
+        } => return Ok(Output::Raw(state::dump_to(&paths, *which, *to)?)),
+        _ => {}
+    }
+    let (files, state, save) = files::Files::open(&paths)?;
+    let mut ctx = run::Ctx {
+        config: parts,
+        state,
+        io: konduit_client::io::Io::new(|url| run::client_json(url.to_string()), save),
+    };
+    let out = run.cmd(&mut ctx, &cli.cmd).await;
+    files.save(&ctx.state, out)
 }

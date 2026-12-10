@@ -133,7 +133,7 @@ where
 }
 
 /// Makes the directory `path` goes in, if it has one and it is missing.
-fn ensure_parent(path: &Path) -> Result<()> {
+pub fn ensure_parent(path: &Path) -> Result<()> {
     match path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         Some(dir) => fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display())),
         None => Ok(()),

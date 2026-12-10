@@ -8,7 +8,7 @@
 //!
 //! It holds adaptor infos (by url), and one [`Snapshot`] per channel, overwritten in place.
 //! Which adaptor serves a channel is not kept: it is the named adaptor whose info has the
-//! channel's key ([`crate::session::Session`]).
+//! channel's key ([`crate::config::Config::adaptor_of`]).
 
 use crate::core::{Duration, Input, Keytag, SquashBody};
 use konduit_core::{Stage, VerifyingKey};

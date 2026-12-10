@@ -119,6 +119,20 @@ impl Default for L1 {
 }
 
 impl Config {
+    /// The config `args` name (else [`DEFAULT_FILE`]), then env.
+    pub fn load(args: &konduit_config::Args) -> Result<Self, crate::errors::Error> {
+        let sources = args.sources(std::path::Path::new(DEFAULT_FILE), ENV_PREFIX);
+        sources.load().map_err(|e| crate::errors::Error::Config {
+            files: sources
+                .files
+                .iter()
+                .map(|f| f.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+            cause: crate::errors::Cause(anyhow::Error::from(e)),
+        })
+    }
+
     pub fn l1_tuning(&self) -> konduit_client::l1::Tuning {
         konduit_client::l1::Tuning {
             window: konduit_core::Duration(self.l1.window),
@@ -130,7 +144,7 @@ impl Config {
     pub fn adaptor_urls(&self) -> BTreeMap<String, String> {
         self.adaptors
             .iter()
-            .map(|(name, a)| (name.clone(), konduit_client::session::normalize(&a.url)))
+            .map(|(name, a)| (name.clone(), konduit_client::config::normalize(&a.url)))
             .collect()
     }
 }

@@ -89,7 +89,11 @@ tests and clippy.
 
 ## Remaining work
 
-- Next: R4 (`docs/notes/client-r3.md`: one lib `Ctx`, the CLI as a thin UI), then demo prep
+- R4a done, uncommitted, not run live (`docs/notes/client-r3.md`, +85: the lock and its
+  tests): lib `Ctx { config, state, io }` replaces `Session`; the CLI's `Kept`/`Offline` go;
+  `main` locks `<stubs>.lock` (a second command fails at once), loads, runs, saves (also
+  after an error).
+- Next: R4b–d (`docs/notes/client-r3.md`: policy, asking, status and lookup in the lib), then demo prep
   (gateway→merchant channel, one more pass by hand), then Wave 9 T25/T27 (T25 becomes a thin
   loop over R4's operations).
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).

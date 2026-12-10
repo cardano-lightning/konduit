@@ -185,16 +185,22 @@ impl<T: Transport> Adaptor<T> {
             .get::<info::Response<info::TxHelp>>("/info")
             .await
             .map_err(into_anyhow)?;
+        Ok(Self::with_info(http_client, info, keytag))
+    }
 
+    /// As [`Self::new`], with `/info` as already known: asks nothing.
+    pub fn with_info(
+        http_client: Client<T>,
+        info: info::Response<info::TxHelp>,
+        keytag: Option<&Keytag>,
+    ) -> Self {
         let mut adaptor = Self {
             http_client,
             info,
             keytag: None,
         };
-
         adaptor.set_keytag(keytag);
-
-        Ok(adaptor)
+        adaptor
     }
 
     fn with_keytag_header(&self) -> Vec<Box<dyn HeaderPolicy>> {

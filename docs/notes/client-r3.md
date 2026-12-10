@@ -193,6 +193,25 @@ render(fmt, out?)                           // output; errors: one line, exit 1
   chain and wallet `Option`, generics off `Session`'s callers; `live` → `Adaptor` from cached
   info. CLI: `Kept`, `Offline`, `Ctx::session` go; `main` loads, locks, saves. May not be net
   negative alone (the lock is new): say by how much.
+  [done 2026-12-10, uncommitted, not run live; +85]. Lib: `Ctx { config, state, io }` in
+  `ctx.rs`; parts `Config` (`config.rs`: adaptors, keyring, `l1_tuning`, `host_address`; name
+  lookup, `channel_ref`, `queue_view`; `NoAdaptor`, `normalize`), `State` (`state.rs`: cache,
+  history, `queue`, stubs; `log`, `record_l2`, `lock_used`, `is_squashed`), `Io` (`io.rs`:
+  `chain: Option<C>`, `wallet: Option<W>`, http, the stubs' `save`; the steps operations share:
+  `sync_info`, `sync_unheard`, `queue`, `serving`, `adaptor_for`, `squash_status`). Each `Ctx`
+  method takes `self` apart and calls only part methods. `live`, `l2_for`, `with_*`/`set_*`
+  and the accessors are gone; an adaptor client is `Adaptor::with_info` from the cached
+  `/info`, so an L2 command no longer re-fetches `/info` once per run. Missing chain or
+  wallet: "no chain backend" / "no wallet". CLI: `kept.rs` → `files.rs` (`Files::open` takes
+  `<stubs>.lock` with `File::try_lock`, "another command is using the state", then loads;
+  `Files::save(state, out)` saves after an error too, and a failed save now fails a command
+  that didn't, instead of a warning); `run.rs`'s `Ctx` → `Run` (`-y`, policy, `[cardano]`,
+  wallet key, names); `main` runs config → `Run` + lib `Config`, then `info` and `state dump`
+  without the state, else lock, load, one command, save, render. The chain is dialled only when
+  needed, as before: `l1` (not `unqueue`) at once, `status` (a failure is the reason), `l2`
+  on a cache miss. `cli_output` tests get a dir each (they run at once, and the lock is
+  real). Delta: the lock and its two tests +77, three new modules' headers and imports ≈+45,
+  the rest −37.
 - **R4b Policy and asking in the lib.** `policy.rs`, `Offer`, `SquashOffer`, the ask hook;
   `pay`, `squash`, `submit` as whole operations; `run.rs`'s flows shrink to calls.
 - **R4c Status and lookup in the lib.** `status_of` + `status.rs` → lib `status.rs`
@@ -231,5 +250,10 @@ Not done:
   pc's devnet, and the T14 flow by hand with `--fmt text`.
 - Considered and left: `Keyring::add_with` (it is what `add` is built on).
 - `rail::{bln,cln}::commit` have no callers (wasm and the session call `l2::Client::commit`).
-- Next: R4 (above), which replaces the earlier candidates (`session.rs` `pick_queued`, `run.rs`
-  queue views).
+- Next: R4b (above). R4 replaces the earlier candidates (`pick_queued`, `run.rs` queue views).
+
+R4a 2026-12-10 (on `a798609`, uncommitted): crate 8,193 lines (was 8,108 at `a798609`), +85.
+Lib `ctx.rs` 1,087 (494 code, 593 tests; `session.rs` was 1,466: 881 code, 585 tests) +
+`config.rs` 197 + `io.rs` 184 + `state.rs` 67. CLI: `run.rs` 742 (was 819), `files.rs` 200
+(50 tests; `kept.rs` was 163), `main.rs` 61 (was 34). Tests: lib 49, CLI 31 (+2: the lock,
+save after an error), `cli_output` 9; tx2 26; wasm builds.

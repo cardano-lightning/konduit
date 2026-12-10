@@ -7,7 +7,12 @@ use std::process::Command;
 const KEY: &str = "0101010101010101010101010101010101010101010101010101010101010101";
 
 fn run(args: &[&str]) -> std::process::Output {
-    let dir = std::env::temp_dir().join(format!("konduit-cli-test-{}", std::process::id()));
+    // One dir per test: tests run at once, and a command holds its state's lock.
+    let test = std::thread::current()
+        .name()
+        .unwrap_or("main")
+        .replace("::", "-");
+    let dir = std::env::temp_dir().join(format!("konduit-cli-test-{test}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // The default config file, in the working dir; the store paths by env, over it.
     std::fs::write(
