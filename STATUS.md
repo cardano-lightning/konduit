@@ -29,9 +29,10 @@ found` (T22); the cln rail finds its outbound channels on chain, `outbound.chann
 - Rationalization (2026-12-08, proposal "Rationalization"): R0 and R1c done (`9143afb`,
   `0a26e35`, `07b8066`, −686 net): `l1 tx` and dead code gone, typed stage in the snapshot
   (one `spendable`), one payment/l2 error path. Not run live yet. R1d–f await a decision.
-- 9 (designed, not started): `l1 tx` as the Can-driven flow over the saved queue, tx2 `Can`
-  with times, `status` `can`/`queued`/`in_flight`, consumer-side in-flight handling (lost
-  race, past window). Proposal, "Wave 9 design"; awaiting approval.
+- 9: T24 + T26 done, uncommitted, not run live (`docs/notes/client-r3.md`): tx2 `Can`
+  carries the chain's deadlines; `status` per channel shows `can`, `queued`, `in_flight`, and
+  opening channels too (`step` gone). Still open: T25 (`l1 tx` over the saved queue) and T27
+  (consumer-side in-flight). Proposal, "Wave 9 design".
 
 ## Summary
 
@@ -88,8 +89,9 @@ tests and clippy.
 
 ## Remaining work
 
-- Next: demo prep (gateway→merchant channel, one more pass by hand), then Wave 9 once
-  approved.
+- Next: R4 (`docs/notes/client-r3.md`: one lib `Ctx`, the CLI as a thin UI), then demo prep
+  (gateway→merchant channel, one more pass by hand), then Wave 9 T25/T27 (T25 becomes a thin
+  loop over R4's operations).
 - Devnet output in one line shape (scope doc "Backlog"; plan agreed; waits behind the demo).
 - Backlog: times as plain integer ms in json/toml at the `Duration` type, no `_ms` suffix;
   undo T10's `_ms` rename then (scope doc "Backlog").

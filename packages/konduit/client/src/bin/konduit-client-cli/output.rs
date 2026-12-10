@@ -3,8 +3,9 @@
 //! A command returns a typed value; [`Output::of`] turns it into json once, with durations as
 //! integer ms (`<name>_ms`, [`readable`]); [`render`] writes that json, or its text. The text
 //! is one generic walk of the same value ([`text`]), so there is no second wording to keep:
-//! keys as written, lovelace fields ([`ADA`]) in ada, `*_at_ms` as UTC times, other `*_ms` as
-//! spans. The one exception is `state dump`, which writes the file's bytes ([`Output::Raw`]).
+//! keys as written, lovelace fields ([`ADA`]) in ada, `*_at_ms`, `after_ms` and `before_ms` (a
+//! deadline) as UTC times, other `*_ms` as spans, and a variant with no fields by its name. The
+//! one exception is `state dump`, which writes the file's bytes ([`Output::Raw`]).
 
 use konduit_client::l2::SquashOutcome;
 use konduit_client::view::{ChannelRef, Entry};
@@ -222,7 +223,14 @@ fn walk(out: &mut String, v: &Value, indent: usize, now: u64) {
         }
         Value::Array(items) => {
             for item in items {
-                if is_leaf(item) {
+                // A variant with no fields to show (`{"End": {}}`): its name.
+                let bare = item.as_object().and_then(|o| match o.iter().next() {
+                    Some((name, Value::Object(f))) if o.len() == 1 && f.is_empty() => Some(name),
+                    _ => None,
+                });
+                if let Some(name) = bare {
+                    out.push_str(&format!("{pad}- {name}\n"));
+                } else if is_leaf(item) {
                     out.push_str(&format!("{pad}- {}\n", scalar("", item, now).1));
                 } else {
                     let start = out.len();
@@ -248,7 +256,9 @@ fn is_leaf(v: &Value) -> bool {
 fn scalar<'a>(key: &'a str, v: &Value, now: u64) -> (&'a str, String) {
     let n = v.as_u64();
     match (n, key.strip_suffix("_ms")) {
-        (Some(ms), Some(k)) if k.ends_with("_at") => (k, when(ms, now)),
+        (Some(ms), Some(k)) if k.ends_with("_at") || k == "after" || k == "before" => {
+            (k, when(ms, now))
+        }
         (Some(ms), Some(k)) => (k, span(ms)),
         (Some(lovelace), None) if ADA.contains(&key) => (key, ada(lovelace)),
         _ => (

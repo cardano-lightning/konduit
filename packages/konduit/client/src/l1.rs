@@ -13,7 +13,7 @@ use crate::{
 use anyhow::anyhow;
 use cardano_connector::CardanoConnector;
 use cardano_wallet::Wallet;
-use konduit_core::{Constants, Duration, VerifyingKey};
+use konduit_core::{Constants, Duration, Stage, VerifyingKey};
 use konduit_tx2::{
     Interval, Queue,
     queue::{BuildConfig, Settings, Utxos},
@@ -94,13 +94,12 @@ pub enum StageError {
     },
 }
 
-/// What a consumer can do with `channel`: its [`Channel::can`], less the adaptor's steps.
-pub fn consumer_can(channel: &Channel) -> Vec<Can> {
-    channel
-        .can()
-        .into_iter()
-        .filter(|can| !can.is_adaptor())
-        .collect()
+/// What a consumer can do with a channel in `stage` holding `amount`: [`Can::of`], less the
+/// adaptor's steps.
+pub fn consumer_can(stage: &Stage, amount: u64) -> Vec<Can> {
+    let mut can = Can::of(stage, amount);
+    can.retain(|can| !can.is_adaptor());
+    can
 }
 
 /// Stages exactly `opens` and `intents` (by tag, on `consumer`'s channels in `queue`'s view),
@@ -135,7 +134,7 @@ pub fn stage(
                 keytag: channel.keytag(),
                 intent: *intent,
                 stage: channel.stage().label().to_string(),
-                can: consumer_can(&channel),
+                can: consumer_can(channel.stage(), channel.amount()),
             })?;
     }
     for open in opens {

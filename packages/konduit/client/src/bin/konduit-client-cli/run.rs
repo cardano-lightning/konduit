@@ -26,11 +26,11 @@ use konduit_client::{
     cache::Cache,
     history::History,
     keyring::Keyring,
-    l1::{Intent, StageError},
+    l1::{Intent, StageError, consumer_can},
     l2::{self, SquashOutcome},
     session::{NoAdaptor, Session, Unqueue},
     stubs::Stubs,
-    view::{Step, tag_label},
+    view::{Entry, Step, tag_label},
 };
 use konduit_core::{Duration, Keytag, VerifyingKey};
 use konduit_l2_dto::{commit, quote, squash};
@@ -173,8 +173,8 @@ impl Ctx {
             .collect()
     }
 
-    /// The opens not on chain yet: sent (with their tx), then queued.
-    fn opening<C: CardanoConnector>(&self, s: &Kept<C>) -> Vec<Opening> {
+    /// What's on the queue: sent (with their tx), then queued.
+    fn on_queue<C: CardanoConnector>(&self, s: &Kept<C>) -> Vec<(Entry, Option<String>)> {
         let view = s.queue_view();
         let sent = view.in_flight.into_iter().flat_map(|sent| {
             let txid = sent.txid;
@@ -183,7 +183,13 @@ impl Ctx {
                 .map(move |e| (e, Some(txid.clone())))
         });
         let queued = view.queued.into_iter().map(|e| (e, None));
-        sent.chain(queued)
+        sent.chain(queued).collect()
+    }
+
+    /// The opens not on chain yet: sent (with their tx), then queued.
+    fn opening<C: CardanoConnector>(&self, s: &Kept<C>) -> Vec<Opening> {
+        self.on_queue(s)
+            .into_iter()
             .filter(|(e, _)| matches!(e.step, Step::Open { .. }))
             .map(|(e, txid)| Opening {
                 keytag: e.channel.keytag,
@@ -682,7 +688,6 @@ impl Ctx {
         }
 
         let keytags: Vec<Keytag> = self.candidates(&s).into_iter().map(|c| c.keytag).collect();
-        let now = now_ms();
         let mut channels = Vec::new();
         for keytag in keytags {
             let mut l2_error = None;
@@ -707,10 +712,10 @@ impl Ctx {
             };
             channels.push(status::Channel {
                 at: s.channel_ref(&keytag),
-                l1: status::L1 {
+                l1: Some(status::L1 {
                     stage: snapshot.l1.stage.label().to_string(),
                     amount: snapshot.l1.amount,
-                },
+                }),
                 l2: snapshot.l2.as_ref().map(|l2| status::L2 {
                     squash_amount: l2.squash.amount(),
                     squash_index: l2.squash.index(),
@@ -718,14 +723,36 @@ impl Ctx {
                     spendable: snapshot.spendable(),
                     seen_at_ms: u64::from(l2.seen_at),
                 }),
-                l2_status,
+                l2_status: Some(l2_status),
                 l2_error,
-                step: status::step(
-                    &snapshot.l1.stage,
-                    Duration::from_millis(now),
-                    self.l1_tuning.window,
-                ),
+                can: consumer_can(&snapshot.l1.stage, snapshot.l1.amount),
+                queued: None,
+                in_flight: None,
             });
+        }
+        // What's queued and in flight, per channel; one not on chain yet is opening.
+        for (entry, txid) in self.on_queue(&s) {
+            let at = &entry.channel;
+            let i = match channels.iter().position(|c| c.at.keytag == at.keytag) {
+                Some(i) => i,
+                None => {
+                    channels.push(status::Channel {
+                        at: at.clone(),
+                        l1: None,
+                        l2: None,
+                        l2_status: None,
+                        l2_error: None,
+                        can: vec![],
+                        queued: None,
+                        in_flight: None,
+                    });
+                    channels.len() - 1
+                }
+            };
+            match txid {
+                Some(txid) => channels[i].in_flight = Some(txid),
+                None => channels[i].queued = Some(entry.step),
+            }
         }
 
         Ok(status::Status {
@@ -748,15 +775,17 @@ impl Ctx {
 
 /// One thing a channel can do, as an error lists it: `elapse after <when>`, or the step.
 fn can_text(can: &Can, now_ms: u64) -> String {
-    match can {
-        Can::Add => "add".into(),
-        Can::Close => "close".into(),
-        Can::Elapse { after } => {
-            format!("elapse after {}", output::when(u64::from(*after), now_ms))
-        }
-        Can::End => "end".into(),
-        Can::Expire => "expire".into(),
-        other => format!("{other:?}").to_lowercase(),
+    let (step, after) = match can {
+        Can::Add => ("add", None),
+        Can::Close => ("close", None),
+        Can::Elapse { after } => ("elapse", Some(after)),
+        Can::Expire { after } => ("expire", Some(after)),
+        Can::End { after } => ("end", after.as_ref()),
+        other => return format!("{other:?}").to_lowercase(),
+    };
+    match after {
+        Some(t) => format!("{step} after {}", output::when(u64::from(*t), now_ms)),
+        None => step.into(),
     }
 }
 

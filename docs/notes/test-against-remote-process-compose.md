@@ -136,7 +136,7 @@ $K l2 cln --payee http://127.0.0.1:5664 --amount 1000     # pay the merchant thr
 $K l2 bln --invoice "$($INVOICE 300)" --amount 1000000    # pay a 300 sat Lightning invoice
 $K status                                                  # squash amount and spendable moved
 $K l1 close --channel @demo && $K l1 submit
-$K status       # step.action / step.ready / step.after_ms: which step comes next, and when (an estimate)
+$K status       # can: the steps the channel can take, and the chain's deadlines (after / before)
 $K l1 end --channel @demo && $K l1 submit           # Responded: end; Closed: `l1 elapse` once the period is up
 ```
 

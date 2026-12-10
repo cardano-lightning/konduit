@@ -11,7 +11,7 @@ use konduit_core::{
 use crate::{
     Interval, KONDUIT_VALIDATOR, MIN_ADA_BUFFER,
     currency::Currency,
-    step::{Can, Error as StepError, Want, Will, WillCont, WillEol},
+    step::{Error as StepError, Want, Will, WillCont, WillEol},
 };
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -244,33 +244,6 @@ impl Channel {
         match self.stage {
             Stage::Closed(_, _, elapse_at) => Some(elapse_at),
             _ => None,
-        }
-    }
-
-    // Advisory: reads the same stored deadlines `resolve` checks, so
-    // there's nothing for `can` and `resolve` to disagree on.
-
-    pub fn can(&self) -> Vec<Can> {
-        match &self.stage {
-            Stage::Opened(_subbed, _useds) => {
-                vec![
-                    Can::Add,
-                    Can::Sub {
-                        available: self.amount(),
-                    },
-                    Can::Close,
-                ]
-            }
-            Stage::Closed(_, _, elapse_at) => vec![
-                Can::Respond {
-                    before: *elapse_at,
-                    available: self.amount(),
-                },
-                Can::Elapse { after: *elapse_at },
-            ],
-            Stage::Responded(_pendings_amount, _pendings) => {
-                vec![Can::Unlock, Can::Expire, Can::End]
-            }
         }
     }
 

@@ -25,23 +25,66 @@ pub enum Can {
         #[n(1)]
         available: u64,
     },
+    /// None: nothing pending, so no time bound. Else after the last pending's timeout.
     #[n(4)]
-    End,
+    End {
+        #[n(0)]
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+        after: Option<Duration>,
+    },
     #[n(5)]
     Elapse {
         #[n(0)]
         after: Duration,
     },
+    /// Before the last pending's timeout.
     #[n(6)]
-    Unlock,
+    Unlock {
+        #[n(0)]
+        before: Duration,
+    },
+    /// After the first pending's timeout.
     #[n(7)]
-    Expire,
+    Expire {
+        #[n(0)]
+        after: Duration,
+    },
 }
 
 impl Can {
+    /// What a channel in `stage` holding `amount` can do, and the deadlines it must keep: the
+    /// stage's own, so `can` and `Channel::resolve` don't disagree. Advisory: a tx's interval
+    /// must still clear them.
+    pub fn of(stage: &Stage, amount: u64) -> Vec<Can> {
+        match stage {
+            Stage::Opened(..) => vec![Can::Add, Can::Sub { available: amount }, Can::Close],
+            Stage::Closed(_, _, elapse_at) => vec![
+                Can::Respond {
+                    before: *elapse_at,
+                    available: amount,
+                },
+                Can::Elapse { after: *elapse_at },
+            ],
+            Stage::Responded(_, pendings) => {
+                let timeouts = pendings.iter().map(|p| p.timeout);
+                match (timeouts.clone().min(), timeouts.max()) {
+                    (Some(first), Some(last)) => vec![
+                        Can::Unlock { before: last },
+                        Can::Expire { after: first },
+                        Can::End { after: Some(last) },
+                    ],
+                    _ => vec![Can::End { after: None }],
+                }
+            }
+        }
+    }
+
     /// Whether the adaptor signs this step (`Sub`, `Respond`, `Unlock`); else the consumer.
     pub fn is_adaptor(&self) -> bool {
-        matches!(self, Can::Sub { .. } | Can::Respond { .. } | Can::Unlock)
+        matches!(
+            self,
+            Can::Sub { .. } | Can::Respond { .. } | Can::Unlock { .. }
+        )
     }
 }
 
@@ -354,5 +397,49 @@ impl Error {
             from: from.into(),
             to,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use konduit_core::{Lock, Pending};
+
+    fn at(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    fn pending(timeout_ms: u64) -> Pending {
+        Pending::new(1, at(timeout_ms), Lock([0; 32]))
+    }
+
+    #[test]
+    fn can_per_stage_carries_its_times() {
+        let opened = Stage::Opened(0, vec![]);
+        let open = [Can::Add, Can::Sub { available: 5 }, Can::Close];
+        assert_eq!(Can::of(&opened, 5), open);
+        let closed = Stage::Closed(0, vec![], at(100));
+        let respond = Can::Respond {
+            before: at(100),
+            available: 5,
+        };
+        assert_eq!(
+            Can::of(&closed, 5),
+            [respond, Can::Elapse { after: at(100) }]
+        );
+        let nothing_pending = Stage::Responded(0, vec![]);
+        assert_eq!(Can::of(&nothing_pending, 5), [Can::End { after: None }]);
+        let pendings = Stage::Responded(2, vec![pending(300), pending(200)]);
+        let end = Can::End {
+            after: Some(at(300)),
+        };
+        assert_eq!(
+            Can::of(&pendings, 5),
+            [
+                Can::Unlock { before: at(300) },
+                Can::Expire { after: at(200) },
+                end
+            ]
+        );
     }
 }
