@@ -21,6 +21,24 @@ impl From<anyhow::Error> for Error {
     }
 }
 
+impl From<konduit_client::Error> for Error {
+    fn from(e: konduit_client::Error) -> Self {
+        Self(Rc::new(Box::new(e)))
+    }
+}
+
+impl From<konduit_client::l2::Error> for Error {
+    fn from(e: konduit_client::l2::Error) -> Self {
+        Self(Rc::new(Box::new(e)))
+    }
+}
+
+impl From<konduit_client::adaptor::Error> for Error {
+    fn from(e: konduit_client::adaptor::Error) -> Self {
+        Self(Rc::new(Box::new(e)))
+    }
+}
+
 impl From<&Error> for Error {
     fn from(e: &Error) -> Self {
         Self(e.0.clone())

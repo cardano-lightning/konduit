@@ -10,8 +10,10 @@
 //! JSON; a konduit reads the instruction back in whichever codec the
 //! request arrived in.
 
-use crate::pay::{Ask, Payment};
-use anyhow::anyhow;
+use crate::{
+    Error, adaptor,
+    pay::{Ask, Payment},
+};
 use cln_dto::{commit, quote};
 use http_client::{Transport, codec};
 use konduit_core::VerifyingKey;
@@ -24,13 +26,14 @@ pub use cln_dto::invoice;
 pub const RAIL: &str = <cln_rail::Ctx as Rail>::NAME;
 
 /// Encodes the CLN-specific quote instruction for `/pay/cln/quote`.
-pub fn quote_instruction(payee: VerifyingKey) -> anyhow::Result<Vec<u8>> {
-    serde_json::to_vec(&quote::Request { payee }).map_err(|err| anyhow!(err))
+pub fn quote_instruction(payee: VerifyingKey) -> Vec<u8> {
+    serde_json::to_vec(&quote::Request { payee }).expect("a key always encodes as json")
 }
 
 /// Encodes the CLN-specific commit instruction for `/pay/cln/commit`.
-pub fn commit_instruction(payee: VerifyingKey, amount: u64) -> anyhow::Result<Vec<u8>> {
-    serde_json::to_vec(&commit::Request { payee, amount }).map_err(|err| anyhow!(err))
+pub fn commit_instruction(payee: VerifyingKey, amount: u64) -> Vec<u8> {
+    serde_json::to_vec(&commit::Request { payee, amount })
+        .expect("a key and an amount always encode as json")
 }
 
 /// Asks a payee for an invoice. Unauthenticated and over no channel: the
@@ -39,22 +42,22 @@ pub fn commit_instruction(payee: VerifyingKey, amount: u64) -> anyhow::Result<Ve
 pub async fn request_invoice<T: Transport>(
     payee: &http_client::Client<T, codec::Json>,
     amount: u64,
-) -> anyhow::Result<invoice::Response>
-where
-    T::Error: Into<anyhow::Error>,
-{
+) -> Result<invoice::Response, Error> {
     payee
         .post::<invoice::Request, invoice::Response>(
             "/pay/konduit/invoice",
             &invoice::Request { amount },
         )
         .await
-        .map_err(|err| anyhow!(err))
+        .map_err(|e| Error::Payee {
+            url: payee.base_url().to_string(),
+            error: adaptor::Error::from_client(e),
+        })
 }
 
 /// Paying the payee at `payee` its `invoice`.
-pub fn payment(payee: &str, invoice: &invoice::Response) -> anyhow::Result<Payment> {
-    Ok(Payment {
+pub fn payment(payee: &str, invoice: &invoice::Response) -> Payment {
+    Payment {
         ask: Ask::Cln {
             payee: payee.to_string(),
             payee_key: invoice.payee.to_string(),
@@ -63,8 +66,8 @@ pub fn payment(payee: &str, invoice: &invoice::Response) -> anyhow::Result<Payme
         rail: RAIL,
         amount: invoice.amount,
         lock: invoice.lock,
-        quote: quote_instruction(invoice.payee)?,
-        commit: commit_instruction(invoice.payee, invoice.amount)?,
+        quote: quote_instruction(invoice.payee),
+        commit: commit_instruction(invoice.payee, invoice.amount),
         expires: Some(invoice.timeout),
-    })
+    }
 }

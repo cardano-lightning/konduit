@@ -13,24 +13,15 @@ use std::{collections::BTreeMap, fmt, future::Future, pin::Pin, rc::Rc};
 
 type Sign = Box<dyn Fn(Vec<u8>) -> Pin<Box<dyn Future<Output = Result<Signature, KeyringError>>>>>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KeyringError {
     /// No such key on the ring.
+    #[error("no signing key {0} on the keyring")]
     Unknown(VerifyingKey),
     /// The key's signer refused, or failed.
+    #[error("signing failed: {0}")]
     Failed(String),
 }
-
-impl fmt::Display for KeyringError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unknown(key) => write!(f, "no signing key for {key:?} on the keyring"),
-            Self::Failed(why) => write!(f, "signing failed: {why}"),
-        }
-    }
-}
-
-impl std::error::Error for KeyringError {}
 
 #[derive(Default)]
 pub struct Keyring {
@@ -213,6 +204,10 @@ mod tests {
         assert_eq!(
             ready(ring.sign(&stranger, b"x")),
             Err(KeyringError::Unknown(stranger))
+        );
+        assert_eq!(
+            KeyringError::Unknown(stranger).to_string(),
+            format!("no signing key {stranger} on the keyring")
         );
         assert!(ring.signer(&stranger).is_err());
 

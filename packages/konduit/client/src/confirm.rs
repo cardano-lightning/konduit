@@ -86,6 +86,10 @@ mod tests {
     #[test]
     fn declined_says_what_was_not_done() {
         assert_eq!(
+            Error::Unasked("stdin closed".into()).to_string(),
+            "couldn't ask: stdin closed"
+        );
+        assert_eq!(
             Error::Declined("paid").to_string(),
             "declined: nothing was paid"
         );

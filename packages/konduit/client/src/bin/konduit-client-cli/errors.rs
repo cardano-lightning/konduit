@@ -1,117 +1,189 @@
-//! Every failure, typed: one variant per kind, its message by `thiserror`. `main` writes it as
-//! one line on stderr (`error: <message>`), the same in every `--fmt`, and exits 1. No hints:
-//! what to do about a failure is the docs' business.
+//! Every failure, typed: the lib's ([`konduit_client::Error`]), and what the CLI adds. `main`
+//! writes it as one line on stderr (`error: <message>`), the same in every `--fmt`, and exits 1.
+//! No hints: what to do about a failure is the docs' business.
 
-pub use konduit_client::cause::Cause;
-use konduit_client::{adaptor, resolve};
+use crate::output;
+use konduit_client::{
+    l1::{self, StageError},
+    view::tag_label,
+};
+use konduit_core::Keytag;
+use konduit_tx2::step::Can;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A key, adaptor or channel that can't be chosen.
-    #[error(transparent)]
-    Select(#[from] resolve::Error),
+    /// The lib's, with the times it carries made readable.
+    #[error("{}", lib_text(.0))]
+    Lib(konduit_client::Error),
     /// The config, as loaded.
-    #[error("config {files}: {cause}")]
-    Config { files: String, cause: Cause },
-    /// The chain backend.
-    #[error("chain: {0}")]
-    Chain(Cause),
-    /// A named adaptor, about one of our channels or not.
-    #[error("adaptor {name}{}: {error}", on.as_deref().map(|t| format!(" on {t}")).unwrap_or_default())]
-    Adaptor {
-        name: String,
-        /// The channel's tag, as `--tag` takes it.
-        on: Option<String>,
-        error: adaptor::Error,
-    },
-    /// The payee asked for an invoice.
-    #[error("payee {url}: {cause}")]
-    Payee { url: String, cause: Cause },
-    /// A step the channel's stage can't take: why, and what it can do instead (facts about
-    /// the channel, not advice).
-    #[error(
-        "channel {tag}: can't {step}: it is {stage}{}",
-        if can.is_empty() { String::new() } else { format!("; can: {}", can.join(", ")) }
-    )]
-    Step {
-        tag: String,
-        step: &'static str,
-        stage: String,
-        can: Vec<String>,
-    },
-    /// The invoice's lock is already on a live cheque.
-    #[error(transparent)]
-    LockUsed(#[from] konduit_client::pay::LockUsed),
-    /// A no at a prompt (a script must not take nothing for success), or no way to ask.
-    #[error(transparent)]
-    Confirm(#[from] konduit_client::confirm::Error),
-    /// Anything else, as it came.
-    #[error("{0}")]
-    Other(Cause),
+    #[error("config {files}: {why}")]
+    Config { files: String, why: String },
+    #[error("config: no cardano table")]
+    NoCardano,
+    /// Of several adaptors asked, none answered: each, and why.
+    #[error("no adaptor answered ({})", list(.0))]
+    NoAdaptorAnswered(Vec<(String, String)>),
+    /// The state files: locked, unreadable, unwritable.
+    #[error("state: {0}")]
+    State(String),
+    /// Writing the output.
+    #[error("output: {0}")]
+    Output(String),
 }
 
-impl From<anyhow::Error> for Error {
-    /// The lib's typed failures by their type; anything else as it came.
-    fn from(e: anyhow::Error) -> Self {
-        let e = match e.downcast::<konduit_client::confirm::Error>() {
-            Ok(e) => return Self::Confirm(e),
-            Err(e) => e,
-        };
-        match e.downcast::<konduit_client::pay::LockUsed>() {
-            Ok(e) => Self::LockUsed(e),
-            Err(e) => Self::Other(Cause(e)),
-        }
+impl<E: Into<konduit_client::Error>> From<E> for Error {
+    fn from(e: E) -> Self {
+        Self::Lib(e.into())
     }
 }
-
-/// A command's result: its value, or one of these.
-pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
-    /// A failure of the library, asking adaptor `name` (if one was asked) about channel `on`
-    /// (if any): the adaptor's, if it was the adaptor's, else as it came.
-    pub fn lib(e: anyhow::Error, name: Option<&str>, on: Option<&str>) -> Self {
-        match (adaptor::Error::of(&e), name) {
-            (Some(error), Some(name)) => Self::Adaptor {
-                name: name.to_string(),
-                on: on.map(str::to_string),
-                error: error.clone(),
-            },
-            _ => Self::from(e),
-        }
+    /// A failure of the state files, with its causes.
+    pub fn state(e: anyhow::Error) -> Self {
+        Self::State(format!("{e:#}"))
     }
 
-    pub fn chain(e: anyhow::Error) -> Self {
-        Self::Chain(Cause(e))
+    /// A failure to render the output, with its causes.
+    pub fn output(e: anyhow::Error) -> Self {
+        Self::Output(format!("{e:#}"))
+    }
+}
+
+fn list(pairs: &[(String, String)]) -> String {
+    let all: Vec<String> = pairs.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+    all.join("; ")
+}
+
+/// The lib's message, with each time it carries as `output::when` writes it.
+fn lib_text(e: &konduit_client::Error) -> String {
+    let now = output::now_ms();
+    match e {
+        konduit_client::Error::Stage(StageError::Refused {
+            keytag,
+            intent,
+            stage,
+            can,
+        }) => {
+            let can: Vec<String> = can.iter().map(|c| can_text(c, now)).collect();
+            format!(
+                "channel {}: can't {}: it is {stage}{}",
+                tag(keytag),
+                intent.label(),
+                match can.is_empty() {
+                    true => String::new(),
+                    false => format!("; can: {}", can.join(", ")),
+                }
+            )
+        }
+        konduit_client::Error::L1(l1::Error::TooEarly { keytag, step, from }) => format!(
+            "channel {}: too early to {step}: from {}",
+            tag(keytag),
+            output::when(u64::from(*from), now)
+        ),
+        e => e.to_string(),
+    }
+}
+
+fn tag(keytag: &Keytag) -> String {
+    tag_label(&keytag.split().1)
+}
+
+/// One thing a channel can do, as an error lists it: `elapse after <when>`, or the step.
+fn can_text(can: &Can, now_ms: u64) -> String {
+    let after = match can {
+        Can::Elapse { after } | Can::Expire { after } => Some(after),
+        Can::End { after } => after.as_ref(),
+        _ => None,
+    };
+    let step = l1::can_label(can);
+    match after {
+        Some(t) => format!("{step} after {}", output::when(u64::from(*t), now_ms)),
+        None => step.into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::anyhow;
+    use konduit_client::{adaptor, confirm, l1::Intent};
+    use konduit_core::{Duration, Tag, VerifyingKey};
+
+    fn keytag() -> Keytag {
+        Keytag::new(
+            &VerifyingKey::from_bytes([1; 32]),
+            &Tag::from(b"demo".to_vec()),
+        )
+    }
 
     #[test]
-    fn an_adaptors_failure_names_it_and_the_channel() {
-        let e: anyhow::Error = adaptor::Error::NoReceipt.into();
-        let e = Error::lib(e.context("quote"), Some("gateway"), Some("@demo"));
+    fn the_libs_failures_read_as_the_lib_writes_them() {
+        let e: Error = konduit_client::Error::adaptor_said(
+            adaptor::Error::NoReceipt,
+            "gateway",
+            Some("@demo"),
+        )
+        .into();
         assert_eq!(
             e.to_string(),
             "adaptor gateway on @demo: squash required: it holds none from us yet"
         );
-        let e: anyhow::Error = adaptor::Error::Unreachable("connection refused".into()).into();
-        assert_eq!(
-            Error::lib(e, Some("merchant"), None).to_string(),
-            "adaptor merchant: unreachable (connection refused)"
-        );
-        // Not the adaptor's: as it came.
-        let e = Error::lib(anyhow!("current squash does not verify"), Some("g"), None);
-        assert_eq!(e.to_string(), "current squash does not verify");
+        let e: Error = confirm::Error::Declined("paid").into();
+        assert!(matches!(
+            e,
+            Error::Lib(konduit_client::Error::Confirm(confirm::Error::Declined(_)))
+        ));
     }
 
     #[test]
-    fn the_libs_typed_failures_keep_their_type() {
-        let e: anyhow::Error = konduit_client::confirm::Error::Declined("paid").into();
-        assert!(matches!(Error::lib(e, Some("g"), None), Error::Confirm(_)));
+    fn a_refused_step_lists_what_it_can_with_times() {
+        let now = output::now_ms();
+        let e: Error = StageError::Refused {
+            keytag: keytag(),
+            intent: Intent::Close,
+            stage: "Closed".into(),
+            can: vec![
+                Can::Elapse {
+                    after: Duration::from_millis(now + 90_000),
+                },
+                Can::End { after: None },
+            ],
+        }
+        .into();
+        let text = e.to_string();
+        assert!(
+            text.starts_with("channel @demo: can't close: it is Closed; can: elapse after "),
+            "{text}"
+        );
+        assert!(text.ends_with(", end"), "{text}");
+    }
+
+    #[test]
+    fn too_early_says_from_when() {
+        let from = Duration::from_millis(output::now_ms() + 30_000);
+        let e: Error = l1::Error::TooEarly {
+            keytag: keytag(),
+            step: "elapse",
+            from,
+        }
+        .into();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "channel @demo: too early to elapse: from {}",
+                output::when(u64::from(from), output::now_ms())
+            )
+        );
+    }
+
+    #[test]
+    fn none_answered_lists_each() {
+        let e = Error::NoAdaptorAnswered(vec![
+            ("a".into(), "unreachable (refused)".into()),
+            ("b".into(), "unreachable (timeout)".into()),
+        ]);
+        assert_eq!(
+            e.to_string(),
+            "no adaptor answered (a: unreachable (refused); b: unreachable (timeout))"
+        );
     }
 }

@@ -42,7 +42,7 @@ impl Files {
             queue,
             stubs,
         };
-        Ok((files, state, Box::new(save)))
+        Ok((files, state, save))
     }
 
     /// Saves what changed, whatever `out` the command came to, then hands `out` back. A failed
@@ -61,9 +61,9 @@ impl Files {
             tracing::warn!(path = %self.queue.path.display(), error = %format_args!("{e:#}"), "store.queue_save_failed");
         }
         let out = out?;
-        cache?;
-        history?;
-        queue?;
+        cache.map_err(Error::state)?;
+        history.map_err(Error::state)?;
+        queue.map_err(Error::state)?;
         Ok(out)
     }
 }
@@ -192,8 +192,11 @@ mod tests {
             keytag,
             txid: konduit_tx2::fixtures::input(1, 0).transaction_id(),
         });
-        let out = files.save(&state, Err::<(), _>(Error::Confirm(Declined("done"))));
-        assert!(matches!(out, Err(Error::Confirm(Declined(_)))));
+        let out = files.save(&state, Err::<(), _>(Error::from(Declined("done"))));
+        assert!(matches!(
+            out,
+            Err(Error::Lib(konduit_client::Error::Confirm(Declined(_))))
+        ));
         let (_, state, _) = Files::open(&paths).unwrap();
         assert_eq!(state.history.len(), 1);
     }

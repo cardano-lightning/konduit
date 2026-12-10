@@ -1,10 +1,9 @@
 use crate::{
-    Adaptor,
+    Adaptor, adaptor,
     core::{ChequeBody, Duration, Keytag, Lock, Locked, Squash, SquashBody},
     signer::Signer,
-    stubs::{Stub, StubChange, Stubs},
+    stubs::{self, Stub, StubChange, Stubs},
 };
-use anyhow::anyhow;
 use http_client::Transport;
 use konduit_l2_dto::{commit, info, quote, receipt, squash};
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -15,6 +14,27 @@ use web_time::{SystemTime, UNIX_EPOCH};
 /// good on arrival.
 const TRANSIT_ALLOWANCE_MS: u64 = 30_000;
 
+/// Why an exchange with an adaptor failed. Which adaptor, the caller knows: [`crate::Error`] says.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error(transparent)]
+    Adaptor(#[from] adaptor::Error),
+    /// The [`Adaptor`] speaks for no channel: give it a keytag.
+    #[error("no channel set on the adaptor client")]
+    NoTag,
+    #[error("signing failed: {0}")]
+    Sign(String),
+    #[error(transparent)]
+    Stubs(#[from] stubs::Error),
+    /// The adaptor sent, as the squash it holds from us, one we didn't sign.
+    #[error("the squash the adaptor holds does not verify")]
+    Unverified,
+    /// The adaptor asks us to squash more than the cheques it shows unlocked add up to.
+    #[error("adaptor asks to squash {asked}, more than provably owed ({owed})")]
+    Overclaim { asked: u64, owed: u64 },
+}
+
 pub struct Client<'a, T: Transport, S: Signer> {
     adaptor: &'a Adaptor<T>,
     signer: &'a S,
@@ -23,7 +43,6 @@ pub struct Client<'a, T: Transport, S: Signer> {
 impl<'a, T, S> Client<'a, T, S>
 where
     T: Transport,
-    T::Error: Into<anyhow::Error>,
     S: Signer,
 {
     pub fn new(adaptor: &'a Adaptor<T>, signer: &'a S) -> Self {
@@ -45,16 +64,16 @@ where
         rail: &str,
         amount: u64,
         instruction: Vec<u8>,
-    ) -> anyhow::Result<quote::Response> {
-        self.adaptor.quote(rail, amount, instruction).await
+    ) -> Result<quote::Response, Error> {
+        Ok(self.adaptor.quote(rail, amount, instruction).await?)
     }
 
-    pub async fn squash_status(&self) -> anyhow::Result<squash::Response> {
-        self.adaptor.squash_status().await
+    pub async fn squash_status(&self) -> Result<squash::Response, Error> {
+        Ok(self.adaptor.squash_status().await?)
     }
 
-    pub async fn receipt(&self) -> anyhow::Result<receipt::Response> {
-        self.adaptor.receipt().await
+    pub async fn receipt(&self) -> Result<receipt::Response, Error> {
+        Ok(self.adaptor.receipt().await?)
     }
 
     /// Hands over a cheque for `quote`, with the same `rail` and
@@ -69,12 +88,12 @@ where
     pub async fn commit(
         &self,
         stubs: &mut Stubs,
-        save: &mut impl FnMut(&StubChange) -> anyhow::Result<()>,
+        save: &mut impl FnMut(&StubChange) -> Result<(), std::io::Error>,
         rail: &str,
         lock: Lock,
         quote: &quote::Response,
         instruction: Vec<u8>,
-    ) -> anyhow::Result<commit::Response> {
+    ) -> Result<commit::Response, Error> {
         let now = now();
         stubs.commit(StubChange::Gc { now }, save)?;
         let (locked, stub) = self.prepare(stubs, lock, quote, now).await?;
@@ -91,7 +110,7 @@ where
         lock: Lock,
         quote: &quote::Response,
         now: Duration,
-    ) -> anyhow::Result<(Locked, Stub)> {
+    ) -> Result<(Locked, Stub), Error> {
         // The quoted timeout is a minimum the cheque must still satisfy
         // when it arrives, not when it is signed, so the payer adds its
         // own allowance for the trip. Without one the window is exactly
@@ -102,7 +121,7 @@ where
 
         let body = ChequeBody::new(quote.index, quote.amount, timeout, lock);
 
-        let tag = self.adaptor.tag().ok_or(anyhow!("no tag set on adaptor"))?;
+        let tag = self.adaptor.tag().ok_or(Error::NoTag)?;
         let keytag = Keytag::new(&self.signer.verifying_key(), tag);
 
         stubs.admit(&lock, &keytag, quote.index, now)?;
@@ -111,7 +130,7 @@ where
             .signer
             .sign(&tag.data(&body))
             .await
-            .map_err(anyhow::Error::from)?;
+            .map_err(|e| Error::Sign(e.to_string()))?;
         let stub = Stub {
             keytag,
             index: quote.index,
@@ -126,20 +145,21 @@ where
         rail: &str,
         locked: Locked,
         instruction: Vec<u8>,
-    ) -> anyhow::Result<commit::Response> {
-        self.adaptor.commit(rail, locked, instruction).await
+    ) -> Result<commit::Response, Error> {
+        Ok(self.adaptor.commit(rail, locked, instruction).await?)
     }
 
-    pub async fn squash(&self, squash_body: SquashBody) -> anyhow::Result<squash::Response> {
-        let tag = self.adaptor.tag().ok_or(anyhow!("no tag set on adaptor"))?;
+    pub async fn squash(&self, squash_body: SquashBody) -> Result<squash::Response, Error> {
+        let tag = self.adaptor.tag().ok_or(Error::NoTag)?;
         let signature = self
             .signer
             .sign(&tag.data(&squash_body))
             .await
-            .map_err(anyhow::Error::from)?;
-        self.adaptor
+            .map_err(|e| Error::Sign(e.to_string()))?;
+        Ok(self
+            .adaptor
             .squash(Squash::new(squash_body, signature))
-            .await
+            .await?)
     }
 
     /// Synchronize with an adaptor. Only unlocked cheques `stubs` show we signed, on this
@@ -155,7 +175,7 @@ where
         squash: squash::Response,
         and_confirm: bool,
         stubs: &Stubs,
-    ) -> anyhow::Result<Vec<Lock>> {
+    ) -> Result<Vec<Lock>, Error> {
         Ok(self
             .sync_tracked(squash, and_confirm, stubs)
             .await?
@@ -169,8 +189,8 @@ where
         squash: squash::Response,
         and_confirm: bool,
         stubs: &Stubs,
-    ) -> anyhow::Result<Synced> {
-        let tag = self.adaptor.tag().ok_or(anyhow!("no tag set on adaptor"))?;
+    ) -> Result<Synced, Error> {
+        let tag = self.adaptor.tag().ok_or(Error::NoTag)?;
         match squash {
             squash::Response::Complete => {
                 tracing::debug!("l2.squash_none");
@@ -189,16 +209,14 @@ where
 
                 let verifying_key = self.signer.verifying_key();
                 let keytag = Keytag::new(&verifying_key, tag);
-                let now = Duration::from_millis(
-                    SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
-                );
+                let now = now();
 
                 // Where we stand once the proposal is signed, unless a further round says more.
                 let standing = Standing::of(&st.proposal, &st);
 
                 // 1. Verify the current squash
                 let Ok(current) = st.current.try_verify(&verifying_key, tag) else {
-                    return Err(anyhow!("current squash does not verify"));
+                    return Err(Error::Unverified);
                 };
                 tracing::debug!(
                     amount = current.amount(),
@@ -244,14 +262,14 @@ where
                 // fixed on this branch: it waits on the wire change in docs/adrs/xx-wire.md, which
                 // is still a stub with no decision.
                 let mut squashed_unlockeds = vec![];
-                let unlocked_value = st.unlockeds.into_iter().try_fold(0, |value, unlocked| {
+                let unlocked_value = st.unlockeds.into_iter().fold(0, |value, unlocked| {
                     if unlocked.index() <= current_squash_index {
                         tracing::warn!(
                             index = unlocked.index(),
                             squash_index = current_squash_index,
                             "l2.unlocked_replayed"
                         );
-                        Ok::<u64, anyhow::Error>(value)
+                        value
                     } else if !stubs.expects(&unlocked.lock(), &keytag, unlocked.index(), now) {
                         // NOTE: No error raised here, because it'll be raised below as the squash
                         // amount wouldn't match.
@@ -261,21 +279,20 @@ where
                             amount = unlocked.amount(),
                             "l2.unlocked_unexpected"
                         );
-                        Ok(value)
+                        value
                     } else {
                         squashed_unlockeds.push(unlocked.lock());
-                        Ok(value + unlocked.amount())
+                        value + unlocked.amount()
                     }
-                })?;
+                });
 
                 tracing::debug!(amount = unlocked_value, "l2.unlocked_total");
 
                 if st.proposal.amount() > current.amount() + unlocked_value {
-                    return Err(anyhow!(
-                        "adaptor requesting to squash more than provably owed : {} vs {}",
-                        st.proposal.amount(),
-                        current.amount() + unlocked_value,
-                    ));
+                    return Err(Error::Overclaim {
+                        asked: st.proposal.amount(),
+                        owed: current.amount() + unlocked_value,
+                    });
                 }
 
                 tracing::debug!(
@@ -381,15 +398,6 @@ pub fn holds_null_squash(status: &squash::Response) -> bool {
     }
 }
 
-/// Is `e` the adaptor saying it holds no squash from us on the channel yet, so takes no
-/// quote or cheque until it has the null squash?
-pub fn is_no_receipt(e: &anyhow::Error) -> bool {
-    matches!(
-        crate::adaptor::Error::of(e),
-        Some(crate::adaptor::Error::NoReceipt)
-    )
-}
-
 /// What a squash exchange did. The null squash is a squash like any other: accepted, it is
 /// `Squashed` at index 0, amount 0, no locks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -411,7 +419,7 @@ pub(crate) fn now() -> Duration {
     Duration::from_millis(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .expect("failed calculate duration since UNIX epoch ?!")
+            .expect("the clock is past the unix epoch")
             .as_millis() as u64,
     )
 }
@@ -419,6 +427,18 @@ pub(crate) fn now() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exchange_failures_say_what_failed() {
+        assert_eq!(
+            Error::Overclaim { asked: 9, owed: 5 }.to_string(),
+            "adaptor asks to squash 9, more than provably owed (5)"
+        );
+        assert_eq!(
+            Error::NoTag.to_string(),
+            "no channel set on the adaptor client"
+        );
+    }
     use konduit_core::{Indexes, Signature, Squash, SquashBody, SquashProposal};
 
     fn proposal(current: SquashBody, proposal: SquashBody) -> SquashProposal {
@@ -458,17 +478,6 @@ mod tests {
         let p = proposal(body(5, 2), body(5, 2));
         assert!(!holds_null_squash(&squash::Response::Incomplete(p)));
         assert!(!holds_null_squash(&squash::Response::Complete));
-    }
-
-    #[test]
-    fn no_receipt_is_told_by_its_type() {
-        let e: anyhow::Error = crate::adaptor::Error::NoReceipt.into();
-        assert!(is_no_receipt(&e.context("quote")));
-        let e: anyhow::Error = crate::adaptor::Error::NoChannel.into();
-        assert!(!is_no_receipt(&e));
-        assert!(!is_no_receipt(&anyhow!(
-            "no receipt, but not from an adaptor"
-        )));
     }
 
     #[test]

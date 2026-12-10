@@ -22,7 +22,7 @@ async fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     let fmt = cli.fmt;
     let done = match command(cli).await {
-        Ok(out) => output::render(fmt, &out).map_err(Error::from),
+        Ok(out) => output::render(fmt, &out).map_err(Error::output),
         Err(e) => Err(e),
     };
     match done {
@@ -42,13 +42,17 @@ async fn command(cli: Cli) -> Result<Output, Error> {
     let (run, parts) = run::Run::new(cli.yes, config);
     let confirm = prompt::Prompt { yes: cli.yes };
     match &cli.cmd {
-        Cmd::Info => return Ok(Output::of(run.info(&parts))?),
+        Cmd::Info => return Output::of(run.info(&parts)).map_err(Error::output),
         Cmd::State {
             cmd: StateCmd::Dump { which, to },
-        } => return Ok(Output::Raw(state::dump_to(&paths, *which, *to)?)),
+        } => {
+            return Ok(Output::Raw(
+                state::dump_to(&paths, *which, *to).map_err(Error::state)?,
+            ));
+        }
         _ => {}
     }
-    let (files, state, save) = files::Files::open(&paths)?;
+    let (files, state, save) = files::Files::open(&paths).map_err(Error::state)?;
     let mut ctx = run::Ctx {
         config: parts,
         state,

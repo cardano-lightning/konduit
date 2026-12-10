@@ -4,13 +4,13 @@ use konduit_l2_dto::{commit, info, quote, receipt, squash};
 
 const HEADER_NAME_KEYTAG: &str = "KONDUIT";
 
-/// What went wrong asking an adaptor. Every [`Adaptor`] call fails with one, inside its
-/// `anyhow::Error`: downcast to tell them apart.
+/// What went wrong asking an adaptor: every [`Adaptor`] call fails with one.
 ///
 /// The server answers some refusals as its error json (`Refused`, with a slug), and others as
 /// bare text; the bare texts a client acts on are classified here, once (`NoChannel`,
 /// `NoReceipt`), until the server sends slugs for them too.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// No answer: not up, not tunnelled, timed out. The innermost cause.
     #[error("unreachable ({0})")]
@@ -35,17 +35,14 @@ pub enum Error {
     #[error("unreadable answer ({0})")]
     Unreadable(String),
     /// Ours: the request couldn't be made.
-    #[error("{0}")]
+    #[error("request failed: {0}")]
     Request(String),
 }
 
 impl Error {
-    /// The error inside `e`, if `e` is from asking an adaptor.
-    pub fn of(e: &anyhow::Error) -> Option<&Self> {
-        e.downcast_ref()
-    }
-
-    fn from_client<T, E, D>(e: ClientError<T, E, D>) -> Self
+    /// What `e`, from the http client, says: classified, its innermost cause where the client
+    /// only labels it.
+    pub(crate) fn from_client<T, E, D>(e: ClientError<T, E, D>) -> Self
     where
         ClientError<T, E, D>: std::error::Error,
     {
@@ -76,13 +73,6 @@ impl Error {
             }
         }
     }
-}
-
-fn into_anyhow<T, E, D>(e: ClientError<T, E, D>) -> anyhow::Error
-where
-    ClientError<T, E, D>: std::error::Error,
-{
-    Error::from_client(e).into()
 }
 
 /// The last cause in `e`'s chain: what actually happened (`Connection refused (os error 111)`),
@@ -180,11 +170,11 @@ pub struct Adaptor<T: Transport> {
 /// An isomorphic Adaptor (a.k.a konduit-server) client that selectively pick a platform-compatible
 /// http client internally. From the outside, it provides the exact same interface.
 impl<T: Transport> Adaptor<T> {
-    pub async fn new(http_client: Client<T>, keytag: Option<&Keytag>) -> anyhow::Result<Self> {
+    pub async fn new(http_client: Client<T>, keytag: Option<&Keytag>) -> Result<Self, Error> {
         let info = http_client
             .get::<info::Response<info::TxHelp>>("/info")
             .await
-            .map_err(into_anyhow)?;
+            .map_err(Error::from_client)?;
         Ok(Self::with_info(http_client, info, keytag))
     }
 
@@ -232,14 +222,14 @@ impl<T: Transport> Adaptor<T> {
         self.http_client.base_url()
     }
 
-    pub async fn receipt(&self) -> anyhow::Result<receipt::Response> {
+    pub async fn receipt(&self) -> Result<receipt::Response, Error> {
         self.http_client
             .get_with_headers::<receipt::Response>(
                 "/pay/konduit/receipt",
                 self.with_keytag_header(),
             )
             .await
-            .map_err(into_anyhow)
+            .map_err(Error::from_client)
     }
 
     /// What `rail` charges to carry `amount`, konduit's own terms
@@ -250,7 +240,7 @@ impl<T: Transport> Adaptor<T> {
         rail: &str,
         amount: u64,
         instruction: Vec<u8>,
-    ) -> anyhow::Result<quote::Response> {
+    ) -> Result<quote::Response, Error> {
         let request = quote::Request {
             amount,
             instruction,
@@ -263,8 +253,8 @@ impl<T: Transport> Adaptor<T> {
             )
             .await
             .map_err(|e| match Error::from_client(e) {
-                Error::Refused(error) => Error::QuoteFailed(error).into(),
-                e => e.into(),
+                Error::Refused(error) => Error::QuoteFailed(error),
+                e => e,
             })
     }
 
@@ -275,7 +265,7 @@ impl<T: Transport> Adaptor<T> {
         rail: &str,
         inbound: Locked,
         instruction: Vec<u8>,
-    ) -> anyhow::Result<commit::Response> {
+    ) -> Result<commit::Response, Error> {
         let request = commit::Request {
             inbound,
             instruction,
@@ -287,16 +277,16 @@ impl<T: Transport> Adaptor<T> {
                 self.with_keytag_header(),
             )
             .await
-            .map_err(into_anyhow)
+            .map_err(Error::from_client)
     }
 
     /// Where the inbound leg stands: what konduit expects signed next,
     /// and the unlocked cheques a pending payment has resolved into.
-    pub async fn squash_status(&self) -> anyhow::Result<squash::Response> {
+    pub async fn squash_status(&self) -> Result<squash::Response, Error> {
         self.http_client
             .get_with_headers::<squash::Response>("/pay/konduit/squash", self.with_keytag_header())
             .await
-            .map_err(into_anyhow)
+            .map_err(Error::from_client)
     }
 
     // FIXME : This used to be cbor,
@@ -305,7 +295,7 @@ impl<T: Transport> Adaptor<T> {
     // Rather than hacking this back to where it was,
     // we need to fix this elsewhere: the server, and then permit the client to
     // switch between json and cbor.
-    pub async fn squash(&self, squash: squash::Request) -> anyhow::Result<squash::Response> {
+    pub async fn squash(&self, squash: squash::Request) -> Result<squash::Response, Error> {
         let headers = self.with_keytag_header();
 
         let res = self
@@ -316,7 +306,7 @@ impl<T: Transport> Adaptor<T> {
                 headers,
             )
             .await;
-        res.map_err(into_anyhow)
+        res.map_err(Error::from_client)
     }
 }
 

@@ -5,7 +5,7 @@
 //! every state file was before. A file is written back in the format it was read in.
 
 use crate::{config, store};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, bail};
 use konduit_client::{cache::Cache, history::History, stubs::Stubs};
 use konduit_tx2::Saved;
 use minicbor::{Decode, Encode};
@@ -35,7 +35,7 @@ impl fmt::Display for Format {
 
 impl Format {
     /// The format of the file at `path`, by its extension; refused if this build can't write it.
-    pub fn of(path: &Path) -> Result<Self> {
+    pub fn of(path: &Path) -> Result<Self, anyhow::Error> {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         let format = if ext.eq_ignore_ascii_case("json") {
             Format::Json
@@ -51,7 +51,7 @@ impl Format {
     }
 
     /// Can this build read and write it?
-    pub fn available(self) -> Result<()> {
+    pub fn available(self) -> Result<(), anyhow::Error> {
         if self == Format::Cbor || cfg!(feature = "human") {
             Ok(())
         } else {
@@ -62,7 +62,7 @@ impl Format {
     }
 }
 
-pub fn decode<T: Stored>(format: Format, bytes: &[u8]) -> Result<T> {
+pub fn decode<T: Stored>(format: Format, bytes: &[u8]) -> Result<T, anyhow::Error> {
     format.available()?;
     Ok(match format {
         Format::Cbor => minicbor::decode(bytes)?,
@@ -75,7 +75,7 @@ pub fn decode<T: Stored>(format: Format, bytes: &[u8]) -> Result<T> {
     })
 }
 
-pub fn encode<T: Stored>(format: Format, value: &T) -> Result<Vec<u8>> {
+pub fn encode<T: Stored>(format: Format, value: &T) -> Result<Vec<u8>, anyhow::Error> {
     format.available()?;
     Ok(match format {
         Format::Cbor => minicbor::to_vec(value).map_err(|e| anyhow::anyhow!("{e}"))?,
@@ -98,7 +98,7 @@ pub fn encode<T: Stored>(format: Format, value: &T) -> Result<Vec<u8>> {
 /// TOML integers are i64. The `toml` crate writes a larger u64 anyway, out of spec, so other
 /// readers may refuse the file: refuse it here instead, naming the field.
 #[cfg(feature = "human")]
-fn toml_range(value: &serde_json::Value, at: &mut String) -> Result<()> {
+fn toml_range(value: &serde_json::Value, at: &mut String) -> Result<(), anyhow::Error> {
     use serde_json::Value;
     match value {
         Value::Number(n) if n.is_u64() && n.as_i64().is_none() => {
@@ -157,7 +157,7 @@ pub enum Which {
 }
 
 /// `state dump`: the bytes for stdout.
-pub fn dump_to(state: &config::State, which: Which, to: Format) -> Result<Vec<u8>> {
+pub fn dump_to(state: &config::State, which: Which, to: Format) -> Result<Vec<u8>, anyhow::Error> {
     to.available()?;
     if to == Format::Cbor && crate::output::stdout_is_terminal() {
         bail!("cbor is binary: redirect stdout to a file (`> state.cbor`)");
@@ -168,7 +168,7 @@ pub fn dump_to(state: &config::State, which: Which, to: Format) -> Result<Vec<u8
 /// The state file `which`, as the client would load it, in the format `to`. Nothing is
 /// written. A missing file is its empty state; an unreadable one is an error (even the
 /// cache, which a session would drop).
-fn dump(state: &config::State, which: Which, to: Format) -> Result<Vec<u8>> {
+fn dump(state: &config::State, which: Which, to: Format) -> Result<Vec<u8>, anyhow::Error> {
     match which {
         Which::Stubs => encode(
             to,
@@ -181,7 +181,7 @@ fn dump(state: &config::State, which: Which, to: Format) -> Result<Vec<u8>> {
 }
 
 /// The snapshot at `path`, in its format, or the default if there is none.
-fn read<T: Stored + Default>(path: &Path) -> Result<T> {
+fn read<T: Stored + Default>(path: &Path) -> Result<T, anyhow::Error> {
     let format = Format::of(path)?;
     match std::fs::read(path) {
         Ok(bytes) => {

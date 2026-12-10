@@ -8,26 +8,25 @@
 //! records what it learned in the [`State`].
 
 use crate::{
-    Adaptor,
+    Adaptor, Error,
     adaptor::Error as AdaptorError,
     cache::{Info, L1Snapshot, Snapshot},
     config::{Config, NoAdaptor},
     confirm::{self, Confirm, Offer},
-    core::{Hash, Lock, SquashBody},
+    core::{Duration, Hash, Lock, SquashBody},
     history::{Event, StageKind, TxKind, Via},
     l1, l2,
     policy::Consent,
     state::State,
     stubs::{Save, StubChange},
-    view::{Kept, Preview, Submitted},
+    view::{Kept, Preview, Step, Submitted, tag_label},
 };
-use anyhow::{anyhow, bail};
 use cardano_connector::CardanoConnector;
 use cardano_wallet::Wallet;
 use http_client::{Transport, codec};
 use konduit_core::{Keytag, VerifyingKey};
 use konduit_l2_dto::{commit, info, quote, squash};
-use konduit_tx2::{Queue, Ref};
+use konduit_tx2::{Queue, Ref, queue::BuildError};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How to reach an adaptor, given its url.
@@ -50,7 +49,6 @@ where
     C: CardanoConnector,
     W: Wallet,
     T: Transport,
-    T::Error: Into<anyhow::Error>,
 {
     /// No chain, no wallet.
     pub fn new(
@@ -67,16 +65,13 @@ where
         }
     }
 
-    pub fn l1(&self, tuning: &l1::Tuning) -> anyhow::Result<l1::Client<'_, C>> {
-        let chain = self
-            .chain
-            .as_ref()
-            .ok_or_else(|| anyhow!("no chain backend"))?;
+    pub fn l1(&self, tuning: &l1::Tuning) -> Result<l1::Client<'_, C>, l1::Error> {
+        let chain = self.chain.as_ref().ok_or(l1::Error::NoChain)?;
         Ok(l1::Client::with_tuning(chain, tuning.clone()))
     }
 
-    pub fn wallet(&self) -> anyhow::Result<&W> {
-        self.wallet.as_ref().ok_or_else(|| anyhow!("no wallet"))
+    pub fn wallet(&self) -> Result<&W, l1::Error> {
+        self.wallet.as_ref().ok_or(l1::Error::NoWallet)
     }
 
     /// Asks the named adaptor who it is and on what terms, and caches the answer.
@@ -85,9 +80,13 @@ where
         config: &Config,
         state: &mut State,
         name: &str,
-    ) -> anyhow::Result<info::Response> {
+    ) -> Result<info::Response, Error> {
         let url = config.url(name)?;
-        let info = Adaptor::new((self.http)(&url), None).await?.info().clone();
+        let info = Adaptor::new((self.http)(&url), None)
+            .await
+            .map_err(|e| Error::adaptor_said(e, name, None))?
+            .info()
+            .clone();
         state.cache.insert_info(
             &url,
             Info {
@@ -101,9 +100,9 @@ where
     /// Scans the chain for our channels (those of any key on the keyring), overwriting their
     /// snapshots, and asks every named adaptor not heard from yet who it is (so each channel's
     /// adaptor can be told by its key). One that can't be reached is left for `status` to tell.
-    pub async fn sync_l1(&self, config: &Config, state: &mut State) -> anyhow::Result<()> {
+    pub async fn sync_l1(&self, config: &Config, state: &mut State) -> Result<(), Error> {
         if config.keyring.is_empty() {
-            bail!("the keyring is empty, so no channel is ours to look for");
+            return Err(l1::Error::EmptyKeyring.into());
         }
         self.sync_unheard(config, state).await;
 
@@ -184,7 +183,7 @@ where
         config: &Config,
         state: &mut State,
         url: Option<&str>,
-    ) -> anyhow::Result<Queue> {
+    ) -> Result<Queue, Error> {
         let host_address = config.host_address(&state.cache, url)?;
         let mut queue = self
             .l1(&config.l1_tuning)?
@@ -208,7 +207,7 @@ where
         config: &Config,
         state: &mut State,
         keytag: &Keytag,
-    ) -> anyhow::Result<String> {
+    ) -> Result<String, Error> {
         Ok(match config.adaptor_of(&state.cache, keytag) {
             Err(NoAdaptor::Missing { .. }) => {
                 let unreachable = self.sync_unheard(config, state).await;
@@ -228,20 +227,25 @@ where
     }
 
     /// The adaptor serving `keytag`, from its cached `/info` (nothing asked), speaking as that
-    /// channel.
+    /// channel; and its name.
     pub async fn adaptor_for(
         &self,
         config: &Config,
         state: &mut State,
         keytag: &Keytag,
-    ) -> anyhow::Result<Adaptor<T>> {
-        let url = config.url(&self.serving(config, state, keytag).await?)?;
+    ) -> Result<(Adaptor<T>, String), Error> {
+        let name = self.serving(config, state, keytag).await?;
+        let url = config.url(&name)?;
         let info = state
             .cache
             .info(&url)
-            .ok_or_else(|| anyhow!("adaptor {url}: no info cached"))?;
-        let info = info.response.clone();
-        Ok(Adaptor::with_info((self.http)(&url), info, Some(keytag)))
+            .expect("an adaptor serves a channel by its cached info")
+            .response
+            .clone();
+        Ok((
+            Adaptor::with_info((self.http)(&url), info, Some(keytag)),
+            name,
+        ))
     }
 
     /// Where the inbound leg stands; what it shows held is recorded in the snapshot.
@@ -250,10 +254,13 @@ where
         config: &Config,
         state: &mut State,
         keytag: &Keytag,
-    ) -> anyhow::Result<squash::Response> {
-        let adaptor = self.adaptor_for(config, state, keytag).await?;
+    ) -> Result<squash::Response, Error> {
+        let (adaptor, name) = self.adaptor_for(config, state, keytag).await?;
         let signer = config.keyring.signer(&keytag.split().0)?;
-        let status = l2::Client::new(&adaptor, &signer).squash_status().await?;
+        let status = l2::Client::new(&adaptor, &signer)
+            .squash_status()
+            .await
+            .map_err(|e| Error::l2(e, &name, Some(&on(keytag))))?;
         if let Some(standing) = l2::Standing::from_status(&status) {
             state.record_l2(keytag, &standing);
         }
@@ -268,12 +275,13 @@ where
         rail: &str,
         amount: u64,
         instruction: Vec<u8>,
-    ) -> anyhow::Result<quote::Response> {
-        let adaptor = self.adaptor_for(config, state, keytag).await?;
+    ) -> Result<quote::Response, Error> {
+        let (adaptor, name) = self.adaptor_for(config, state, keytag).await?;
         let signer = config.keyring.signer(&keytag.split().0)?;
         l2::Client::new(&adaptor, &signer)
             .quote(rail, amount, instruction)
             .await
+            .map_err(|e| Error::l2(e, &name, Some(&on(keytag))))
     }
 
     /// Commits `quote`. Refused if `lock` was already signed for another cheque; the same
@@ -288,8 +296,9 @@ where
         lock: Lock,
         quote: &quote::Response,
         instruction: Vec<u8>,
-    ) -> anyhow::Result<commit::Response> {
-        let adaptor = self.adaptor_for(config, state, keytag).await?;
+    ) -> Result<commit::Response, Error> {
+        let (adaptor, name) = self.adaptor_for(config, state, keytag).await?;
+        let fail = |error| Error::adaptor_said(error, &name, Some(&on(keytag)));
         let signer = config.keyring.signer(&keytag.split().0)?;
         let outcome = l2::Client::new(&adaptor, &signer)
             .commit(
@@ -305,34 +314,32 @@ where
         state.note_timeouts();
         let outcome = match outcome {
             Ok(outcome) => outcome,
-            Err(e) => match AdaptorError::of(&e) {
+            Err(l2::Error::Adaptor(error)) => match &error {
                 // Only the adaptor saying no (4xx) means nothing went out.
-                Some(AdaptorError::Refused(error)) if error.status < 500 => {
+                AdaptorError::Refused(refusal) if refusal.status < 500 => {
                     state.log(Event::Failed {
                         keytag: keytag.clone(),
                         lock,
-                        slug: error.slug.clone(),
+                        slug: refusal.slug.clone(),
                     });
-                    return Err(e);
+                    return Err(fail(error));
                 }
-                Some(
-                    AdaptorError::NoChannel
-                    | AdaptorError::NoReceipt
-                    | AdaptorError::Request(_)
-                    | AdaptorError::QuoteFailed(_),
-                ) => return Err(e),
-                Some(AdaptorError::Rejected { status, .. }) if status.starts_with('4') => {
-                    return Err(e);
+                AdaptorError::NoChannel
+                | AdaptorError::NoReceipt
+                | AdaptorError::Request(_)
+                | AdaptorError::QuoteFailed(_) => return Err(fail(error)),
+                AdaptorError::Rejected { status, .. } if status.starts_with('4') => {
+                    return Err(fail(error));
                 }
                 // The cheque went out and no answer says it failed (timed out, link dropped,
                 // 5xx, unreadable): it may still be paid. Pending, and a squash will tell.
-                Some(_) => {
-                    tracing::warn!(lock = %lock, cause = %e, "l2.commit_unanswered");
+                _ => {
+                    tracing::warn!(lock = %lock, cause = %error, "l2.commit_unanswered");
                     commit::Response::Pending
                 }
-                // Not from sending: the stubs or the signer refused first.
-                None => return Err(e),
             },
+            // Not from sending: the stubs or the signer refused first.
+            Err(e) => return Err(Error::l2(e, &name, Some(&on(keytag)))),
         };
         // The cheque is out: held until a squash exchange says otherwise.
         if let Some(l2) = state.cache.snapshot_mut(keytag).and_then(|s| s.l2.as_mut()) {
@@ -362,9 +369,9 @@ where
         &self,
         config: &Config,
         state: &mut State,
-    ) -> anyhow::Result<(Queue, Preview)> {
+    ) -> Result<(Queue, Preview), Error> {
         if state.queue.staged.is_empty() {
-            bail!("nothing is queued");
+            return Err(l1::Error::NothingQueued.into());
         }
         let url = staged_url(config, state);
         let mut queue = self.queue(config, state, url.as_deref()).await?;
@@ -391,12 +398,30 @@ where
             .collect();
         match picked {
             Ok(()) => {}
-            Err(konduit_tx2::queue::BuildError::Empty) => {
-                let why: Vec<String> = kept
+            Err(BuildError::Empty) => {
+                // Every one only waiting for its time: say when the first can go.
+                let now = l2::now();
+                let early: Vec<(Keytag, &'static str, Duration)> = kept
                     .iter()
-                    .map(|k| format!("{}: {}", k.entry.channel.tag, k.why))
+                    .filter_map(|k| {
+                        let Step::Want(want) = &k.entry.step else {
+                            return None;
+                        };
+                        let keytag = &k.entry.channel.keytag;
+                        let input = queue.resolve(&Ref::ByKeytag(keytag.clone()))?;
+                        let channel = queue.channels().get(&input)?;
+                        let can = l1::consumer_can(channel.stage(), channel.amount());
+                        let (step, from) = l1::first_possible(want, &can, config.l1_tuning.window)?;
+                        (from > now).then(|| (keytag.clone(), step, from))
+                    })
                     .collect();
-                bail!("nothing queued can go in a tx now: {}", why.join("; "));
+                if early.len() == kept.len()
+                    && let Some((keytag, step, from)) =
+                        early.into_iter().min_by_key(|(_, _, from)| *from)
+                {
+                    return Err(l1::Error::TooEarly { keytag, step, from }.into());
+                }
+                return Err(l1::Error::NothingPickable { kept }.into());
             }
             Err(e) => return Err(e.into()),
         }
@@ -412,7 +437,7 @@ where
         state: &mut State,
         mut queue: Queue,
         preview: Preview,
-    ) -> anyhow::Result<Submitted> {
+    ) -> Result<Submitted, Error> {
         let keytags: Vec<Keytag> = queue.picked().keytags().collect();
         let signers = queue.picked_signers();
         let wallet = self.wallet()?;
@@ -425,7 +450,7 @@ where
             let signature = config.keyring.sign(&key, tx.id().as_ref()).await?;
             tx.add_witness(signer, cardano_sdk::Signature::from(signature));
         }
-        let txid = wallet.submit(&tx).await?;
+        let txid = wallet.submit(&tx).await.map_err(Error::wallet)?;
         // Built: in flight in the queue, whether or not the node took it.
         state.queue = queue.save();
         state.log(Event::Submitted {
@@ -446,7 +471,6 @@ where
     C: CardanoConnector,
     W: Wallet,
     T: Transport,
-    T::Error: Into<anyhow::Error>,
     A: Confirm,
 {
     /// Squashes: asks where the channel stands (or, `null_first`, sends the null squash, which
@@ -462,14 +486,15 @@ where
         state: &mut State,
         keytag: &Keytag,
         null_first: bool,
-    ) -> anyhow::Result<l2::SquashOutcome> {
+    ) -> Result<l2::SquashOutcome, Error> {
         let (status, null) = if null_first {
             let known = state.cache.snapshot(keytag).is_some_and(|s| s.l2.is_some());
-            let adaptor = self.adaptor_for(config, state, keytag).await?;
+            let (adaptor, name) = self.adaptor_for(config, state, keytag).await?;
             let signer = config.keyring.signer(&keytag.split().0)?;
             let status = l2::Client::new(&adaptor, &signer)
                 .squash(SquashBody::default())
-                .await?;
+                .await
+                .map_err(|e| Error::l2(e, &name, Some(&on(keytag))))?;
             let first = !known && l2::holds_null_squash(&status);
             if first {
                 state.log(Event::Squashed {
@@ -507,7 +532,7 @@ where
         let now = l2::now();
         state.stubs.commit(StubChange::Gc { now }, &mut self.save)?;
         state.note_timeouts();
-        let adaptor = self.adaptor_for(config, state, keytag).await?;
+        let (adaptor, name) = self.adaptor_for(config, state, keytag).await?;
         let signer = config.keyring.signer(&keytag.split().0)?;
         let l2::Synced {
             squashed,
@@ -515,7 +540,8 @@ where
             standing,
         } = l2::Client::new(&adaptor, &signer)
             .sync_tracked(status, sign, &state.stubs)
-            .await?;
+            .await
+            .map_err(|e| Error::l2(e, &name, Some(&on(keytag))))?;
         if let Some(standing) = &standing {
             state.record_l2(keytag, standing);
             if signed {
@@ -543,6 +569,11 @@ where
             _ => null,
         })
     }
+}
+
+/// The channel `keytag`, as errors name it: by its tag.
+fn on(keytag: &Keytag) -> String {
+    tag_label(&keytag.split().1)
 }
 
 /// The url of the adaptor serving the first staged channel that has one.

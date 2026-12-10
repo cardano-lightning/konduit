@@ -29,7 +29,7 @@ pub enum Error {
     },
     #[error("no {what} configured")]
     NoneConfigured { what: &'static str },
-    #[error("several {what}s configured ({}): choose one with `--{flag}`", names.join(", "))]
+    #[error("several {what}s configured ({})", names.join(", "))]
     Several {
         what: &'static str,
         flag: &'static str,
@@ -44,7 +44,7 @@ pub enum Error {
         /// Whether ours are as the cache last had them, with no chain to ask.
         cached: bool,
     },
-    #[error("more than one channel {wanted}: {}; name one with --channel", known.join(", "))]
+    #[error("more than one channel {wanted}: {}", known.join(", "))]
     SeveralChannels { wanted: String, known: Vec<String> },
 }
 
@@ -57,7 +57,7 @@ fn no_channel(wanted: &str, known: &[String], opening: Option<&Opening>, cached:
         }) => format!("{tag} is opening in tx {txid}, not seen on chain yet"),
         Some(Opening {
             tag, txid: None, ..
-        }) => format!("{tag} is queued to open; l1 submit"),
+        }) => format!("{tag} is queued to open, not submitted"),
         None => format!(
             "no channel {wanted}: {}{}",
             if known.is_empty() {
@@ -66,7 +66,7 @@ fn no_channel(wanted: &str, known: &[String], opening: Option<&Opening>, cached:
                 format!("ours are {}", known.join(", "))
             },
             if cached {
-                "; the cache may be out of date (run status with a chain configured)"
+                "; as cached, with no chain to ask"
             } else {
                 ""
             }
@@ -196,10 +196,7 @@ mod tests {
             "merchant"
         );
         let e = err(named(&two, None, "key", "key"));
-        assert!(
-            e.contains("gateway, merchant") && e.contains("--key"),
-            "{e}"
-        );
+        assert!(e == "several keys configured (gateway, merchant)", "{e}");
         let e = err(named(&two, Some("gate"), "adaptor", "adaptor"));
         assert!(
             e.contains("`gate`") && e.contains("gateway, merchant"),
@@ -301,7 +298,7 @@ mod tests {
             e(b"demo2"),
             "@demo2 is opening in tx a47f, not seen on chain yet"
         );
-        assert_eq!(e(b"demo3"), "@demo3 is queued to open; l1 submit");
+        assert_eq!(e(b"demo3"), "@demo3 is queued to open, not submitted");
         assert!(e(b"demo4").starts_with("no channel is @demo4: ours are"));
         // Without a chain to ask, the cache may just be behind.
         let known = Known {
@@ -311,10 +308,7 @@ mod tests {
         let e = channel(&known, Some(&sel(b"demo4")))
             .unwrap_err()
             .to_string();
-        assert!(
-            e.ends_with("; the cache may be out of date (run status with a chain configured)"),
-            "{e}"
-        );
+        assert!(e.ends_with("; as cached, with no chain to ask"), "{e}");
     }
 
     #[test]

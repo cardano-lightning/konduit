@@ -18,12 +18,32 @@
 //! caller's `save` *before* applying it, so a crash can't lose a payment that went out.
 
 use crate::core::{Duration, Keytag, Lock};
-use anyhow::{Result, anyhow};
 use std::collections::BTreeMap;
+use std::io;
 
 /// How long past a cheque's own timeout its stub is kept by default. Absorbs clock skew between
 /// consumer and adaptor, and an adaptor holding on to a cheque a little longer than strictly
 /// needed.
+/// Why a change to the stubs didn't go ahead.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The lock is on a live cheque on another channel, or at another index.
+    #[error(
+        "lock {lock} is already committed on channel {} at index {}; refusing it on channel {keytag} at index {index}",
+        prior.keytag,
+        prior.index
+    )]
+    Committed {
+        lock: Lock,
+        prior: Stub,
+        keytag: Keytag,
+        index: u64,
+    },
+    /// The caller's `save` failed: nothing changed.
+    #[error("saving stubs: {0}")]
+    Save(io::Error),
+}
+
 pub fn default_grace() -> Duration {
     Duration::from_secs(60)
 }
@@ -89,14 +109,22 @@ impl Stubs {
 
     /// May `lock` be signed for `(keytag, index)`? Only if it is new, or the
     /// very same cheque again.
-    pub fn admit(&self, lock: &Lock, keytag: &Keytag, index: u64, now: Duration) -> Result<()> {
+    pub fn admit(
+        &self,
+        lock: &Lock,
+        keytag: &Keytag,
+        index: u64,
+        now: Duration,
+    ) -> Result<(), Error> {
         match self.get(lock).filter(|prior| self.live(prior, now)) {
-            Some(prior) if prior.keytag != *keytag || prior.index != index => Err(anyhow!(
-                "lock {lock:?} is already committed on channel {} at index {}; refusing to \
-                 sign it again on channel {keytag} at index {index}",
-                prior.keytag,
-                prior.index,
-            )),
+            Some(prior) if prior.keytag != *keytag || prior.index != index => {
+                Err(Error::Committed {
+                    lock: *lock,
+                    prior,
+                    keytag: keytag.clone(),
+                    index,
+                })
+            }
             _ => Ok(()),
         }
     }
@@ -152,21 +180,21 @@ impl Stubs {
     pub fn commit(
         &mut self,
         change: StubChange,
-        save: &mut impl FnMut(&StubChange) -> Result<()>,
-    ) -> Result<()> {
+        save: &mut impl FnMut(&StubChange) -> Result<(), io::Error>,
+    ) -> Result<(), Error> {
         if let StubChange::Gc { now } = change
             && !self.has_expired(now)
         {
             return Ok(());
         }
-        save(&change)?;
+        save(&change).map_err(Error::Save)?;
         self.apply(&change);
         Ok(())
     }
 }
 
 /// Where a caller keeps [`Stubs`] saved: each change goes to it before it is applied.
-pub type Save = Box<dyn FnMut(&StubChange) -> Result<()>>;
+pub type Save = Box<dyn FnMut(&StubChange) -> Result<(), io::Error>>;
 
 /// One step of [`Stubs`]. Small, so saving it is an append, not a rewrite.
 #[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
@@ -214,7 +242,12 @@ mod tests {
             stubs.admit(&lock, &keytag(1), 3, now).is_ok(),
             "same cheque"
         );
-        assert!(stubs.admit(&lock, &keytag(1), 4, now).is_err(), "new index");
+        let e = stubs.admit(&lock, &keytag(1), 4, now).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with(&format!("lock {lock} is already committed on channel ")),
+            "{e}"
+        );
         assert!(
             stubs.admit(&lock, &keytag(2), 3, now).is_err(),
             "other channel"
@@ -286,7 +319,7 @@ mod tests {
         );
 
         // A failed save leaves the stubs as they were.
-        let mut fail = |_: &StubChange| Err(anyhow!("disk full"));
+        let mut fail = |_: &StubChange| Err(io::Error::other("disk full"));
         assert!(stubs.commit(issue(2), &mut fail).is_err());
         assert!(stubs.get(&Lock([2; 32])).is_none());
     }

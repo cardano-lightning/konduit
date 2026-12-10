@@ -30,6 +30,8 @@ default = ["cli", "human"]
 # JSON and TOML state files (by extension) beside CBOR, in the executable.
 human = ["serde", "serde_json", "dep:toml"]
 cli = [
+  # The executable's own glue; the lib returns typed errors.
+  "dep:anyhow",
   "serde",
   "dep:clap",
   "dep:konduit-config",
@@ -67,7 +69,7 @@ bln = [
 ]
 
 [dependencies]
-anyhow.workspace = true
+anyhow = { workspace = true, optional = true }
 cardano-connector-any = { workspace = true, optional = true }
 cardano-connector.workspace = true
 cardano-wallet.workspace = true
@@ -100,6 +102,8 @@ bln-dto = { workspace = true, optional = true, default-features = false }
 bln-sdk = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The test chain implements `CardanoConnector`, whose methods return `anyhow`.
+anyhow.workspace = true
 # The workspace pins proptest with default-features off, so std has to be
 # asked for by name, as konduit-core does — without it proptest's own lib
 # doesn't compile.

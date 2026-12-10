@@ -14,7 +14,6 @@ use crate::{
     state::State,
     view::{self, ChannelRef, Entry, QueueView, Sent, Step},
 };
-use anyhow::anyhow;
 use konduit_core::VerifyingKey;
 use konduit_tx2::{Ref, queue::Batch};
 use std::collections::BTreeMap;
@@ -74,11 +73,8 @@ impl Config {
         }
     }
 
-    pub fn url(&self, name: &str) -> anyhow::Result<String> {
-        self.adaptors
-            .get(name)
-            .cloned()
-            .ok_or_else(|| anyhow!("no adaptor `{name}`"))
+    pub fn url(&self, name: &str) -> Result<String, resolve::Error> {
+        resolve::named(&self.adaptors, Some(name), "adaptor", "adaptor").map(|(_, url)| url)
     }
 
     /// The adaptor named, or the only one: its name and url.
@@ -174,15 +170,19 @@ impl Config {
         &self,
         cache: &Cache,
         url: Option<&str>,
-    ) -> anyhow::Result<Address<kind::Shelley>> {
+    ) -> Result<Address<kind::Shelley>, l1::Error> {
         if let Some(address) = &self.host_address {
             return Ok(address.clone());
         }
         let cached = url
             .and_then(|url| cache.info(url))
             .or_else(|| cache.infos().next().map(|(_, c)| c))
-            .ok_or_else(|| anyhow!("no host address: where is the validator deployed? sync an adaptor's info, or give it"))?;
-        Address::try_from(cached.response.tx_help.host_address.as_str())
+            .ok_or(l1::Error::NoHostAddress)?;
+        let address = cached.response.tx_help.host_address.as_str();
+        Address::try_from(address).map_err(|e| l1::Error::HostAddress {
+            address: address.to_string(),
+            why: e.to_string(),
+        })
     }
 
     /// The adaptor's name for a channel: by what's cached, else by `key`, its adaptor's key

@@ -51,6 +51,17 @@ pub struct Paid {
     pub squash_error: Option<String>,
 }
 
+/// Why a payment was refused before anything was sent.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error(transparent)]
+    LockUsed(#[from] LockUsed),
+    /// It ran out while the user was deciding.
+    #[error("invoice has expired")]
+    Expired,
+}
+
 /// The invoice's lock is already on a live cheque: one the channel's latest squash covers
 /// (paid), or one on another channel. Found before quoting.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -72,6 +83,7 @@ mod tests {
 
     #[test]
     fn a_used_lock_says_where() {
+        assert_eq!(Error::Expired.to_string(), "invoice has expired");
         let paid = LockUsed {
             on: "@demo2".into(),
             index: 1,

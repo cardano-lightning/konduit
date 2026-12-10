@@ -9,14 +9,14 @@ use crate::{
         NetworkParameters, Output, Tag, address::kind,
     },
     signer::Signer,
+    view::{Kept, tag_label},
 };
-use anyhow::anyhow;
 use cardano_connector::CardanoConnector;
 use cardano_wallet::Wallet;
 use konduit_core::{Constants, Duration, Stage, VerifyingKey};
 use konduit_tx2::{
     Interval, Queue,
-    queue::{BuildConfig, Settings, Utxos},
+    queue::{BuildConfig, BuildError, Settings, Utxos},
     step::{Can, Want},
 };
 use std::collections::BTreeMap;
@@ -77,14 +77,20 @@ impl Intent {
 }
 
 /// Why an intent wasn't staged.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StageError {
-    #[error("no channel of ours with tag {0}")]
+    #[error("no channel of ours with tag {}", tag_label(.0))]
     NoChannel(Tag),
-    #[error("{count} channels of ours have tag {tag}; expected one")]
+    #[error("{count} channels of ours have tag {}; expected one", tag_label(tag))]
     Ambiguous { tag: Tag, count: usize },
-    /// The channel's stage can never take it.
-    #[error("channel {keytag}: can't {}: it is {stage}", intent.label())]
+    /// The channel's stage can never take it. Its `Display` lists what it can do without
+    /// the times: a caller with a clock renders them from `can`.
+    #[error(
+        "channel {}: can't {}: it is {stage}{}",
+        channel_label(keytag),
+        intent.label(),
+        can_list(can)
+    )]
     Refused {
         keytag: Keytag,
         intent: Intent,
@@ -92,6 +98,110 @@ pub enum StageError {
         /// What the consumer can do instead, now or later.
         can: Vec<Can>,
     },
+}
+
+/// Why an L1 operation can't go ahead.
+#[derive(Debug, Clone, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error("no chain backend")]
+    NoChain,
+    #[error("no wallet")]
+    NoWallet,
+    #[error("the keyring is empty, so no channel is ours")]
+    EmptyKeyring,
+    #[error("no host address: none configured, and no adaptor's info cached")]
+    NoHostAddress,
+    /// The host address an adaptor's info gives doesn't parse.
+    #[error("host address {address}: {why}")]
+    HostAddress { address: String, why: String },
+    #[error("channel {} is already on chain", channel_label(.0))]
+    OnChain(Keytag),
+    #[error("channel {} is already queued to open", channel_label(.0))]
+    QueuedToOpen(Keytag),
+    #[error("nothing queued for channel {}", channel_label(.0))]
+    NotQueued(Keytag),
+    #[error("no tx {0} is in flight")]
+    NotInFlight(Hash<32>),
+    #[error("nothing is queued")]
+    NothingQueued,
+    /// Something is queued, but none of it can go in a tx now: each, and why.
+    #[error("nothing queued can go in a tx now{}", kept_list(kept))]
+    NothingPickable { kept: Vec<Kept> },
+    /// The step's lower time bound isn't reached yet: a tx can take it `from` then (ms since
+    /// the unix epoch), its validity window included.
+    #[error("channel {}: too early to {step}: from {from}", channel_label(keytag))]
+    TooEarly {
+        keytag: Keytag,
+        step: &'static str,
+        from: Duration,
+    },
+    #[error("the wallet has nothing to pay with")]
+    NoFuel,
+    #[error("the wallet has no collateral: it needs ada-only utxos worth {amount} lovelace")]
+    NoCollateral { amount: u64 },
+    #[error(transparent)]
+    Build(#[from] BuildError),
+}
+
+/// A channel as messages name it: its tag (`@demo`).
+fn channel_label(keytag: &Keytag) -> String {
+    tag_label(&keytag.split().1)
+}
+
+fn kept_list(kept: &[Kept]) -> String {
+    let why: Vec<String> = kept
+        .iter()
+        .map(|k| format!("{}: {}", k.entry.channel.tag, k.why))
+        .collect();
+    match why.is_empty() {
+        true => String::new(),
+        false => format!(": {}", why.join("; ")),
+    }
+}
+
+fn can_list(can: &[Can]) -> String {
+    match can.is_empty() {
+        true => String::new(),
+        false => {
+            let labels: Vec<&str> = can.iter().map(can_label).collect();
+            format!("; can: {}", labels.join(", "))
+        }
+    }
+}
+
+/// A step a channel can take, as the CLI names it: `add`, `elapse`, ...
+pub fn can_label(can: &Can) -> &'static str {
+    match can {
+        Can::Add => "add",
+        Can::Sub { .. } => "sub",
+        Can::Close => "close",
+        Can::Respond { .. } => "respond",
+        Can::End { .. } => "end",
+        Can::Elapse { .. } => "elapse",
+        Can::Unlock { .. } => "unlock",
+        Can::Expire { .. } => "expire",
+    }
+}
+
+/// A lower-bounded step (`want`) on a channel that `can` do what it does: its name, and when a
+/// tx valid for `window` either side of now can first take it (past the step's own bound by the
+/// window). `None` for a step with no lower bound.
+pub fn first_possible(
+    want: &Want,
+    can: &[Can],
+    window: Duration,
+) -> Option<(&'static str, Duration)> {
+    let (step, after) = can.iter().find_map(|c| match (want, c) {
+        (Want::Elapse, Can::Elapse { after }) => Some(("elapse", *after)),
+        (Want::Expire, Can::Expire { after }) => Some(("expire", *after)),
+        (Want::End, Can::End { after: Some(after) }) => Some(("end", *after)),
+        _ => None,
+    })?;
+    let from = after
+        .saturating_add(window)
+        .saturating_add(Duration::from_millis(1));
+    Some((step, from))
 }
 
 /// What a consumer can do with a channel in `stage` holding `amount`: [`Can::of`], less the
@@ -215,7 +325,7 @@ where
         &self,
         own: impl Fn(&VerifyingKey) -> bool,
         stake_credential: Option<&Credential>,
-    ) -> anyhow::Result<impl Iterator<Item = (Input, Channel)>> {
+    ) -> Result<impl Iterator<Item = (Input, Channel)>, crate::Error> {
         let utxos = all_utxos_at(
             self.connector,
             &KONDUIT_VALIDATOR.to_credential(),
@@ -241,7 +351,7 @@ where
         opens: Vec<OpenIntent>,
         intents: BTreeMap<Tag, Intent>,
         script_deployment_address: &Address<kind::Shelley>,
-    ) -> anyhow::Result<Submission> {
+    ) -> Result<Submission, crate::Error> {
         let consumer_key = consumer.verifying_key();
         let mut queue = self
             .queue(wallet, stake_credential, script_deployment_address)
@@ -260,7 +370,7 @@ where
         tag: &Tag,
         amount: u64,
         script_deployment_address: &Address<kind::Shelley>,
-    ) -> anyhow::Result<Submission> {
+    ) -> Result<Submission, crate::Error> {
         self.execute(
             consumer,
             wallet,
@@ -278,10 +388,14 @@ where
         wallet: &impl Wallet,
         stake_credential: Option<&Credential>,
         script_deployment_address: &Address<kind::Shelley>,
-    ) -> anyhow::Result<Queue> {
+    ) -> Result<Queue, crate::Error> {
         let network_parameters = NetworkParameters {
             network_id: NetworkId::from(self.connector.network()),
-            protocol_parameters: self.connector.protocol_parameters().await?,
+            protocol_parameters: self
+                .connector
+                .protocol_parameters()
+                .await
+                .map_err(crate::Error::chain)?,
         };
         let reference_utxo = self
             .connector
@@ -289,7 +403,8 @@ where
                 &script_deployment_address.payment(),
                 script_deployment_address.delegation().as_ref(),
             )
-            .await?
+            .await
+            .map_err(crate::Error::chain)?
             .into_iter()
             .find(|(_, output)| {
                 output
@@ -307,7 +422,12 @@ where
         let mut settings = Settings::new(network_parameters);
         settings.build_config = self.tuning.build.clone();
         settings.reference_utxo = reference_utxo;
-        settings.change_address = Some(wallet.change_address().await?);
+        settings.change_address = Some(
+            wallet
+                .change_address()
+                .await
+                .map_err(crate::Error::wallet)?,
+        );
         let mut queue = Queue::new(settings);
         queue.replace_view(&view);
         Ok(queue)
@@ -320,27 +440,28 @@ where
         mut queue: Queue,
         consumer: &impl Signer,
         wallet: &impl Wallet,
-    ) -> anyhow::Result<Submission> {
+    ) -> Result<Submission, crate::Error> {
         if !queue.has_staged() {
-            return Err(anyhow!("nothing to do"));
+            return Err(Error::NothingQueued.into());
         }
         queue
             .pick(window(self.tuning.window))
             .map_err(|e| match e {
-                konduit_tx2::queue::BuildError::Empty => {
-                    anyhow!("nothing to do: no staged step is possible yet")
-                }
-                e => e.into(),
+                BuildError::Empty => Error::NothingPickable { kept: vec![] },
+                e => Error::Build(e),
             })?;
         let signers = queue.picked_signers();
         let (mut tx, wallet_vk) = self.build(&mut queue, wallet).await?;
         let consumer_vk: cardano_sdk::VerificationKey = consumer.verifying_key().into();
         if signers.contains(&consumer_vk) && consumer_vk != wallet_vk {
-            let signature = consumer.sign(tx.id().as_ref()).await?;
+            let signature = consumer
+                .sign(tx.id().as_ref())
+                .await
+                .map_err(|e| crate::Error::Sign(e.to_string()))?;
             tx.add_witness(consumer_vk, cardano_sdk::Signature::from(signature));
         }
         let keytags = touched(&queue, &tx.id());
-        let txid = wallet.submit(&tx).await?;
+        let txid = wallet.submit(&tx).await.map_err(crate::Error::wallet)?;
         Ok(Submission { txid, keytags })
     }
 
@@ -351,14 +472,18 @@ where
         &self,
         queue: &mut Queue,
         wallet: &impl Wallet,
-    ) -> anyhow::Result<(
-        cardano_sdk::Transaction<cardano_sdk::transaction::state::ReadyForSigning>,
-        cardano_sdk::VerificationKey,
-    )> {
+    ) -> Result<
+        (
+            cardano_sdk::Transaction<cardano_sdk::transaction::state::ReadyForSigning>,
+            cardano_sdk::VerificationKey,
+        ),
+        crate::Error,
+    > {
         let fuel = wallet
             .utxos(None)
-            .await?
-            .ok_or_else(|| anyhow!("the wallet has nothing to pay with"))?;
+            .await
+            .map_err(crate::Error::wallet)?
+            .ok_or(Error::NoFuel)?;
         // What it puts up against a failing script: enough to cover the fee, which the fee buffer
         // stands in for until the transaction is built.
         let collateral_amount = queue
@@ -369,16 +494,19 @@ where
         let collateral = if queue.picked_wills().is_empty() {
             Utxos::new()
         } else {
-            wallet.collateral(collateral_amount).await?.ok_or_else(|| {
-                anyhow!(
-                    "the wallet has no collateral to put up: it needs ada-only UTxOs worth {collateral_amount} lovelace"
-                )
-            })?
+            wallet
+                .collateral(collateral_amount)
+                .await
+                .map_err(crate::Error::wallet)?
+                .ok_or(Error::NoCollateral {
+                    amount: collateral_amount,
+                })?
         };
         let mut tx = queue.build(&fuel, &collateral)?;
 
         // A witness doesn't change the transaction's id, so every signer signs the same bytes.
-        let (wallet_vk, wallet_signature) = wallet.sign_tx(&tx).await?;
+        let (wallet_vk, wallet_signature) =
+            wallet.sign_tx(&tx).await.map_err(crate::Error::wallet)?;
         tx.add_witness(wallet_vk, wallet_signature);
         Ok((tx, wallet_vk))
     }
@@ -390,15 +518,17 @@ async fn all_utxos_at<Connector: CardanoConnector>(
     connector: &Connector,
     payment_credential: &Credential,
     stake_credential_opt: Option<&Credential>,
-) -> anyhow::Result<impl Iterator<Item = (Input, Output)> + use<Connector>> {
+) -> Result<impl Iterator<Item = (Input, Output)> + use<Connector>, crate::Error> {
     Ok(connector
         .utxos_at(payment_credential, None)
-        .await?
+        .await
+        .map_err(crate::Error::chain)?
         .into_iter()
         .chain(if let Some(stake_credential) = stake_credential_opt {
             connector
                 .utxos_at(payment_credential, Some(stake_credential))
-                .await?
+                .await
+                .map_err(crate::Error::chain)?
         } else {
             BTreeMap::new()
         }))
@@ -506,6 +636,13 @@ mod tests {
         };
         assert_eq!((*intent, stage.as_str()), (Intent::Elapse, "Opened"));
         assert_eq!(
+            err.to_string(),
+            format!(
+                "channel {}: can't elapse: it is Opened; can: add, close",
+                tag_label(&tag(1))
+            )
+        );
+        assert_eq!(
             can,
             &[Can::Add, Can::Close],
             "the adaptor's sub is not ours"
@@ -528,5 +665,33 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, StageError::NoChannel(_)), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod messages {
+    use super::*;
+    use konduit_tx2::fixtures;
+
+    #[test]
+    fn l1_refusals_name_the_channel_by_its_tag() {
+        let keytag = fixtures::channel(1, 0, Stage::Opened(0, vec![])).keytag();
+        let tag = tag_label(&keytag.split().1);
+        assert_eq!(
+            Error::OnChain(keytag.clone()).to_string(),
+            format!("channel {tag} is already on chain")
+        );
+        assert_eq!(
+            Error::NotQueued(keytag).to_string(),
+            format!("nothing queued for channel {tag}")
+        );
+        assert_eq!(
+            Error::NoCollateral { amount: 5 }.to_string(),
+            "the wallet has no collateral: it needs ada-only utxos worth 5 lovelace"
+        );
+        assert_eq!(
+            Error::NothingPickable { kept: vec![] }.to_string(),
+            "nothing queued can go in a tx now"
+        );
     }
 }

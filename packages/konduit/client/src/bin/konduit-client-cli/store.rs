@@ -14,13 +14,16 @@
 //! of CBOR, and the JSON lags the journal until then; [`read`] replays it without writing.
 
 use crate::state::{self, Stored};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, anyhow};
 use minicbor::{Decode, Encode};
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
+
+/// Records one change, durably.
+pub type Append<C> = Box<dyn FnMut(&C) -> Result<(), io::Error>>;
 
 /// Loads the state at `path` (or `init()` if there is none), replaying any
 /// journal over it with `apply`. Returns it, and the function that records
@@ -29,10 +32,10 @@ pub fn open<S, C>(
     path: PathBuf,
     init: impl FnOnce() -> S,
     apply: fn(&mut S, &C),
-) -> Result<(S, impl FnMut(&C) -> Result<()> + 'static)>
+) -> Result<(S, Append<C>), anyhow::Error>
 where
     S: Stored,
-    C: Encode<()> + for<'b> Decode<'b, ()>,
+    C: Encode<()> + for<'b> Decode<'b, ()> + 'static,
 {
     let format = state::Format::of(&path)?;
     ensure_parent(&path)?;
@@ -53,18 +56,22 @@ where
         .append(true)
         .open(&journal_path)
         .with_context(|| format!("opening {}", journal_path.display()))?;
-    let append = move |change: &C| -> Result<()> {
-        let bytes = minicbor::to_vec(change).map_err(|e| anyhow!("{e}"))?;
+    let append = move |change: &C| -> Result<(), io::Error> {
+        let bytes = minicbor::to_vec(change).map_err(|e| io::Error::other(e.to_string()))?;
         journal.write_all(&bytes)?;
         journal.sync_data()?;
         Ok(())
     };
-    Ok((state, append))
+    Ok((state, Box::new(append)))
 }
 
 /// The state at `path` with its journal replayed, as [`open`] would load it, but changing
 /// nothing on disk.
-pub fn read<S, C>(path: &Path, init: impl FnOnce() -> S, apply: fn(&mut S, &C)) -> Result<S>
+pub fn read<S, C>(
+    path: &Path,
+    init: impl FnOnce() -> S,
+    apply: fn(&mut S, &C),
+) -> Result<S, anyhow::Error>
 where
     S: Stored,
     C: for<'b> Decode<'b, ()>,
@@ -87,7 +94,7 @@ fn load<S, C>(
     format: state::Format,
     init: impl FnOnce() -> S,
     apply: fn(&mut S, &C),
-) -> Result<(S, Vec<C>)>
+) -> Result<(S, Vec<C>), anyhow::Error>
 where
     S: Stored,
     C: for<'b> Decode<'b, ()>,
@@ -106,7 +113,7 @@ where
 }
 
 /// A journal is a CBOR sequence: the changes, one after another.
-fn read_journal<C>(path: &Path) -> Result<Vec<C>>
+fn read_journal<C>(path: &Path) -> Result<Vec<C>, anyhow::Error>
 where
     C: for<'b> Decode<'b, ()>,
 {
@@ -133,7 +140,7 @@ where
 }
 
 /// Makes the directory `path` goes in, if it has one and it is missing.
-pub fn ensure_parent(path: &Path) -> Result<()> {
+pub fn ensure_parent(path: &Path) -> Result<(), anyhow::Error> {
     match path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         Some(dir) => fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display())),
         None => Ok(()),
@@ -141,7 +148,7 @@ pub fn ensure_parent(path: &Path) -> Result<()> {
 }
 
 /// Write-then-rename, so a crash leaves the old file or the new, never half.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), anyhow::Error> {
     ensure_parent(path)?;
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, bytes)?;

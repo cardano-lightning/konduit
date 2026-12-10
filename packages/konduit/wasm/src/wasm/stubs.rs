@@ -36,9 +36,10 @@ impl Stubs {
             let mut next = shadow.clone();
             next.apply(change);
             if let Some(f) = hook.borrow().as_ref() {
-                let bytes = minicbor::to_vec(&next).map_err(|e| anyhow!("encode stubs: {e}"))?;
+                let bytes = minicbor::to_vec(&next)
+                    .map_err(|e| std::io::Error::other(format!("encode stubs: {e}")))?;
                 f.call1(&JsValue::NULL, &js_sys::Uint8Array::from(bytes.as_slice()))
-                    .map_err(|e| anyhow!("onChange failed: {e:?}"))?;
+                    .map_err(|e| std::io::Error::other(format!("onChange failed: {e:?}")))?;
             }
             shadow = next;
             Ok(())

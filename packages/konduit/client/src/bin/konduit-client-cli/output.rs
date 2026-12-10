@@ -143,8 +143,35 @@ const ADA: &[&str] = &[
 /// list items behind `- `.
 pub fn text(v: &Value) -> String {
     let mut out = String::new();
-    walk(&mut out, v, 0, now_ms());
+    walk(&mut out, &steps_lowercase(v.clone()), 0, now_ms());
     out
+}
+
+/// Every `can` list's steps by their lowercase names (`elapse`), as the CLI names them; json
+/// keeps the variant names.
+fn steps_lowercase(v: Value) -> Value {
+    let step = |item: Value| match item {
+        Value::String(s) => Value::String(s.to_lowercase()),
+        Value::Object(o) if o.len() == 1 => {
+            Value::Object(o.into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect())
+        }
+        other => other,
+    };
+    match v {
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(k, v)| match (k.as_str(), v) {
+                    ("can", Value::Array(items)) => {
+                        (k, Value::Array(items.into_iter().map(step).collect()))
+                    }
+                    (_, v) => (k, steps_lowercase(v)),
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(steps_lowercase).collect()),
+        other => other,
+    }
 }
 
 fn walk(out: &mut String, v: &Value, indent: usize, now: u64) {
@@ -457,8 +484,8 @@ mod tests {
             let v = readable(serde_json::json!({ "can": can }));
             let text = text(&v);
             let lines: Vec<&str> = text.lines().collect();
-            assert_eq!(lines[..3], ["can:", "  - Close", "  - End"]);
-            assert_eq!(lines[3], "  - Expire:");
+            assert_eq!(lines[..3], ["can:", "  - close", "  - end"]);
+            assert_eq!(lines[3], "  - expire:");
             assert!(
                 lines[4].starts_with("      after: 2025-12-08 10:33"),
                 "{text}"

@@ -10,22 +10,21 @@
 //! several keys.
 
 use crate::{
+    Error,
     adaptor::Error as AdaptorError,
-    cause::Cause,
     config::{Config, NoAdaptor},
     confirm::{self, Confirm, Offer},
-    core::{Hash, Keytag},
+    core::{Hash, Keytag, Lock},
     io::{Io, staged_url},
     l1::{self, Intent, OpenIntent},
     l2,
-    pay::{LockUsed, Paid, Payment},
+    pay::{self, LockUsed, Paid, Payment},
     policy::Consent,
     resolve::{self, Candidate, ChannelSel, Known},
     state::State,
     status::{self, Status},
     view::{ChannelRef, Entry, QueueView, Step, Submitted, Unqueued},
 };
-use anyhow::bail;
 use cardano_connector::CardanoConnector;
 use cardano_wallet::Wallet;
 use http_client::Transport;
@@ -53,7 +52,6 @@ where
     C: CardanoConnector,
     W: Wallet,
     T: Transport,
-    T::Error: Into<anyhow::Error>,
     A: Confirm,
 {
     /// The channel `keytag`, as a person names it.
@@ -120,20 +118,24 @@ where
         if let Some(payer) = &io.wallet {
             match payer.change_address().await {
                 Ok(address) => wallet.address = Some(address.to_string()),
-                Err(e) => wallet.error = Some(Cause(e.into()).to_string()),
+                Err(e) => wallet.error = Some(Error::wallet(e).to_string()),
             }
             match payer.utxos(None).await {
                 Ok(utxos) => {
                     let utxos = utxos.unwrap_or_default();
                     wallet.lovelace = Some(utxos.values().map(|o| o.value().lovelace()).sum());
                 }
-                Err(e) => wallet.error = Some(Cause(e.into()).to_string()),
+                Err(e) => wallet.error = Some(Error::wallet(e).to_string()),
             }
         }
         // Every named adaptor, asked afresh: which answer is part of the report.
         let mut adaptors = BTreeMap::new();
         for (name, url) in &config.adaptors {
-            let error = io.sync_info(config, state, name).await.err().map(why);
+            let error = io
+                .sync_info(config, state, name)
+                .await
+                .err()
+                .map(|e| why(&e));
             let adaptor = status::Adaptor {
                 url: url.clone(),
                 reachable: error.is_none(),
@@ -150,7 +152,7 @@ where
             }
             .await
         {
-            l1_error = Some(Cause(e).to_string());
+            l1_error = Some(e.to_string());
         }
 
         let mut channels = Vec::new();
@@ -163,11 +165,11 @@ where
                 Ok(name) if !adaptors[&name].reachable => status::L2Status::AdaptorUnreachable,
                 Ok(_) => match io.squash_status(config, state, &keytag).await {
                     Ok(_) => status::L2Status::Fetched,
-                    Err(e) => match AdaptorError::of(&e) {
+                    Err(e) => match e.adaptor() {
                         Some(AdaptorError::NoChannel) => status::L2Status::NotSeen,
                         Some(AdaptorError::NoReceipt) => status::L2Status::NoSquash,
                         _ => {
-                            l2_error = Some(Cause(e).to_string());
+                            l2_error = Some(why(&e));
                             status::L2Status::Failed
                         }
                     },
@@ -225,7 +227,7 @@ where
     }
 
     /// Asks the named adaptor who it is and on what terms, and remembers the answer.
-    pub async fn sync_info(&mut self, name: &str) -> anyhow::Result<info::Response> {
+    pub async fn sync_info(&mut self, name: &str) -> Result<info::Response, Error> {
         let Ctx { config, state, io } = self;
         io.sync_info(config, state, name).await
     }
@@ -235,7 +237,7 @@ where
     /// Scans the chain for our channels (those of any key on the keyring), overwriting their
     /// snapshots, and asks every named adaptor not heard from yet who it is (so each channel's
     /// adaptor can be told by its key). One that can't be reached is left for `status` to tell.
-    pub async fn sync_l1(&mut self) -> anyhow::Result<()> {
+    pub async fn sync_l1(&mut self) -> Result<(), Error> {
         let Ctx { config, state, io } = self;
         io.sync_l1(config, state).await
     }
@@ -243,7 +245,7 @@ where
     // ---- l1 queue ---------------------------------------------------------
 
     /// As [`Self::queue_view`], after settling what the chain now shows landed.
-    pub async fn sync_queue(&mut self) -> anyhow::Result<QueueView> {
+    pub async fn sync_queue(&mut self) -> Result<QueueView, Error> {
         let Ctx { config, state, io } = self;
         let url = crate::io::staged_url(config, state);
         io.queue(config, state, url.as_deref()).await?;
@@ -257,10 +259,10 @@ where
         name: &str,
         keytag: &Keytag,
         amount: u64,
-    ) -> anyhow::Result<Entry> {
+    ) -> Result<Entry, Error> {
         let Ctx { config, state, io } = self;
         if state.cache.snapshot(keytag).is_some() {
-            bail!("channel {keytag} is already on chain");
+            return Err(l1::Error::OnChain(keytag.clone()).into());
         }
         let info = io.sync_info(config, state, name).await?;
         let url = config.url(name)?;
@@ -274,7 +276,7 @@ where
         };
         let mut queue = io.queue(config, state, Some(&url)).await?;
         if queue.opens().contains_key(keytag) {
-            bail!("channel {keytag} is already queued to open");
+            return Err(l1::Error::QueuedToOpen(keytag.clone()).into());
         }
         l1::stage(&mut queue, &key, vec![open], &BTreeMap::new())?;
         state.queue = queue.save();
@@ -287,7 +289,7 @@ where
     /// Queues `intent` on our channel `keytag`, if the chain shows a stage that can take it
     /// (a time bound waits for the pick). Replaces a step queued for it before. Signs and
     /// submits nothing.
-    pub async fn queue_step(&mut self, keytag: &Keytag, intent: Intent) -> anyhow::Result<Entry> {
+    pub async fn queue_step(&mut self, keytag: &Keytag, intent: Intent) -> Result<Entry, Error> {
         let Ctx { config, state, io } = self;
         let (key, tag) = keytag.split();
         let url = config.url_of(&state.cache, keytag);
@@ -301,7 +303,7 @@ where
     }
 
     /// Drops from the queue, as `which` says; what went. Reads no chain.
-    pub fn unqueue(&mut self, which: Unqueue) -> anyhow::Result<Unqueued> {
+    pub fn unqueue(&mut self, which: Unqueue) -> Result<Unqueued, Error> {
         let Ctx { config, state, .. } = self;
         let mut out = Unqueued::default();
         match which {
@@ -312,14 +314,14 @@ where
             }
             Unqueue::Tx(txid) => {
                 if state.queue.in_flight.remove(&txid).is_none() {
-                    bail!("no tx {txid} is in flight");
+                    return Err(l1::Error::NotInFlight(txid).into());
                 }
                 out.forgot.push(txid.to_string());
             }
             Unqueue::Channel(keytag) => {
                 let only = state.queue.staged.take_channel(&keytag);
                 if only.is_empty() {
-                    bail!("nothing queued for channel {keytag}");
+                    return Err(l1::Error::NotQueued(keytag).into());
                 }
                 out.dropped = config.entries(&state.cache, &only);
             }
@@ -330,7 +332,7 @@ where
     /// Picks what's queued into a tx, as of now; shows it (what goes in, what stays queued and
     /// why) to be confirmed; then builds, signs and submits it. Fails if nothing can go in. It
     /// stays in flight until a look at the chain shows it landed.
-    pub async fn submit(&mut self) -> anyhow::Result<Submitted> {
+    pub async fn submit(&mut self) -> Result<Submitted, Error> {
         let Ctx { config, state, io } = self;
         let (queue, preview) = io.pick(config, state).await?;
         confirm::agree(&io.confirm, false, Offer::Submit(&preview)).await?;
@@ -341,7 +343,7 @@ where
 
     /// The name of the adaptor serving `keytag`. If what's cached doesn't tell one adaptor,
     /// the named adaptors not heard from yet are asked first.
-    pub async fn serving(&mut self, keytag: &Keytag) -> anyhow::Result<String> {
+    pub async fn serving(&mut self, keytag: &Keytag) -> Result<String, Error> {
         let Ctx { config, state, io } = self;
         io.serving(config, state, keytag).await
     }
@@ -349,14 +351,14 @@ where
     /// Where the inbound leg stands: what the adaptor expects signed next, and the unlocked
     /// cheques a pending payment has resolved into. Signs nothing; what it shows held is
     /// recorded in the snapshot.
-    pub async fn squash_status(&mut self, keytag: &Keytag) -> anyhow::Result<squash::Response> {
+    pub async fn squash_status(&mut self, keytag: &Keytag) -> Result<squash::Response, Error> {
         let Ctx { config, state, io } = self;
         io.squash_status(config, state, keytag).await
     }
 
     /// Squashes, sending the null squash first: signs what the adaptor proposes if the policy or
     /// the user agrees ([`Io::squash`]).
-    pub async fn squash(&mut self, keytag: &Keytag) -> anyhow::Result<l2::SquashOutcome> {
+    pub async fn squash(&mut self, keytag: &Keytag) -> Result<l2::SquashOutcome, Error> {
         let Ctx { config, state, io } = self;
         io.squash(config, state, keytag, true).await
     }
@@ -366,18 +368,13 @@ where
     /// saying so); quotes; goes ahead if the policy or the user agrees; checks the invoice
     /// hasn't run out meanwhile; commits; then squashes, which may fail without undoing the
     /// payment (`squash_error`).
-    pub async fn pay(&mut self, keytag: &Keytag, payment: Payment) -> anyhow::Result<Paid> {
+    pub async fn pay(&mut self, keytag: &Keytag, payment: Payment) -> Result<Paid, Error> {
         let Ctx { config, state, io } = self;
-        if let Some(stub) = state.lock_used(keytag, &payment.lock) {
-            return Err(LockUsed {
-                on: config.channel_ref(&state.cache, &stub.keytag, None).tag,
-                index: stub.index,
-                squashed: state.is_squashed(&stub.keytag, stub.index),
-            }
-            .into());
-        }
+        lock_free(config, state, keytag, &payment.lock)?;
         if config.policy.squash == Consent::Auto {
             io.squash(config, state, keytag, true).await?;
+            // The squash may show the lock paid: a commit that timed out went through.
+            lock_free(config, state, keytag, &payment.lock)?;
         }
         let quote = io
             .quote(
@@ -398,7 +395,7 @@ where
         let accepted = config.policy.pay(&quote) == Consent::Auto;
         confirm::agree(&io.confirm, accepted, offer).await?;
         if payment.expires.is_some_and(|at| at <= l2::now()) {
-            bail!("invoice has expired");
+            return Err(pay::Error::Expired.into());
         }
         let outcome = io
             .commit(
@@ -414,13 +411,7 @@ where
         // The cheque is out: a squash that fails now doesn't undo that, so it is reported.
         let (squash, squash_error) = match io.squash(config, state, keytag, false).await {
             Ok(squash) => (Some(squash), None),
-            Err(e) => (
-                None,
-                Some(match AdaptorError::of(&e) {
-                    Some(error) => error.to_string(),
-                    None => format!("{e:#}"),
-                }),
-            ),
+            Err(e) => (None, Some(why(&e))),
         };
         Ok(Paid {
             channel: config.channel_ref(&state.cache, keytag, None),
@@ -433,12 +424,29 @@ where
     }
 }
 
-/// What a failure asking an adaptor says: the adaptor's, if it was the adaptor's, else as it came.
-fn why(e: anyhow::Error) -> String {
-    match AdaptorError::of(&e) {
-        Some(error) => error.to_string(),
-        None => Cause(e).to_string(),
+/// Refused ([`LockUsed`]) if a live cheque already has `lock` ([`State::lock_used`]).
+fn lock_free(
+    config: &Config,
+    state: &State,
+    keytag: &Keytag,
+    lock: &Lock,
+) -> Result<(), pay::Error> {
+    match state.lock_used(keytag, lock) {
+        Some(stub) => Err(LockUsed {
+            on: config.channel_ref(&state.cache, &stub.keytag, None).tag,
+            index: stub.index,
+            squashed: state.is_squashed(&stub.keytag, stub.index),
+        }
+        .into()),
+        None => Ok(()),
     }
+}
+
+/// What a failure says where the report already names the adaptor: what it answered, if it
+/// answered, else the whole error.
+fn why(e: &Error) -> String {
+    e.adaptor()
+        .map_or_else(|| e.to_string(), ToString::to_string)
 }
 
 #[cfg(test)]
@@ -500,7 +508,7 @@ mod tests {
         }
 
         async fn submit(&self, _: &Transaction<state::ReadyForSigning>) -> anyhow::Result<()> {
-            bail!("these tests submit nothing")
+            anyhow::bail!("these tests submit nothing")
         }
     }
 
@@ -767,7 +775,7 @@ mod tests {
 
         // An opened channel can't elapse: refused, typed, with what it can do.
         let err = ctx.queue_step(&keytag(), Intent::Elapse).await.unwrap_err();
-        let Some(l1::StageError::Refused { stage, .. }) = err.downcast_ref() else {
+        let Error::Stage(l1::StageError::Refused { stage, .. }) = &err else {
             panic!("{err:#}");
         };
         assert_eq!(stage, "Opened");
@@ -973,7 +981,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        let Some(AdaptorError::Refused(error)) = AdaptorError::of(&e) else {
+        let Some(AdaptorError::Refused(error)) = e.adaptor() else {
             panic!("{e:#}")
         };
         assert_eq!(error.slug, "unroutable");
@@ -1007,6 +1015,85 @@ mod tests {
                     slug: "unroutable".into(),
                 },
             ]
+        );
+    }
+
+    /// F7: a commit timed out but went through. Paying the invoice again, the squash before
+    /// the quote shows it paid: refused as paid, not as a lock committed elsewhere.
+    #[tokio::test]
+    async fn paying_again_after_a_squash_shows_it_paid() {
+        let (mut ctx, chain, fake) = ctx();
+        ctx.config.policy.squash = Consent::Auto;
+        on_chain(&chain, 7, 10_000_000);
+        ctx.sync_l1().await.unwrap();
+        let lock = Lock([5; 32]);
+        ctx.state.stubs.record(
+            lock,
+            Stub {
+                keytag: keytag(),
+                index: 1,
+                timeout: l2::now().saturating_add(Duration::from_secs(3600)),
+            },
+        );
+        // The adaptor holds our squash at index 1: the timed-out cheque, squashed.
+        fake.squashes
+            .lock()
+            .unwrap()
+            .push_back(squash::Response::Incomplete(SquashProposal {
+                proposal: body(1_000, 1),
+                current: signed(body(1_000, 1)),
+                unlockeds: vec![],
+                lockeds: vec![],
+            }));
+        let payment = Payment {
+            ask: crate::pay::Ask::Bln {
+                invoice_msat: 1_000,
+                amount: 1_000,
+            },
+            rail: "konduit",
+            amount: 1_000,
+            lock,
+            quote: vec![],
+            commit: vec![],
+            expires: None,
+        };
+        let e = ctx.pay(&keytag(), payment).await.unwrap_err();
+        let Error::Pay(pay::Error::LockUsed(used)) = &e else {
+            panic!("{e}");
+        };
+        assert_eq!((used.index, used.squashed), (1, true));
+        assert!(fake.quotes.lock().unwrap().is_empty(), "nothing quoted");
+    }
+
+    /// F3: an elapse queued before a tx can take it is refused saying from when it can.
+    #[tokio::test]
+    async fn an_elapse_too_early_says_from_when() {
+        let (mut ctx, chain, _) = ctx();
+        // Closed, its period up 5 s ago: inside the tx's validity window, so not yet.
+        let elapse_at = l2::now().saturating_sub(Duration::from_secs(5));
+        let channel = fixtures::channel(1, 10_000_000, Stage::Closed(0, vec![], elapse_at));
+        chain.set(BTreeMap::from([(
+            fixtures::input(7, 0),
+            fixtures::output(&channel),
+        )]));
+        ctx.sync_l1().await.unwrap();
+        ctx.queue_step(&keytag(), Intent::Elapse).await.unwrap();
+        let e = ctx.submit().await.unwrap_err();
+        let Error::L1(l1::Error::TooEarly { step, from, .. }) = &e else {
+            panic!("{e}");
+        };
+        assert_eq!(*step, "elapse");
+        let window = ctx.config.l1_tuning.window;
+        assert_eq!(
+            *from,
+            elapse_at
+                .saturating_add(window)
+                .saturating_add(Duration::from_millis(1))
+        );
+        let tag = crate::view::tag_label(&keytag().split().1);
+        assert_eq!(
+            e.to_string(),
+            format!("channel {tag}: too early to elapse: from {from}")
         );
     }
 
@@ -1044,7 +1131,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(l2::is_no_receipt(&e), "{e:#}");
+        assert!(matches!(e.adaptor(), Some(AdaptorError::NoReceipt)), "{e}");
         assert!(ctx.state.history.drain().is_empty());
 
         // Sent: accepted, as a squash at 0, 0, and logged so.

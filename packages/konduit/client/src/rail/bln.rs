@@ -9,23 +9,19 @@ pub use bln_dto::QuoteInstruction;
 pub const RAIL: &str = bln_rail::Bln::NAME;
 
 /// Encodes the invoice that the BLN rail will quote against.
-pub fn quote_instruction(invoice: String) -> anyhow::Result<Vec<u8>> {
-    serde_json::to_vec(&QuoteInstruction { invoice }).map_err(anyhow::Error::from)
+pub fn quote_instruction(invoice: String) -> Vec<u8> {
+    serde_json::to_vec(&QuoteInstruction { invoice }).expect("a string always encodes as json")
 }
 
 /// Encodes the invoice that the BLN rail will pay.
-pub fn commit_instruction(invoice: String) -> anyhow::Result<Vec<u8>> {
-    serde_json::to_vec(&CommitInstruction { invoice }).map_err(anyhow::Error::from)
+pub fn commit_instruction(invoice: String) -> Vec<u8> {
+    serde_json::to_vec(&CommitInstruction { invoice }).expect("a string always encodes as json")
 }
 
 /// Paying the BOLT11 invoice `text` (parsed: `invoice`) for `amount` lovelace. Its expiry is the
 /// adaptor's to check: it says only by when a payment must start.
-pub fn payment(
-    text: &str,
-    invoice: &bln_sdk::types::Invoice,
-    amount: u64,
-) -> anyhow::Result<Payment> {
-    Ok(Payment {
+pub fn payment(text: &str, invoice: &bln_sdk::types::Invoice, amount: u64) -> Payment {
+    Payment {
         ask: Ask::Bln {
             invoice_msat: invoice.amount_msat,
             amount,
@@ -33,8 +29,8 @@ pub fn payment(
         rail: RAIL,
         amount,
         lock: konduit_core::Lock(invoice.payment_hash),
-        quote: quote_instruction(text.to_string())?,
-        commit: commit_instruction(text.to_string())?,
+        quote: quote_instruction(text.to_string()),
+        commit: commit_instruction(text.to_string()),
         expires: None,
-    })
+    }
 }

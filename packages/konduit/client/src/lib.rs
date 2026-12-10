@@ -1,6 +1,7 @@
 pub mod cache;
-pub mod cause;
 pub mod config;
+mod error;
+pub use error::Error;
 pub mod confirm;
 pub mod ctx;
 pub mod history;

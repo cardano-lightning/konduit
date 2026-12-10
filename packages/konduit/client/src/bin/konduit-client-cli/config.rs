@@ -129,7 +129,7 @@ impl Config {
                 .map(|f| f.display().to_string())
                 .collect::<Vec<_>>()
                 .join(", "),
-            cause: crate::errors::Cause(anyhow::Error::from(e)),
+            why: format!("{:#}", anyhow::Error::from(e)),
         })
     }
 
