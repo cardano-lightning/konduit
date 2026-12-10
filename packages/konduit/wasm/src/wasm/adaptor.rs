@@ -9,7 +9,7 @@ wasm_proxy! {
 #[wasm_bindgen]
 impl Adaptor {
     #[wasm_bindgen(js_name = "new")]
-    pub async fn _wasm_new(url: &str) -> wasm::Result<Self> {
+    pub async fn _wasm_new(url: &str) -> Result<Self, wasm::Error> {
         Ok(Self(crate::Adaptor::new(new_http_client(url), None).await?))
     }
 }

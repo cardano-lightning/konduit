@@ -1,11 +1,10 @@
 use crate::{
     Adaptor, Connector, core, l1, l2,
     wasm::{
-        self, AdaptorInfo, ChannelOutput, Hash32, Invoice, Lock, NetworkId, Quote, ShelleyAddress,
-        SigningKey, Stubs, Tag, Wallet,
+        self, AdaptorInfo, ChannelOutput, Hash32, Invoice, Lock, NetworkId, Quote, Reason,
+        ShelleyAddress, SigningKey, Stubs, Tag, Wallet,
     },
 };
-use anyhow::anyhow;
 use konduit_rail::RESERVED_NAME;
 use std::{rc::Rc, sync::Arc};
 use wasm_bindgen::prelude::*;
@@ -31,32 +30,40 @@ pub struct Konduit {
     // Rudimentary wallet holding the consumer's credentials.
     wallet: Wallet,
 
-    // Connection to a connector, as a result since it could initially be missing.
-    connector: wasm::Result<Rc<Connector>>,
+    // Connection to a connector: none until one is set.
+    connector: Option<Rc<Connector>>,
 
-    // Connection to an adaptor, as a result since it could initially be missing.
-    adaptor: wasm::Result<Adaptor>,
+    // Connection to an adaptor: none until one is set.
+    adaptor: Option<Adaptor>,
 }
 
 impl Konduit {
-    fn l1_client(&self) -> wasm::Result<l1::Client<'_>> {
-        Ok(l1::Client::new(self.connector.as_ref()?))
+    fn connector_ref(&self) -> Result<&Rc<Connector>, Reason> {
+        self.connector.as_ref().ok_or(Reason::NoConnector)
+    }
+
+    fn adaptor_ref(&self) -> Result<&Adaptor, Reason> {
+        self.adaptor.as_ref().ok_or(Reason::NoAdaptor)
+    }
+
+    fn l1_client(&self) -> Result<l1::Client<'_>, wasm::Error> {
+        Ok(l1::Client::new(self.connector_ref()?))
     }
 
     /// The wallet paying for L1 transactions: for now, the consumer's own key.
     // `Embedded` wants an `Arc`; wasm is single-threaded, so wrapping the `Rc` is harmless.
     #[allow(clippy::arc_with_non_send_sync)]
-    fn fee_wallet(&self) -> wasm::Result<cardano_wallet::Embedded<Rc<Connector>>> {
+    fn fee_wallet(&self) -> Result<cardano_wallet::Embedded<Rc<Connector>>, wasm::Error> {
         Ok(cardano_wallet::Embedded::with_key(
-            Arc::new(self.connector.clone()?),
+            Arc::new(self.connector_ref()?.clone()),
             self.wallet.signing_key().clone(),
             self.wallet.stake_credential(),
         ))
     }
 
-    fn l2_client(&self) -> wasm::Result<l2::Client<'_>> {
+    fn l2_client(&self) -> Result<l2::Client<'_>, wasm::Error> {
         Ok(l2::Client::new(
-            self.adaptor.as_ref()?,
+            self.adaptor_ref()?,
             self.wallet.signing_key(),
         ))
     }
@@ -67,7 +74,7 @@ impl Konduit {
         _tag: &core::Tag, // FIXME : Why is this part of the signature
         squash_status: core::squash::Response,
         stubs: &mut Stubs,
-    ) -> wasm::Result<SyncStatus> {
+    ) -> Result<SyncStatus, wasm::Error> {
         let mut sync_status = SyncStatus {
             owed: 0,
             squashed: client
@@ -88,10 +95,7 @@ impl Konduit {
             // unlocked cheques to be present in the receipt. If it's the case, then the
             // adaptor is doing something odd and we should abort.
             if receipt.unlockeds().next().is_some() {
-                return Err(anyhow!(
-                    "found unlocked cheques even after squashing; adaptor is onto something..."
-                )
-                .into());
+                return Err(Reason::UnlockedAfterSquash.into());
             }
 
             receipt.owed()
@@ -127,8 +131,8 @@ impl Konduit {
             network_id: *network_id,
             script_deployment_address: script_deployment_address.clone(),
             wallet: Wallet::new((*network_id).into(), signing_key.into()),
-            connector: Err(anyhow!("no available connector").into()),
-            adaptor: Err(anyhow!("no available adaptor").into()),
+            connector: None,
+            adaptor: None,
         }
     }
 
@@ -150,14 +154,14 @@ impl Konduit {
 impl Konduit {
     /// Get a reference to the connector.
     #[wasm_bindgen(getter, js_name = "connector")]
-    pub fn connector(&self) -> wasm::Result<wasm::Connector> {
-        self.connector.clone().map(Into::into)
+    pub fn connector(&self) -> Result<wasm::Connector, wasm::Error> {
+        Ok(self.connector_ref()?.clone().into())
     }
 
     /// Configure or reconfigure the associated connector for the instance.
     #[wasm_bindgen(setter, js_name = "connector")]
     pub fn set_connector(&mut self, connector: wasm::Connector) {
-        self.connector = Ok(connector.into());
+        self.connector = Some(connector.into());
     }
 }
 
@@ -167,8 +171,8 @@ impl Konduit {
     /// Configure an (unauthenticated) adaptor, without a defined tag yet. Suitable to get the
     /// adaptor info and other non-authenticated operations.
     #[wasm_bindgen(getter, js_name = "adaptorInfo")]
-    pub fn adaptor_info(&self) -> wasm::Result<AdaptorInfo> {
-        let ir = core::info::Response::<()>::from(self.adaptor.as_ref()?.info().clone());
+    pub fn adaptor_info(&self) -> Result<AdaptorInfo, wasm::Error> {
+        let ir = core::info::Response::<()>::from(self.adaptor_ref()?.info().clone());
         Ok(ir.into())
     }
 
@@ -176,17 +180,20 @@ impl Konduit {
     /// adaptor info and other non-authenticated operations.
     #[wasm_bindgen(setter, js_name = "adaptor")]
     pub fn set_adaptor(&mut self, adaptor: wasm::Adaptor) {
-        self.adaptor = Ok(adaptor.into());
+        self.adaptor = Some(adaptor.into());
     }
 
     /// Recover a previously known tag, if any.
     #[wasm_bindgen(js_name = "setChannelTag")]
-    pub fn set_channel_tag(&mut self, tag: &Tag) -> wasm::Result<()> {
-        if self.adaptor.as_ref()?.tag() != Some(tag) {
+    pub fn set_channel_tag(&mut self, tag: &Tag) -> Result<(), wasm::Error> {
+        if self.adaptor_ref()?.tag() != Some(tag) {
             let tag: core::Tag = tag.clone().into();
             let verification_key = core::to_verifying_key(self.wallet.verification_key());
             let keytag = core::Keytag::new(&verification_key, &tag);
-            self.adaptor.as_mut()?.set_keytag(Some(&keytag));
+            self.adaptor
+                .as_mut()
+                .ok_or(Reason::NoAdaptor)?
+                .set_keytag(Some(&keytag));
         }
 
         Ok(())
@@ -194,8 +201,11 @@ impl Konduit {
 
     /// Remove any existing channel tag
     #[wasm_bindgen(js_name = "resetChannelTag")]
-    pub fn reset_channel_tag(&mut self) -> wasm::Result<()> {
-        self.adaptor.as_mut()?.set_keytag(None);
+    pub fn reset_channel_tag(&mut self) -> Result<(), wasm::Error> {
+        self.adaptor
+            .as_mut()
+            .ok_or(Reason::NoAdaptor)?
+            .set_keytag(None);
         Ok(())
     }
 
@@ -205,7 +215,7 @@ impl Konduit {
     /// reserved name and with no instruction. Paying onward through a
     /// rail means naming one, which this api does not yet do.
     #[wasm_bindgen(js_name = "getQuoteFor")]
-    pub async fn get_quote_for(&self, invoice: &Invoice) -> wasm::Result<Quote> {
+    pub async fn get_quote_for(&self, invoice: &Invoice) -> Result<Quote, wasm::Error> {
         Ok(self
             .l2_client()?
             .quote(RESERVED_NAME, invoice.amount, Vec::new())
@@ -219,7 +229,7 @@ impl Konduit {
 impl Konduit {
     /// Find channels that belongs to "us"
     #[wasm_bindgen(js_name = "channels")]
-    pub async fn channels(&self) -> wasm::Result<Vec<ChannelOutput>> {
+    pub async fn channels(&self) -> Result<Vec<ChannelOutput>, wasm::Error> {
         let stake_credential: Option<core::Credential> = self.wallet.stake_credential();
         let own = core::to_verifying_key(self.wallet.verification_key());
         Ok(self
@@ -232,12 +242,12 @@ impl Konduit {
 
     /// Open a channel with the given tag and initial deposit.
     #[wasm_bindgen(js_name = "openChannel")]
-    pub async fn open_channel(&self, tag: &Tag, amount: u64) -> wasm::Result<Hash32> {
+    pub async fn open_channel(&self, tag: &Tag, amount: u64) -> Result<Hash32, wasm::Error> {
         let tag: core::Tag = tag.clone().into();
 
         tracing::debug!(%tag, "l1.open");
 
-        let adaptor = self.adaptor.as_ref()?;
+        let adaptor = self.adaptor_ref()?;
         let adaptor_key = adaptor.info().channel_parameters.adaptor_key;
         let close_period = adaptor.info().channel_parameters.close_period;
 
@@ -267,16 +277,8 @@ impl Konduit {
 
     /// Add funds to an existing channel.
     #[wasm_bindgen(js_name = "addToChannel")]
-    pub async fn add_to_channel(&self, amount: u64) -> wasm::Result<Hash32> {
-        let tag: core::Tag = self
-            .adaptor
-            .as_ref()?
-            .tag()
-            .ok_or::<wasm::Error>(
-                anyhow!("add_to_channel: no tag set: attempting to add to non-existing channel?")
-                    .into(),
-            )?
-            .clone();
+    pub async fn add_to_channel(&self, amount: u64) -> Result<Hash32, wasm::Error> {
+        let tag: core::Tag = self.adaptor_ref()?.tag().ok_or(Reason::NoTag)?.clone();
 
         let add_tx: Hash32 = self
             .l1_client()?
@@ -297,8 +299,8 @@ impl Konduit {
 
     /// Synchronize the channel with the adaptor.
     #[wasm_bindgen(js_name = "syncChannel")]
-    pub async fn sync_channel(&self, stubs: &mut Stubs) -> wasm::Result<SyncStatus> {
-        if let Some(tag) = self.adaptor.as_ref()?.tag() {
+    pub async fn sync_channel(&self, stubs: &mut Stubs) -> Result<SyncStatus, wasm::Error> {
+        if let Some(tag) = self.adaptor_ref()?.tag() {
             tracing::debug!(%tag, "l2.sync");
             let client = self.l2_client()?;
             let squash_status = client.squash(core::SquashBody::default()).await?;
@@ -316,15 +318,14 @@ impl Konduit {
         invoice: &Invoice,
         quote: &Quote,
         stubs: &mut Stubs,
-    ) -> wasm::Result<SyncStatus> {
-        if let Some(tag) = self.adaptor.as_ref()?.tag() {
+    ) -> Result<SyncStatus, wasm::Error> {
+        if let Some(tag) = self.adaptor_ref()?.tag() {
             tracing::debug!(%tag, "l2.pay");
             let client = self.l2_client()?;
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(anyhow::Error::from)?;
-            if invoice.timeout.as_millis() <= now.as_millis() {
-                return Err(anyhow!("CLN invoice has expired").into());
+            if invoice.timeout.as_millis() <= get_current_time().as_millis() {
+                return Err(
+                    konduit_client::Error::from(konduit_client::pay::Error::Expired).into(),
+                );
             }
             let outcome = client
                 .commit(
@@ -342,22 +343,14 @@ impl Konduit {
             let squash_status = client.squash_status().await?;
             self.squash(client, tag, squash_status, stubs).await
         } else {
-            Err(anyhow!("pay: no tag set; is the channel open?").into())
+            Err(Reason::NoTag.into())
         }
     }
 
     /// Close the currently active channel, if any.
     #[wasm_bindgen(js_name = "closeChannel")]
-    pub async fn close_channel(&self) -> wasm::Result<Hash32> {
-        let tag: core::Tag = self
-            .adaptor
-            .as_ref()?
-            .tag()
-            .ok_or::<wasm::Error>(
-                anyhow!("close_channel: no tag set: attempting to close non-existing channel?")
-                    .into(),
-            )?
-            .clone();
+    pub async fn close_channel(&self) -> Result<Hash32, wasm::Error> {
+        let tag: core::Tag = self.adaptor_ref()?.tag().ok_or(Reason::NoTag)?.clone();
 
         let close_tx: Hash32 = self
             .l1_client()?

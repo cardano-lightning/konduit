@@ -3,7 +3,6 @@ use crate::{
     wasm::{Hash32, InputSummary, OutputSummary},
     wasm_proxy,
 };
-use anyhow::anyhow;
 use core::cbor::{FromCbor, ToCbor};
 use wasm_bindgen::{JsValue, prelude::*};
 
@@ -68,11 +67,10 @@ impl TransactionSummary {
     }
 
     #[wasm_bindgen(js_name = "deserialise")]
-    pub fn _wasm_deserialise(s: &str) -> wasm::Result<Self> {
-        let bytes = hex::decode(s).map_err(|e| anyhow!("invalid hex: {e}"))?;
-        Ok(Self(
-            core::TransactionSummary::from_cbor(&bytes)
-                .map_err(|e| anyhow!("invalid bytes: {e}"))?,
-        ))
+    pub fn _wasm_deserialise(s: &str) -> Result<Self, wasm::Error> {
+        let bytes = hex::decode(s).map_err(|e| wasm::Reason::invalid("transaction summary", e))?;
+        Ok(Self(core::TransactionSummary::from_cbor(&bytes).map_err(
+            |e| wasm::Reason::invalid("transaction summary", e),
+        )?))
     }
 }

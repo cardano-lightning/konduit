@@ -1,5 +1,4 @@
 use crate::wasm::{self, Lock};
-use anyhow::anyhow;
 use konduit_client::stubs::{self, Save, StubChange};
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::prelude::*;
@@ -77,8 +76,8 @@ impl Stubs {
     }
 
     #[wasm_bindgen(js_name = "fromBytes")]
-    pub fn _wasm_from_bytes(bytes: &[u8]) -> wasm::Result<Stubs> {
-        let stubs = minicbor::decode(bytes).map_err(|e| anyhow!("failed to decode Stubs: {e}"))?;
+    pub fn _wasm_from_bytes(bytes: &[u8]) -> Result<Stubs, wasm::Error> {
+        let stubs = minicbor::decode(bytes).map_err(|e| wasm::Reason::invalid("stubs", e))?;
         Ok(Self::new(stubs))
     }
 
@@ -89,9 +88,8 @@ impl Stubs {
     }
 
     #[wasm_bindgen(js_name = "deserialize")]
-    pub fn _wasm_deserialize(value: &str) -> wasm::Result<Self> {
-        let stubs = serde_json::from_str(value)
-            .map_err(|e| anyhow!("failed to deserialize Stubs from JSON: {e}"))?;
+    pub fn _wasm_deserialize(value: &str) -> Result<Self, wasm::Error> {
+        let stubs = serde_json::from_str(value).map_err(|e| wasm::Reason::invalid("stubs", e))?;
         Ok(Self::new(stubs))
     }
 }

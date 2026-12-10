@@ -16,8 +16,10 @@ impl SigningKey {
     }
 
     #[wasm_bindgen(js_name = "tryParse")]
-    pub fn _wasm_parse(value: &str) -> wasm::Result<Self> {
-        Ok(core::SigningKey::from_str(value)?.into())
+    pub fn _wasm_parse(value: &str) -> Result<Self, wasm::Error> {
+        Ok(core::SigningKey::from_str(value)
+            .map_err(|e| wasm::Reason::invalid("signing key", e))?
+            .into())
     }
 
     #[wasm_bindgen(js_name = "toString")]

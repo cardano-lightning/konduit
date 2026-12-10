@@ -1,5 +1,4 @@
 use crate::{core, wasm, wasm_proxy};
-use anyhow::anyhow;
 use std::str::FromStr;
 use wasm_bindgen::prelude::*;
 
@@ -12,8 +11,10 @@ wasm_proxy! {
 #[wasm_bindgen]
 impl Tag {
     #[wasm_bindgen(js_name = "tryParse")]
-    pub fn _wasm_try_parse(value: &str) -> wasm::Result<Self> {
-        Ok(Self(core::Tag::from_str(value).map_err(|e| anyhow!(e))?))
+    pub fn _wasm_try_parse(value: &str) -> Result<Self, wasm::Error> {
+        Ok(Self(
+            core::Tag::from_str(value).map_err(|e| wasm::Reason::invalid("tag", e))?,
+        ))
     }
 
     #[wasm_bindgen(js_name = "generate")]

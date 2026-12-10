@@ -20,8 +20,10 @@ impl ShelleyAddress {
     }
 
     #[wasm_bindgen(js_name = "tryParse")]
-    pub fn _wasm_try_parse(addr: &str) -> wasm::Result<Self> {
-        Ok(core::Address::from_str(addr)?.into())
+    pub fn _wasm_try_parse(addr: &str) -> Result<Self, wasm::Error> {
+        Ok(core::Address::from_str(addr)
+            .map_err(|e| wasm::Reason::invalid("address", e))?
+            .into())
     }
 
     #[wasm_bindgen(js_name = "toString")]

@@ -1,5 +1,4 @@
 use crate::core::{Address, Credential, NetworkId, SigningKey, address::kind};
-use anyhow::anyhow;
 use std::cell::RefCell;
 
 /// A rudimentary wallet interface
@@ -8,7 +7,7 @@ pub struct Wallet {
     pub network_id: NetworkId,
     pub signing_key: SigningKey,
     pub stake_credential: RefCell<Option<Credential>>,
-    pub exit_address: RefCell<anyhow::Result<Address<kind::Shelley>>>,
+    pub exit_address: RefCell<Option<Address<kind::Shelley>>>,
 }
 
 impl Wallet {
@@ -17,7 +16,7 @@ impl Wallet {
             network_id,
             signing_key,
             stake_credential: RefCell::new(None),
-            exit_address: RefCell::new(Err(anyhow!("no exit address"))),
+            exit_address: RefCell::new(None),
         }
     }
 }

@@ -3,7 +3,6 @@ use crate::{
     wasm::{self, Connector, Credential, ShelleyAddress, TransactionSummary, VerificationKey},
     wasm_proxy,
 };
-use anyhow::anyhow;
 use std::{ops::Deref, rc::Rc};
 use wasm_bindgen::prelude::*;
 
@@ -71,26 +70,30 @@ impl Wallet {
 
     #[wasm_bindgen(getter, js_name = "exitAddress")]
     pub fn _wasm_exit_address(&self) -> Option<ShelleyAddress> {
-        match self.exit_address.borrow().deref() {
-            Ok(exit_address) => Some(core::Address::clone(exit_address).into()),
-            Err(_) => None,
-        }
+        self.exit_address
+            .borrow()
+            .deref()
+            .as_ref()
+            .map(|exit_address| core::Address::clone(exit_address).into())
     }
 
     #[wasm_bindgen(setter, js_name = "exitAddress")]
     pub fn _wasm_set_exit_address(&self, exit_address: &ShelleyAddress) {
-        *self.exit_address.borrow_mut() = Ok(exit_address.clone().into());
+        *self.exit_address.borrow_mut() = Some(exit_address.clone().into());
     }
 
     #[wasm_bindgen(js_name = "resetExitAddress")]
     pub fn _wasm_reset_exit_address(&self) {
-        *self.exit_address.borrow_mut() = Err(anyhow!("no exit address"));
+        *self.exit_address.borrow_mut() = None;
     }
 
     /// Retrieve the balance of the underlying L1 wallet.
     #[wasm_bindgen(js_name = "balance")]
-    pub async fn _wasm_balance(&self, connector: &Connector) -> wasm::Result<u64> {
-        Ok(connector.balance(self.verification_key()).await?)
+    pub async fn _wasm_balance(&self, connector: &Connector) -> Result<u64, wasm::Error> {
+        Ok(connector
+            .balance(self.verification_key())
+            .await
+            .map_err(wasm::Reason::chain)?)
     }
 
     /// Retrieve the transaction activity around the underlying L1 wallet. This includes channels
@@ -100,10 +103,11 @@ impl Wallet {
     pub async fn _wasm_transactions(
         &self,
         connector: &Connector,
-    ) -> wasm::Result<Vec<TransactionSummary>> {
+    ) -> Result<Vec<TransactionSummary>, wasm::Error> {
         Ok(connector
             .transactions(&self._wasm_payment_credential())
-            .await?
+            .await
+            .map_err(wasm::Reason::chain)?
             .into_iter()
             .map(From::from)
             .collect())

@@ -10,9 +10,9 @@ wasm_proxy! {
 #[wasm_bindgen]
 impl Invoice {
     #[wasm_bindgen(js_name = "fromJson")]
-    pub fn _wasm_from_json(json: &str) -> wasm::Result<Self> {
+    pub fn _wasm_from_json(json: &str) -> Result<Self, wasm::Error> {
         let invoice: core::invoice::Response =
-            serde_json::from_str(json).map_err(anyhow::Error::from)?;
+            serde_json::from_str(json).map_err(|e| wasm::Reason::invalid("invoice", e))?;
         Ok(invoice.into())
     }
 

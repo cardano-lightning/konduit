@@ -20,10 +20,10 @@ impl Lock {
     }
 
     #[wasm_bindgen(js_name = "tryParse")]
-    pub fn _wasm_try_parse(value: &str) -> wasm::Result<Self> {
+    pub fn _wasm_try_parse(value: &str) -> Result<Self, wasm::Error> {
         Ok(Self(
-            core::Lock::try_from(hex::decode(value).map_err(|_| anyhow::anyhow!("hex error"))?)
-                .map_err(|_| anyhow::anyhow!("lock from vec error"))?,
+            core::Lock::try_from(hex::decode(value).map_err(|e| wasm::Reason::invalid("lock", e))?)
+                .map_err(|_| wasm::Reason::invalid("lock", "expected 32 bytes"))?,
         ))
     }
 

@@ -13,8 +13,10 @@ impl VerificationKey {
     #[wasm_bindgen(js_name = "tryParse")]
     /// Construct a `VerificationKey` from a 64-digit hex-encoded text string. Throws if the
     /// string is malformed.
-    pub fn _wasm_try_parse(value: &str) -> wasm::Result<Self> {
-        Ok(core::VerificationKey::from_str(value)?.into())
+    pub fn _wasm_try_parse(value: &str) -> Result<Self, wasm::Error> {
+        Ok(core::VerificationKey::from_str(value)
+            .map_err(|e| wasm::Reason::invalid("verification key", e))?
+            .into())
     }
 
     #[wasm_bindgen(js_name = "toString")]

@@ -24,7 +24,7 @@ ignored = ["wasm-bindgen-futures"]
 wasm-opt = ['-Oz']
 
 [dependencies]
-anyhow.workspace = true
+thiserror.workspace = true
 cardano-connector-client.workspace = true
 cardano-sdk.workspace = true
 cardano-wallet.workspace = true
