@@ -9,6 +9,7 @@ pub enum Backend {
     Utxorpc,
     Node,
     KupoNode,
+    FloeDevnet,
 }
 
 impl fmt::Display for Backend {
@@ -18,6 +19,7 @@ impl fmt::Display for Backend {
             Self::Utxorpc => "utxorpc",
             Self::Node => "node",
             Self::KupoNode => "kupo-node",
+            Self::FloeDevnet => "floe-devnet",
         })
     }
 }
@@ -28,6 +30,7 @@ pub enum Connector {
     UtxoRpc(UtxoRpc),
     Node(Node),
     KupoNode(KupoNode),
+    FloeDevnet(FloeDevnet),
 }
 
 impl Connector {
@@ -41,6 +44,7 @@ impl Connector {
             Connector::UtxoRpc(utxorpc) => utxorpc.network.into(),
             Connector::Node(node) => node.network,
             Connector::KupoNode(node) => node.network,
+            Connector::FloeDevnet(_) => Network::new(42),
         }
     }
 }
@@ -55,6 +59,7 @@ impl fmt::Display for Connector {
             Self::KupoNode(inner) => {
                 write!(f, "Kupo + node || {} || {}", inner.network, inner.kupo_uri)
             }
+            Self::FloeDevnet(inner) => write!(f, "Floe devnet || {}", inner.uri),
         }
     }
 }
@@ -125,6 +130,12 @@ pub struct KupoNode {
     pub network: Network,
     pub socket: String,
     pub kupo_uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FloeDevnet {
+    pub uri: String,
+    pub profile: std::path::PathBuf,
 }
 
 impl fmt::Display for Node {

@@ -29,6 +29,9 @@ pub enum Error {
     /// Writing the output.
     #[error("output: {0}")]
     Output(String),
+    #[cfg(feature = "x402")]
+    #[error("x402: {0}")]
+    X402(String),
 }
 
 impl<E: Into<konduit_client::Error>> From<E> for Error {

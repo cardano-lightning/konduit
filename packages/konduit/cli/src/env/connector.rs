@@ -1,5 +1,5 @@
 use crate::{
-    config::connector::{Backend, Blockfrost, Connector, KupoNode, Node, UtxoRpc},
+    config::connector::{Backend, Blockfrost, Connector, FloeDevnet, KupoNode, Node, UtxoRpc},
     shared::Fill,
 };
 use anyhow::anyhow;
@@ -40,6 +40,17 @@ pub struct ConnectorEnv {
     #[arg(long, env = ENV_NODE_SOCKET)]
     #[serde(rename = "KONDUIT_NODE_SOCKET")]
     pub node_socket: Option<String>,
+
+    #[arg(long, env = "KONDUIT_FLOE_URI")]
+    #[serde(rename = "KONDUIT_FLOE_URI", skip_serializing_if = "Option::is_none")]
+    pub floe_uri: Option<String>,
+
+    #[arg(long, env = "KONDUIT_FLOE_PROFILE")]
+    #[serde(
+        rename = "KONDUIT_FLOE_PROFILE",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub floe_profile: Option<std::path::PathBuf>,
 }
 
 impl TryFrom<ConnectorEnv> for Connector {
@@ -112,6 +123,20 @@ impl TryFrom<ConnectorEnv> for Connector {
                     kupo_uri,
                 }))
             }
+            Backend::FloeDevnet => {
+                anyhow::ensure!(
+                    env.network
+                        .is_none_or(|network| network == Network::new(42)),
+                    "floe-devnet only supports network magic 42"
+                );
+                Ok(Connector::FloeDevnet(FloeDevnet {
+                    uri: normalize(env.floe_uri)
+                        .ok_or_else(|| anyhow!("floe-devnet requires KONDUIT_FLOE_URI"))?,
+                    profile: env
+                        .floe_profile
+                        .ok_or_else(|| anyhow!("floe-devnet requires KONDUIT_FLOE_PROFILE"))?,
+                }))
+            }
         }
     }
 }
@@ -133,6 +158,7 @@ impl Fill for ConnectorEnv {
                 node_socket: self.node_socket,
                 utxorpc_uri: self.utxorpc_uri,
                 kupo_uri: self.kupo_uri,
+                ..self
             }),
             Backend::Utxorpc => Ok(Self {
                 backend: self.backend,
@@ -141,6 +167,7 @@ impl Fill for ConnectorEnv {
                 node_socket: self.node_socket,
                 utxorpc_uri: self.utxorpc_uri,
                 kupo_uri: self.kupo_uri,
+                ..self
             }),
             Backend::Node => Ok(Self {
                 backend: self.backend,
@@ -157,6 +184,7 @@ impl Fill for ConnectorEnv {
                     .or(Some("/tmp/node.socket".to_string())),
                 utxorpc_uri: self.utxorpc_uri,
                 kupo_uri: self.kupo_uri,
+                ..self
             }),
             Backend::KupoNode => Ok(Self {
                 backend: self.backend,
@@ -169,6 +197,11 @@ impl Fill for ConnectorEnv {
                 kupo_uri: self
                     .kupo_uri
                     .or_else(|| Some("http://127.0.0.1:1443".into())),
+                ..self
+            }),
+            Backend::FloeDevnet => Ok(Self {
+                network: self.network.or(Some(Network::new(42))),
+                ..self
             }),
         }
     }
@@ -184,6 +217,7 @@ impl ConnectorEnv {
             }
             (Backend::Node, None) => Ok(NetworkId::TESTNET),
             (Backend::KupoNode, None) => Ok(NetworkId::TESTNET),
+            (Backend::FloeDevnet, None) => Ok(NetworkId::TESTNET),
         }
     }
 }
@@ -222,6 +256,8 @@ mod tests {
             utxorpc_uri: Some("http://127.0.0.1:1337".to_string()),
             kupo_uri: None,
             node_socket: None,
+            floe_uri: None,
+            floe_profile: None,
         };
 
         let connector = Connector::try_from(env).expect("connector config should build");
@@ -244,6 +280,8 @@ mod tests {
             utxorpc_uri: Some("http://127.0.0.1:1337".to_string()),
             kupo_uri: None,
             node_socket: None,
+            floe_uri: None,
+            floe_profile: None,
         };
 
         let error = match Connector::try_from(env) {
@@ -263,6 +301,8 @@ mod tests {
             utxorpc_uri: None,
             kupo_uri: None,
             node_socket: None,
+            floe_uri: None,
+            floe_profile: None,
         };
 
         let error = match Connector::try_from(env) {
@@ -282,6 +322,8 @@ mod tests {
             utxorpc_uri: None,
             kupo_uri: None,
             node_socket: Some("/tmp/node.socket".to_string()),
+            floe_uri: None,
+            floe_profile: None,
         };
 
         let connector = Connector::try_from(env).expect("node config should build");
@@ -303,6 +345,8 @@ mod tests {
             utxorpc_uri: None,
             kupo_uri: Some("http://127.0.0.1:1443".to_string()),
             node_socket: Some("/tmp/node.socket".to_string()),
+            floe_uri: None,
+            floe_profile: None,
         };
 
         let connector = Connector::try_from(env).expect("Kupo + node config should build");

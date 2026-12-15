@@ -110,6 +110,19 @@
         GIT_HASH = self.shortRev or self.dirtyShortRev or "unknown";
       in {
         rust-project = {
+          src = lib.cleanSourceWith {
+            src = self;
+            # Keep non-Rust files embedded at compile time via include_str!.
+            filter = path: type:
+              config.rust-project.crane-lib.filterCargoSources path type
+              || builtins.elem (lib.removePrefix "${self}/" path) [
+                "packages/kernel/plutus.json"
+                "packages/konduit/indexer/sqlite/v1.0.0/001.sql"
+                "packages/konduit/tx/plutus.json"
+                "packages/konduit/tx2/plutus.json"
+                "packages/util/problem-details/README.md"
+              ];
+          };
           crates = {
             konduit-indexer = {
               # The binary is behind the cli feature, so a plain build of the

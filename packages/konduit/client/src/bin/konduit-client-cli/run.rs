@@ -182,6 +182,8 @@ impl Run {
     /// configured; then the chain is reached, and the channel resolved as L1 commands do.
     async fn l2(&self, ctx: &mut Ctx, cmd: &L2Cmd) -> Result<Output, Error> {
         let given = match cmd {
+            #[cfg(feature = "x402")]
+            L2Cmd::Fetch { channel, .. } => channel,
             L2Cmd::Squash { channel } => channel,
             #[cfg(feature = "cln")]
             L2Cmd::Cln { channel, .. } => channel,
@@ -245,6 +247,10 @@ async fn adaptor_info(ctx: &mut Ctx, given: Option<&str>) -> Result<Infos, Error
 
 async fn l2_on(ctx: &mut Ctx, keytag: Keytag, cmd: &L2Cmd) -> Result<Output, Error> {
     let payment = match cmd {
+        #[cfg(feature = "x402")]
+        L2Cmd::Fetch { request, .. } => {
+            return out(crate::x402::fetch(ctx, &keytag, request).await?);
+        }
         L2Cmd::Squash { .. } => {
             let squash = ctx.squash(&keytag).await?;
             return out(Squashed {

@@ -97,12 +97,7 @@ export type ExpireCont = Tagged<
   "ExpireCont"
 >;
 export type Cont =
-  | AddCont
-  | SubCont
-  | CloseCont
-  | RespondCont
-  | UnlockCont
-  | ExpireCont;
+  AddCont | SubCont | CloseCont | RespondCont | UnlockCont | ExpireCont;
 export namespace Cont {
   export type Kind =
     | "Add"

@@ -48,9 +48,12 @@ cli = [
   "node",
   "dep:hex",
 ]
+# x402 resource fetching in the CLI. Add `bln` for the Bitcoin Lightning offer.
+x402 = ["cli", "dep:base64", "dep:reqwest"]
 # The node-backed L1 backends (node, kupo-node). Not in the wasm builds:
 # their transports are native-only.
 node = ["cardano-connector-any?/node"]
+floe-devnet = ["cardano-connector-any?/floe-devnet"]
 # The cln rail, consumer side: its instruction and its name.
 cln = [
   "dep:cln-dto",
@@ -88,6 +91,8 @@ konduit-config = { workspace = true, features = ["clap"], optional = true }
 konduit-build-info = { workspace = true, optional = true, features = ["clap"] }
 konduit-telemetry = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

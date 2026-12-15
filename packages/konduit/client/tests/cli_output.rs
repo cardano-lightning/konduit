@@ -31,6 +31,31 @@ fn run(args: &[&str]) -> std::process::Output {
 }
 
 #[test]
+fn x402_fetch_is_opt_in_and_bln_is_independent() {
+    let l2 = run(&["l2", "--help"]);
+    assert!(l2.status.success());
+    let help = String::from_utf8(l2.stdout).unwrap();
+    assert_eq!(
+        help.lines()
+            .any(|line| line.trim_start().starts_with("fetch ")),
+        cfg!(feature = "x402"),
+    );
+    assert_eq!(
+        help.lines()
+            .any(|line| line.trim_start().starts_with("bln ")),
+        cfg!(feature = "bln"),
+    );
+    #[cfg(feature = "x402")]
+    {
+        let fetch = run(&["l2", "fetch", "--help"]);
+        assert!(fetch.status.success());
+        let help = String::from_utf8(fetch.stdout).unwrap();
+        assert!(help.contains("cln"));
+        assert_eq!(help.contains("--max-msat"), cfg!(feature = "bln"));
+    }
+}
+
+#[test]
 fn offline_commands_print_one_json_document() {
     for args in [
         &["info"][..],

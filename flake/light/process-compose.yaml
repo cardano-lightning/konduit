@@ -1,0 +1,82 @@
+version: "0.5"
+processes:
+  devnet-seed:
+    command: bash flake/light/scripts/devnet.sh seed
+  amaru:
+    command: bash flake/light/scripts/devnet.sh amaru
+    depends_on:
+      devnet-seed:
+        condition: process_completed_successfully
+    readiness_probe:
+      exec:
+        command: bash flake/light/scripts/devnet.sh amaru-ready
+      period_seconds: 2
+      timeout_seconds: 5
+      failure_threshold: 60
+    shutdown:
+      signal: 2
+      timeout_seconds: 30
+  floe:
+    command: bash flake/light/scripts/devnet.sh floe
+    depends_on:
+      amaru:
+        condition: process_healthy
+    readiness_probe:
+      exec:
+        command: bash flake/light/scripts/devnet.sh floe-ready
+      period_seconds: 2
+      timeout_seconds: 5
+      failure_threshold: 60
+  konduit-bootstrap:
+    command: bash flake/light/scripts/konduit.sh bootstrap
+    depends_on:
+      floe:
+        condition: process_healthy
+  konduit-server-merchant:
+    command: bash flake/light/scripts/konduit.sh serve merchant
+    depends_on:
+      konduit-bootstrap:
+        condition: process_completed_successfully
+    readiness_probe:
+      exec:
+        command: bash flake/light/scripts/konduit.sh ready merchant
+      period_seconds: 2
+      timeout_seconds: 5
+      failure_threshold: 30
+  konduit-server-gateway:
+    command: bash flake/light/scripts/konduit.sh serve gateway
+    depends_on:
+      konduit-server-merchant:
+        condition: process_healthy
+    readiness_probe:
+      exec:
+        command: bash flake/light/scripts/konduit.sh ready gateway
+      period_seconds: 2
+      timeout_seconds: 5
+      failure_threshold: 30
+  smoke-dual-rail:
+    command: bash flake/light/scripts/smoke.sh
+    disabled: true
+    depends_on:
+      konduit-server-gateway:
+        condition: process_healthy
+  merchant-resources:
+    command: bash flake/light/scripts/x402.sh serve
+    disabled: true
+    depends_on:
+      konduit-server-merchant:
+        condition: process_healthy
+    readiness_probe:
+      exec:
+        command: bash flake/light/scripts/x402.sh ready
+      period_seconds: 2
+      timeout_seconds: 5
+      failure_threshold: 10
+  smoke-x402:
+    command: bash flake/light/scripts/x402.sh smoke
+    disabled: true
+    depends_on:
+      konduit-server-gateway:
+        condition: process_healthy
+      merchant-resources:
+        condition: process_healthy

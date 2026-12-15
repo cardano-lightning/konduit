@@ -18,6 +18,14 @@ pub async fn from_config(config: &ConnectorConfig) -> anyhow::Result<Connector> 
         ConnectorConfig::UtxoRpc(config) => new_utxorpc(config).await,
         ConnectorConfig::Node(config) => new_node(config).await,
         ConnectorConfig::KupoNode(config) => new_kupo_node(config).await,
+        ConnectorConfig::FloeDevnet(config) => {
+            cardano_connector_any::Config::FloeDevnet {
+                uri: config.uri.clone(),
+                profile: config.profile.clone(),
+            }
+            .connect()
+            .await
+        }
     }
 }
 

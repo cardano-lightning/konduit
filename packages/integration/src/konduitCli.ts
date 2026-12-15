@@ -177,12 +177,7 @@ const runKonduitRoleCli = (
 // ---------------------------------------------------------------------------
 
 export type Json =
-  | string
-  | number
-  | boolean
-  | null
-  | Json[]
-  | { [key: string]: Json };
+  string | number | boolean | null | Json[] | { [key: string]: Json };
 export type JsonError = string;
 
 /**
@@ -780,12 +775,10 @@ export const consumerTxOpen = (
     [
       "tx",
       ["--output-json", true],
-      ...requests.map(
-        (r): CliArg => [
-          "--open",
-          `${r.tag},${r.subVkeyHex},${r.closePeriodMs}ms,${r.ada}`,
-        ],
-      ),
+      ...requests.map((r): CliArg => [
+        "--open",
+        `${r.tag},${r.subVkeyHex},${r.closePeriodMs}ms,${r.ada}`,
+      ]),
     ],
     wallet,
     opts,

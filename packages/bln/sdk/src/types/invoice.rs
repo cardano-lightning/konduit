@@ -30,6 +30,27 @@ pub struct Invoice {
     pub payment_metadata: Option<Vec<u8>>,
 }
 
+impl Invoice {
+    pub fn created_at(&self) -> u64 {
+        self.__raw.raw_invoice().data.timestamp.as_unix_timestamp()
+    }
+
+    /// Bitcoin test network encoded by this invoice. BOLT11 does not distinguish
+    /// testnet generations that share the `tb` prefix.
+    pub fn test_network(&self) -> Option<&'static str> {
+        match self.currency {
+            Currency::BitcoinTestnet => Some("testnet"),
+            Currency::Regtest => Some("regtest"),
+            Currency::Signet => Some("signet"),
+            _ => None,
+        }
+    }
+
+    pub fn expiry_seconds(&self) -> u64 {
+        self.expiry_time.map_or(3600, |duration| duration.as_secs())
+    }
+}
+
 impl Display for Invoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.__raw)

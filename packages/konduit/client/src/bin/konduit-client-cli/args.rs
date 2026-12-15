@@ -137,6 +137,14 @@ pub enum L1Cmd {
 
 #[derive(Debug, clap::Subcommand)]
 pub enum L2Cmd {
+    /// Buy a GET resource using the private, dual-rail x402 demo protocol.
+    #[cfg(feature = "x402")]
+    Fetch {
+        #[command(flatten)]
+        request: crate::x402::FetchArgs,
+        #[command(flatten)]
+        channel: ChannelArg,
+    },
     /// Squash what the channel's adaptor holds for us (sending the null squash first).
     Squash {
         #[command(flatten)]

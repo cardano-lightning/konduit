@@ -3,6 +3,11 @@
 pub enum Cmd {
     /// Check backend connectivity and node synchronization status.
     Health,
+    /// Inspect a signed test-network BOLT11 invoice without contacting a node.
+    InspectTestInvoice {
+        /// BOLT11 invoice to inspect.
+        invoice: String,
+    },
     /// Create a fixed-amount invoice and print its BOLT11 string.
     Invoice {
         /// Invoice amount in millisatoshis (1,000,000 msat = 1,000 sats).

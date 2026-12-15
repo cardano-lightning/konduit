@@ -60,6 +60,8 @@ pub enum Error {
     /// It ran out while the user was deciding.
     #[error("invoice has expired")]
     Expired,
+    #[error("quoted debit {amount} lovelace exceeds the limit of {limit}")]
+    OverBudget { amount: u64, limit: u64 },
 }
 
 /// The invoice's lock is already on a live cheque: one the channel's latest squash covers

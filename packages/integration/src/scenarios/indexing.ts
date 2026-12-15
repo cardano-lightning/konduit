@@ -143,11 +143,10 @@ const pollUntilDefined = async <T>(
     timeoutMs,
     pollMs,
   );
-  return boxed.andThen(
-    (box): Result<T, PollFailure> =>
-      box.value === null
-        ? err({ reason: "probe returned null", attempts: 1, elapsedMs: 0 })
-        : ok(box.value as T),
+  return boxed.andThen((box): Result<T, PollFailure> =>
+    box.value === null
+      ? err({ reason: "probe returned null", attempts: 1, elapsedMs: 0 })
+      : ok(box.value as T),
   );
 };
 

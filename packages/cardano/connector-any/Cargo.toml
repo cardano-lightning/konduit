@@ -12,6 +12,7 @@ rust-version.workspace = true
 
 [features]
 utxorpc = ["dep:cardano-connector-utxorpc", "cardano-sdk/serde"]
+floe-devnet = ["dep:hex", "dep:num", "dep:reqwest", "dep:serde_json"]
 # The node-backed backends (node, kupo-node): native-only transports.
 node = ["dep:cardano-connector-node", "dep:cardano-connector-kupo-node"]
 
@@ -23,5 +24,11 @@ cardano-connector-kupo-node = { workspace = true, optional = true }
 cardano-connector-node = { workspace = true, optional = true }
 cardano-connector-utxorpc = { workspace = true, optional = true }
 cardano-sdk.workspace = true
+hex = { workspace = true, optional = true }
 konduit-config.workspace = true
+num = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true, default-features = false, features = [
+  "json",
+] }
 serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, optional = true }

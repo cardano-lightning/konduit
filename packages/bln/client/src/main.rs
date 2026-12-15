@@ -53,6 +53,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Parse CLI arguments
     dotenvy::dotenv().ok();
     let args = BlnArgs::parse();
+    if let Cmd::InspectTestInvoice { invoice } = &args.command {
+        let parsed: Invoice = invoice.parse()?;
+        println!(
+            "{}",
+            serde_json::json!({
+                "network": parsed.test_network().ok_or("not a Bitcoin test invoice")?,
+                "payee": hex::encode(parsed.payee_compressed.serialize()),
+                "amount_msat": parsed.amount_msat,
+                "lock": hex::encode(parsed.payment_hash),
+                "expires_at_ms": parsed.created_at().checked_add(parsed.expiry_seconds())
+                    .and_then(|seconds| seconds.checked_mul(1000)).ok_or("invoice expiry overflow")?,
+                "expiry_seconds": parsed.expiry_seconds(),
+            })
+        );
+        return Ok(());
+    }
 
     // 2. Map arguments to the internal Config enum
     let config = match Config::from_args(args.client) {
@@ -65,6 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 3. Handle the command, initializing a payment API only for API operations.
     match args.command {
+        Cmd::InspectTestInvoice { .. } => unreachable!("handled offline"),
         Cmd::Health => {
             let health = config.health().await?;
             println!("{}", serde_json::to_string_pretty(&health)?);

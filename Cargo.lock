@@ -854,8 +854,12 @@ dependencies = [
  "cardano-connector-node",
  "cardano-connector-utxorpc",
  "cardano-sdk",
+ "hex",
  "konduit-config",
+ "num",
+ "reqwest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2608,6 +2612,7 @@ name = "konduit-client"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "bln-dto",
  "bln-rail",
  "bln-sdk",
@@ -2631,6 +2636,7 @@ dependencies = [
  "minicbor",
  "proptest",
  "proptest-derive",
+ "reqwest",
  "serde",
  "serde_json",
  "thiserror 2.0.18",

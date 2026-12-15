@@ -1,8 +1,8 @@
 //! One chain backend, chosen by config: the `[cardano]` table's `backend = "blockfrost"`
-//! (or `utxorpc`, `node`, `kupo-node`), beside its own fields.
+//! (or `utxorpc`, `node`, `kupo-node`, `floe-devnet`), beside its own fields.
 //!
-//! Blockfrost is always there. The others are behind features: `utxorpc`, and `node` (node,
-//! kupo-node), whose transports don't build for wasm.
+//! Blockfrost is always there. The others are behind features: `utxorpc`,
+//! `node` (node and kupo-node), and `floe-devnet` (local Amaru only).
 
 use anyhow::Context;
 use cardano_connector::CardanoConnector;
@@ -13,6 +13,9 @@ use cardano_sdk::{
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
+
+#[cfg(feature = "floe-devnet")]
+mod floe_devnet;
 
 #[cfg(feature = "node")]
 use cardano_connector_kupo_node::KupoNode;
@@ -31,6 +34,11 @@ pub enum Config {
     Blockfrost { project_id: String },
     #[cfg(feature = "utxorpc")]
     Utxorpc { uri: String, network: PublicNetwork },
+    #[cfg(feature = "floe-devnet")]
+    FloeDevnet {
+        uri: String,
+        profile: std::path::PathBuf,
+    },
     #[cfg(feature = "node")]
     Node {
         socket: PathBuf,
@@ -58,6 +66,8 @@ impl Config {
             Self::Blockfrost { .. } => "blockfrost",
             #[cfg(feature = "utxorpc")]
             Self::Utxorpc { .. } => "utxorpc",
+            #[cfg(feature = "floe-devnet")]
+            Self::FloeDevnet { .. } => "floe-devnet",
             #[cfg(feature = "node")]
             Self::Node { .. } => "node",
             #[cfg(feature = "node")]
@@ -75,6 +85,8 @@ impl Config {
                 .map(Network::from),
             #[cfg(feature = "utxorpc")]
             Self::Utxorpc { network, .. } => Some(Network::from(*network)),
+            #[cfg(feature = "floe-devnet")]
+            Self::FloeDevnet { .. } => Some(floe_devnet::NETWORK),
             #[cfg(feature = "node")]
             Self::Node { network_magic, .. } | Self::KupoNode { network_magic, .. } => {
                 Some(Network::from(*network_magic))
@@ -99,6 +111,10 @@ impl Config {
                 let live = live_network(uri).await?;
                 ensure_network_matches(*network, live, uri)?;
                 Connector::UtxoRpc(Box::new(client))
+            }
+            #[cfg(feature = "floe-devnet")]
+            Self::FloeDevnet { uri, profile } => {
+                Connector::FloeDevnet(Box::new(floe_devnet::FloeDevnet::new(uri, profile)?))
             }
             #[cfg(feature = "node")]
             Self::Node {
@@ -141,6 +157,8 @@ pub enum Connector {
     Blockfrost(Blockfrost),
     #[cfg(feature = "utxorpc")]
     UtxoRpc(Box<UtxoRpc>),
+    #[cfg(feature = "floe-devnet")]
+    FloeDevnet(Box<floe_devnet::FloeDevnet>),
     #[cfg(feature = "node")]
     Node(Box<Node>),
     #[cfg(feature = "node")]
@@ -154,6 +172,8 @@ macro_rules! each {
             Self::Blockfrost($c) => $call,
             #[cfg(feature = "utxorpc")]
             Self::UtxoRpc($c) => $call,
+            #[cfg(feature = "floe-devnet")]
+            Self::FloeDevnet($c) => $call,
             #[cfg(feature = "node")]
             Self::Node($c) => $call,
             #[cfg(feature = "node")]

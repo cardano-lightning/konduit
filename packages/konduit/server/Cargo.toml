@@ -10,6 +10,9 @@ homepage.workspace = true
 documentation.workspace = true
 rust-version.workspace = true
 
+[features]
+floe-devnet = ["cardano-connector-any/floe-devnet"]
+
 [dependencies]
 actix-cors.workspace = true
 actix-web.workspace = true

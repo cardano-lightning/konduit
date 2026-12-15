@@ -362,7 +362,7 @@ or spamming.
 
 Consumer posts a quote for pay. That is, they ask Adaptor "how much would it
 cost to pay the following payment request?". The payment request may be a
-[Bolt 11]() invoice, or payment request details provided manually. Feature
+[Bolt 11](<>) invoice, or payment request details provided manually. Feature
 support for manual will be incremental, starting with the minimum required for
 successful payments.
 

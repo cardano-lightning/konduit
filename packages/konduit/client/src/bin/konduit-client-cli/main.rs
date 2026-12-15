@@ -8,6 +8,8 @@ mod prompt;
 mod run;
 mod state;
 mod store;
+#[cfg(feature = "x402")]
+mod x402;
 
 use args::{Cli, Cmd};
 use clap::Parser;

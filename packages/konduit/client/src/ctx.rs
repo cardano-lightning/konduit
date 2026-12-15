@@ -369,6 +369,26 @@ where
     /// hasn't run out meanwhile; commits; then squashes, which may fail without undoing the
     /// payment (`squash_error`).
     pub async fn pay(&mut self, keytag: &Keytag, payment: Payment) -> Result<Paid, Error> {
+        self.pay_inner(keytag, payment, None).await
+    }
+
+    /// Pay with a hard total debit limit. Leave pending cheques unsquashed so
+    /// the caller can recover the unlocked proof first.
+    pub async fn pay_for_proof(
+        &mut self,
+        keytag: &Keytag,
+        payment: Payment,
+        max_debit: u64,
+    ) -> Result<Paid, Error> {
+        self.pay_inner(keytag, payment, Some(max_debit)).await
+    }
+
+    async fn pay_inner(
+        &mut self,
+        keytag: &Keytag,
+        payment: Payment,
+        max_debit: Option<u64>,
+    ) -> Result<Paid, Error> {
         let Ctx { config, state, io } = self;
         lock_free(config, state, keytag, &payment.lock)?;
         if config.policy.squash == Consent::Auto {
@@ -386,6 +406,15 @@ where
                 payment.quote,
             )
             .await?;
+        if let Some(limit) = max_debit
+            && quote.amount > limit
+        {
+            return Err(pay::Error::OverBudget {
+                amount: quote.amount,
+                limit,
+            }
+            .into());
+        }
         let adaptor = io.serving(config, state, keytag).await?;
         let offer = Offer::Pay {
             adaptor: &adaptor,
@@ -409,9 +438,13 @@ where
             )
             .await?;
         // The cheque is out: a squash that fails now doesn't undo that, so it is reported.
-        let (squash, squash_error) = match io.squash(config, state, keytag, false).await {
-            Ok(squash) => (Some(squash), None),
-            Err(e) => (None, Some(why(&e))),
+        let (squash, squash_error) = if max_debit.is_some() && outcome.secret().is_none() {
+            (None, None)
+        } else {
+            match io.squash(config, state, keytag, false).await {
+                Ok(squash) => (Some(squash), None),
+                Err(e) => (None, Some(why(&e))),
+            }
         };
         Ok(Paid {
             channel: config.channel_ref(&state.cache, keytag, None),
@@ -1063,6 +1096,45 @@ mod tests {
         };
         assert_eq!((used.index, used.squashed), (1, true));
         assert!(fake.quotes.lock().unwrap().is_empty(), "nothing quoted");
+    }
+
+    #[tokio::test]
+    async fn proof_payment_checks_the_quoted_total_before_commit() {
+        let (mut ctx, chain, fake) = ctx();
+        on_chain(&chain, 7, 10_000_000);
+        ctx.sync_l1().await.unwrap();
+        fake.quotes.lock().unwrap().push_back(Ok(quote::Response {
+            amount: 1_010,
+            fee: 10,
+            index: 1,
+            relative_timeout: 60_000,
+        }));
+        fake.commits
+            .lock()
+            .unwrap()
+            .push_back(Ok(commit::Response::Pending));
+        let lock = Lock([8; 32]);
+        let payment = Payment {
+            ask: crate::pay::Ask::Bln {
+                invoice_msat: 1_000,
+                amount: 1_000,
+            },
+            rail: "konduit",
+            amount: 1_000,
+            lock,
+            quote: vec![],
+            commit: vec![],
+            expires: None,
+        };
+        assert!(matches!(
+            ctx.pay_for_proof(&keytag(), payment, 1_000).await,
+            Err(Error::Pay(pay::Error::OverBudget {
+                amount: 1_010,
+                limit: 1_000
+            }))
+        ));
+        assert_eq!(fake.commits.lock().unwrap().len(), 1);
+        assert!(ctx.state.lock_used(&keytag(), &lock).is_none());
     }
 
     /// F3: an elapse queued before a tx can take it is refused saying from when it can.
